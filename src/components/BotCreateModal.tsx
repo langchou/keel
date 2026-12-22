@@ -27,7 +27,7 @@ import {
   Wrench,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   BOT_EVENT_TRIGGER_OPTIONS,
   BOT_MEMORY_SCOPE_LABELS,
@@ -69,7 +69,6 @@ import {
 } from '../data/botTemplates';
 import { useImeGuard } from '../lib/ime';
 import { ipc } from '../lib/ipc';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 import type {
   AcpConfigOption,
   AcpEngineConfigState,
@@ -100,13 +99,13 @@ export interface BotCreateModalProps {
 }
 
 const TEMPLATE_ICON: Record<BotTemplateId, React.ReactNode> = {
-  supervisor: <Compass size={14} strokeWidth={1.6} trigger="none" />,
-  'server-ops': <Server size={14} strokeWidth={1.6} trigger="none" />,
-  'pr-review': <GitPullRequest size={14} strokeWidth={1.6} trigger="none" />,
-  release: <Layers size={14} strokeWidth={1.6} trigger="none" />,
-  architect: <Cpu size={14} strokeWidth={1.6} trigger="none" />,
-  support: <Activity size={14} strokeWidth={1.6} trigger="none" />,
-  custom: <Bot size={14} strokeWidth={1.6} trigger="none" />,
+  supervisor: <Compass size={14} strokeWidth={1.6} />,
+  'server-ops': <Server size={14} strokeWidth={1.6} />,
+  'pr-review': <GitPullRequest size={14} strokeWidth={1.6} />,
+  release: <Layers size={14} strokeWidth={1.6} />,
+  architect: <Cpu size={14} strokeWidth={1.6} />,
+  support: <Activity size={14} strokeWidth={1.6} />,
+  custom: <Bot size={14} strokeWidth={1.6} />,
 };
 
 function isModelOpt(opt: AcpConfigOption): boolean {
@@ -249,7 +248,7 @@ export function BotCreateModal({
       setTemplateId(parsed.templateId);
       setName(editingBot.name);
       setHandle(editingBot.handle.replace(/^@+/, ''));
-      setIsSupervisor(Boolean(editingBot.isSupervisor) && !isNativeMascotBot(editingBot));
+      setIsSupervisor(Boolean(editingBot.isSupervisor));
       setHostNodeId(editingBot.hostNodeId || pickDefaultHostId(false));
       setEngine(editingBot.engine);
       setModelId(editingBot.modelId ?? '');
@@ -556,7 +555,7 @@ export function BotCreateModal({
         threadId: editingBot?.threadId ?? null,
         lastRunAt: editingBot?.lastRunAt ?? null,
         lastSummary: editingBot?.lastSummary ?? null,
-        isSupervisor: editingBot && isNativeMascotBot(editingBot) ? false : isSupervisor,
+        isSupervisor,
       });
       onClose();
     } catch (err) {
@@ -578,7 +577,7 @@ export function BotCreateModal({
     >
       <div className="modal-head">
         <span className="modal-head-title">
-          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>{isEditing ? `编辑 Bot · ${editingBot?.name}` : '新建 Bot'}</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -638,7 +637,7 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <FileText size={14} strokeWidth={1.6} trigger="none" />
+                <FileText size={14} strokeWidth={1.6} />
                 <span>身份与人设 (SOUL.md)</span>
               </h2>
               <span className="bots-field-hint mono">
@@ -676,25 +675,23 @@ export function BotCreateModal({
               </label>
             </div>
 
-            {!(editingBot && isNativeMascotBot(editingBot)) && (
-              <label className={`bots-supervisor-toggle-row ${isSupervisor ? 'active' : ''}`}>
-                <span className="bots-supervisor-toggle-copy">
-                  <span className="bots-supervisor-toggle-title">
-                    <Compass size={14} strokeWidth={1.7} trigger="none" />
-                    <span>设为默认主管 Bot</span>
-                    <span className="bots-template-recommended-tag">推荐总控入口</span>
-                  </span>
-                  <span className="bots-field-hint">
-                    开启后自动解锁跨本地仓库 Worktree 派发、专职 Bot 路由与全局任务盘点能力；同一时间最多 1 个默认主管。
-                  </span>
+            <label className={`bots-supervisor-toggle-row ${isSupervisor ? 'active' : ''}`}>
+              <span className="bots-supervisor-toggle-copy">
+                <span className="bots-supervisor-toggle-title">
+                  <Compass size={14} strokeWidth={1.7} />
+                  <span>设为默认主管 Bot</span>
+                  <span className="bots-template-recommended-tag">推荐总控入口</span>
                 </span>
-                <input
-                  type="checkbox"
-                  checked={isSupervisor}
-                  onChange={(e) => setIsSupervisor(e.target.checked)}
-                />
-              </label>
-            )}
+                <span className="bots-field-hint">
+                  开启后自动解锁跨本地仓库 Worktree 派发、专职 Bot 路由与全局任务盘点能力；同一时间最多 1 个默认主管。
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={isSupervisor}
+                onChange={(e) => setIsSupervisor(e.target.checked)}
+              />
+            </label>
 
             <label className="bots-field">
               <span className="bots-field-label">
@@ -760,9 +757,9 @@ export function BotCreateModal({
               onClick={() => setSoulExpanded((v) => !v)}
             >
               {soulExpanded ? (
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               ) : (
-                <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronRight size={13} strokeWidth={1.6} />
               )}
               <span>完整 SOUL.md 正文（可选）</span>
             </button>
@@ -784,7 +781,7 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <Server size={14} strokeWidth={1.6} trigger="none" />
+                <Server size={14} strokeWidth={1.6} />
                 <span>部署机器 (--on)</span>
               </h2>
               <span className="bots-field-hint">决定该 Bot 在哪台物理机或常驻服务器上运行</span>
@@ -813,15 +810,15 @@ export function BotCreateModal({
                       <span className="bots-host-card-name">
                         <span className={`bots-dot ${node.online ? 'ok' : 'muted'}`} aria-hidden="true" />
                         {mobile ? (
-                          <Smartphone size={13} strokeWidth={1.6} trigger="none" />
+                          <Smartphone size={13} strokeWidth={1.6} />
                         ) : server ? (
-                          <Server size={13} strokeWidth={1.6} trigger="none" />
+                          <Server size={13} strokeWidth={1.6} />
                         ) : (
-                          <Laptop size={13} strokeWidth={1.6} trigger="none" />
+                          <Laptop size={13} strokeWidth={1.6} />
                         )}
                         <span>{node.displayName}</span>
                       </span>
-                      {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />}
+                      {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />}
                     </div>
 
                     <div className="bots-host-card-meta">
@@ -855,7 +852,7 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <Shield size={14} strokeWidth={1.6} trigger="none" />
+                <Shield size={14} strokeWidth={1.6} />
                 <span>权限审批策略 (Shell / 改文件)</span>
               </h2>
               <div className="seg" role="radiogroup" aria-label="权限审批策略">
@@ -886,12 +883,12 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <Cpu size={14} strokeWidth={1.6} trigger="none" />
+                <Cpu size={14} strokeWidth={1.6} />
                 <span>AI 引擎与模型 (--agent / --model / --effort)</span>
               </h2>
               {engineItems.length > 6 && (
                 <div className="bots-search-box bots-popover-search">
-                  <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                  <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" />
                   <input
                     ref={engineSearchInputRef}
                     type="text"
@@ -916,7 +913,7 @@ export function BotCreateModal({
                         engineSearchInputRef.current?.focus({ preventScroll: true });
                       }}
                     >
-                      <X size={11} strokeWidth={1.7} trigger="none" />
+                      <X size={11} strokeWidth={1.7} />
                     </button>
                   )}
                 </div>
@@ -957,7 +954,7 @@ export function BotCreateModal({
                     >
                       <EngineLogo engine={item.id} size={15} />
                       <span className="bots-engine-btn-name">{item.name}</span>
-                      {active && <Check size={12} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />}
+                      {active && <Check size={12} strokeWidth={1.8} color="var(--accent-signal)" />}
                     </button>
                   );
                 })}
@@ -972,7 +969,7 @@ export function BotCreateModal({
                 </span>
                 {modelChoices.length > 0 && (
                   <div className="bots-search-box bots-popover-search">
-                    <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                    <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" />
                     <input
                       ref={modelSearchInputRef}
                       type="text"
@@ -997,7 +994,7 @@ export function BotCreateModal({
                           modelSearchInputRef.current?.focus({ preventScroll: true });
                         }}
                       >
-                        <X size={11} strokeWidth={1.7} trigger="none" />
+                        <X size={11} strokeWidth={1.7} />
                       </button>
                     )}
                   </div>
@@ -1055,7 +1052,7 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <Brain size={14} strokeWidth={1.6} trigger="none" />
+                <Brain size={14} strokeWidth={1.6} />
                 <span>专属记忆 (MEMORY.md)</span>
               </h2>
               <div className="seg" role="radiogroup" aria-label="记忆范围">
@@ -1106,7 +1103,7 @@ export function BotCreateModal({
                       title={r.firewall ? `${r.name} 已开启记忆隔离` : undefined}
                       onClick={() => toggleMemoryProject(r.id)}
                     >
-                      {r.firewall && <Lock size={11} strokeWidth={1.6} trigger="none" />}
+                      {r.firewall && <Lock size={11} strokeWidth={1.6} />}
                       <span>{r.name}</span>
                     </button>
                   );
@@ -1119,7 +1116,7 @@ export function BotCreateModal({
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
-                <Clock size={14} strokeWidth={1.6} trigger="none" />
+                <Clock size={14} strokeWidth={1.6} />
                 <span>自动化与触发</span>
               </h2>
               <div className="seg" role="radiogroup" aria-label="触发方式">
@@ -1219,13 +1216,13 @@ export function BotCreateModal({
                     >
                       <span className="bots-event-opt-copy">
                         <span className="bots-event-opt-title">
-                          <Zap size={12} strokeWidth={1.6} trigger="none" />
+                          <Zap size={12} strokeWidth={1.6} />
                           <span>{ev.label}</span>
                           <span className="bots-event-opt-source">{ev.source}</span>
                         </span>
                         <span className="bots-event-opt-desc">{ev.detail}</span>
                       </span>
-                      {on && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />}
+                      {on && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />}
                     </button>
                   );
                 })}
@@ -1288,11 +1285,11 @@ export function BotCreateModal({
               onClick={() => setAdvancedOpen((v) => !v)}
             >
               {advancedOpen ? (
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               ) : (
-                <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronRight size={13} strokeWidth={1.6} />
               )}
-              <Wrench size={13} strokeWidth={1.6} trigger="none" />
+              <Wrench size={13} strokeWidth={1.6} />
               <span>
                 绑定工作区、预检命令与专属 MCP 工具
                 {config.boundRepos.length + config.mcpTools.length + config.skills.length > 0
@@ -1339,9 +1336,9 @@ export function BotCreateModal({
                             aria-pressed={on}
                             onClick={() => toggleBoundRepo(r.id)}
                           >
-                            <Folder size={12} strokeWidth={1.6} trigger="none" />
+                            <Folder size={12} strokeWidth={1.6} />
                             <span>{r.name}</span>
-                            {on && <Check size={11} strokeWidth={1.8} trigger="none" />}
+                            {on && <Check size={11} strokeWidth={1.8} />}
                           </button>
                         );
                       })}
@@ -1382,7 +1379,7 @@ export function BotCreateModal({
                       disabled={!toolSourceDraft.trim()}
                       onClick={addMcpTool}
                     >
-                      <Plus size={13} strokeWidth={1.6} trigger="none" />
+                      <Plus size={13} strokeWidth={1.6} />
                       <span>添加</span>
                     </button>
                   </div>
@@ -1394,9 +1391,9 @@ export function BotCreateModal({
                           <div className="bots-tool-main">
                             <div className="bots-tool-title-line">
                               {tool.kind === 'url' ? (
-                                <Plug size={12} strokeWidth={1.6} trigger="none" />
+                                <Plug size={12} strokeWidth={1.6} />
                               ) : (
-                                <Terminal size={12} strokeWidth={1.6} trigger="none" />
+                                <Terminal size={12} strokeWidth={1.6} />
                               )}
                               <span className="bots-tool-name">{tool.name}</span>
                             </div>
@@ -1412,7 +1409,7 @@ export function BotCreateModal({
                               })
                             }
                           >
-                            <Trash size={12} strokeWidth={1.6} trigger="none" />
+                            <Trash size={12} strokeWidth={1.6} />
                           </button>
                         </div>
                       ))}
@@ -1444,7 +1441,7 @@ export function BotCreateModal({
                       disabled={!skillDraft.trim()}
                       onClick={addSkill}
                     >
-                      <Plus size={13} strokeWidth={1.6} trigger="none" />
+                      <Plus size={13} strokeWidth={1.6} />
                       <span>添加</span>
                     </button>
                   </div>
@@ -1461,7 +1458,7 @@ export function BotCreateModal({
                               updateConfig({ skills: config.skills.filter((s) => s !== sk) })
                             }
                           >
-                            <X size={11} strokeWidth={1.6} trigger="none" />
+                            <X size={11} strokeWidth={1.6} />
                           </button>
                         </span>
                       ))}
@@ -1474,7 +1471,7 @@ export function BotCreateModal({
 
           {errorMsg && (
             <div className="bots-section-sub" role="alert">
-              <Shield size={13} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />{' '}
+              <Shield size={13} strokeWidth={1.6} color="var(--danger-ink)" />{' '}
               <span>{errorMsg}</span>
             </div>
           )}
@@ -1497,9 +1494,9 @@ export function BotCreateModal({
               disabled={saving || !name.trim()}
             >
               {saving ? (
-                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
               ) : (
-                <Check size={13} strokeWidth={1.7} trigger="none" />
+                <Check size={13} strokeWidth={1.7} />
               )}
               <span>{saving ? '保存中…' : isEditing ? '保存修改' : '创建 Bot'}</span>
             </button>

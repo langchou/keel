@@ -12,7 +12,7 @@ import {
   Server,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   BOT_TEMPLATES,
   buildUpsertRequestFromBot,
@@ -25,7 +25,6 @@ import {
   type BotTemplateId,
 } from '../data/botTemplates';
 import { useImeGuard } from '../lib/ime';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 import type {
   EngineInfo,
   GlobalAgent,
@@ -38,8 +37,7 @@ import type {
 } from '../types/ipc';
 import { BotCreateModal } from './BotCreateModal';
 import { BotDetailPane } from './BotDetailPane';
-import { KeelDinoAvatar, describeDinoTraits } from './KeelDinoAvatar';
-import { KeelMascotSvg } from './KeelMascotPet';
+import { EntityMonogram } from './EntityMonogram';
 import { ENGINE_META, EngineLogo } from './VendorLogo';
 import '../styles/bots-orca.css';
 
@@ -120,7 +118,7 @@ export function UnifiedBotsView({
   }, [initialSelectedBotId]);
 
   const hasSupervisorBot = useMemo(
-    () => bots.some((b) => Boolean(b.isSupervisor) && !isNativeMascotBot(b)),
+    () => bots.some((b) => Boolean(b.isSupervisor)),
     [bots],
   );
   const hasSupervisorBotRef = useRef(hasSupervisorBot);
@@ -183,10 +181,9 @@ export function UnifiedBotsView({
       list.push(legacyAgentToBotRecord(ag, defaultLocalHost));
     }
     list.sort((a, b) => {
-      const aSup = Boolean(a.isSupervisor) && !isNativeMascotBot(a) ? 1 : 0;
-      const bSup = Boolean(b.isSupervisor) && !isNativeMascotBot(b) ? 1 : 0;
-      if (bSup !== aSup) return bSup - aSup;
-      return Number(isNativeMascotBot(b)) - Number(isNativeMascotBot(a));
+      const aSup = a.isSupervisor ? 1 : 0;
+      const bSup = b.isSupervisor ? 1 : 0;
+      return bSup - aSup;
     });
     return list;
   }, [bots, legacyAgents, dismissedLegacyIds, defaultLocalHost]);
@@ -297,9 +294,6 @@ export function UnifiedBotsView({
   const handleDelete = async (botId: string) => {
     const isPersistedBot = bots.some((b) => b.id === botId);
     const matchingBot = unifiedBots.find((b) => b.id === botId);
-    if (isNativeMascotBot(matchingBot) || botId === 'keel-native-mascot') {
-      return;
-    }
     const matchingLegacy = matchingBot
       ? legacyByHandle.get(normalizeBotHandle(matchingBot.handle).toLowerCase()) ??
         legacyAgents.find((a) => a.id === botId)
@@ -360,7 +354,7 @@ export function UnifiedBotsView({
               <h1 className="bots-rail-title">Bots</h1>
               {activeRunningCount > 0 ? (
                 <span className="bots-working-badge">
-                  <LoaderCircle size={10} strokeWidth={2} className="run-icon" trigger="none" />
+                  <LoaderCircle size={10} strokeWidth={2} className="run-icon" />
                   <span>{activeRunningCount} 工作中</span>
                 </span>
               ) : (
@@ -377,14 +371,14 @@ export function UnifiedBotsView({
               className="btn primary xs"
               onClick={() => openCreateModal()}
             >
-              <Plus size={13} strokeWidth={1.7} trigger="none" />
+              <Plus size={13} strokeWidth={1.7} />
               <span>新建 Bot</span>
             </button>
           </div>
 
           <div className="bots-rail-controls">
             <div className="bots-search-box">
-              <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" />
               <input
                 type="text"
                 value={query}
@@ -401,7 +395,7 @@ export function UnifiedBotsView({
                   aria-label="清空搜索"
                   onClick={() => setQuery('')}
                 >
-                  <X size={11} strokeWidth={1.6} trigger="none" />
+                  <X size={11} strokeWidth={1.6} />
                 </button>
               )}
             </div>
@@ -436,7 +430,7 @@ export function UnifiedBotsView({
           <div className="bots-rail-list" role="listbox" aria-label="已配置的 Bot">
             {loading && unifiedBots.length === 0 ? (
               <div className="bots-rail-empty">
-                <LoaderCircle size={16} strokeWidth={1.6} className="run-icon" trigger="none" />
+                <LoaderCircle size={16} strokeWidth={1.6} className="run-icon" />
                 <span>正在同步网格中的 Bots…</span>
               </div>
             ) : filteredBots.length === 0 ? (
@@ -458,7 +452,6 @@ export function UnifiedBotsView({
             ) : (
               filteredBots.map((bot) => {
                 const selected = selectedBot?.id === bot.id;
-                const nativeBot = isNativeMascotBot(bot);
                 const hostNode = nodeMap.get(bot.hostNodeId);
                 const legacyMatch = legacyByHandle.get(normalizeBotHandle(bot.handle).toLowerCase());
                 const cfg = parseBotOrcaConfig(bot, legacyMatch);
@@ -467,13 +460,7 @@ export function UnifiedBotsView({
                   Boolean(externalRunningBotIds?.has(bot.id)) ||
                   bot.status.toLowerCase() === 'running';
                 const tone = railStatusTone(isBotRunning ? 'running' : bot.status);
-                const dinoSeed = bot.id || bot.name;
-                const dinoState = isBotRunning
-                  ? 'working'
-                  : bot.status.toLowerCase() === 'paused'
-                    ? 'waiting'
-                    : 'idle';
-                const dinoTraits = nativeBot ? null : describeDinoTraits(dinoSeed);
+                const entitySeed = bot.id || bot.name;
                 const engineLabel = ENGINE_META[bot.engine]?.name ?? String(bot.engine);
                 const hostShort = hostNode?.isSelf
                   ? `本机 · ${shortNodeLabel(hostNode.displayName)}`
@@ -491,36 +478,30 @@ export function UnifiedBotsView({
                     onClick={() => setSelectedBotId(bot.id)}
                   >
                     <span
-                      className={`bots-rail-logo ${nativeBot ? 'km-native-plate' : 'kda-bot-plate'} ${
-                        isBotRunning ? 'running' : ''
-                      }`}
-                      title={nativeBot ? 'Keel 原生伴随伙伴' : `${bot.name} · ${dinoTraits?.summary ?? ''}`}
+                      className={`bots-rail-logo ${isBotRunning ? 'running' : ''}`}
+                      title={`${bot.name} (${bot.handle})`}
                     >
-                      {nativeBot ? (
-                        <KeelMascotSvg size={18} />
-                      ) : (
-                        <KeelDinoAvatar
-                          seed={dinoSeed}
-                          size={22}
-                          state={dinoState}
-                          title={`${bot.name} · ${dinoTraits?.summary ?? ''}`}
-                        />
-                      )}
+                      <EntityMonogram
+                        seed={entitySeed}
+                        label={bot.handle || bot.name}
+                        isSupervisor={Boolean(bot.isSupervisor)}
+                        size={28}
+                        title={`${bot.name} (${bot.handle})`}
+                      />
                     </span>
 
                     <div className="bots-rail-item-body">
                       <div className="bots-rail-item-top">
                         <span className="bots-rail-item-name">{bot.name}</span>
-                        {nativeBot && <span className="km-native-badge">原生</span>}
-                        {!nativeBot && bot.isSupervisor && (
+                        {bot.isSupervisor && (
                           <span className="bots-supervisor-badge compact" title="默认主管 Bot">
-                            <Compass size={10} strokeWidth={1.8} trigger="none" />
+                            <Compass size={10} strokeWidth={1.8} />
                             <span>主管</span>
                           </span>
                         )}
                         {isBotRunning ? (
                           <span className="bots-working-badge">
-                            <LoaderCircle size={10} strokeWidth={2} className="run-icon" trigger="none" />
+                            <LoaderCircle size={10} strokeWidth={2} className="run-icon" />
                             <span>工作中</span>
                           </span>
                         ) : (
@@ -533,32 +514,30 @@ export function UnifiedBotsView({
                       <div className="bots-rail-item-foot">
                         <span className="bots-rail-host-pill" title={`部署机器：${bot.hostNodeName}`}>
                           {isServerHostNode(hostNode) ? (
-                            <Server size={10} strokeWidth={1.7} trigger="none" />
+                            <Server size={10} strokeWidth={1.7} />
                           ) : (
-                            <Laptop size={10} strokeWidth={1.7} trigger="none" />
+                            <Laptop size={10} strokeWidth={1.7} />
                           )}
                           <span>{hostShort}</span>
                         </span>
 
                         <span className="bots-rail-indicators">
-                          {!nativeBot && (
-                            <span className="kda-engine-mini-tag" title={`驱动引擎：${engineLabel}`}>
-                              <EngineLogo engine={bot.engine} size={10} />
-                            </span>
-                          )}
+                          <span className="bots-engine-mini-tag" title={`驱动引擎：${engineLabel}`}>
+                            <EngineLogo engine={bot.engine} size={10} />
+                          </span>
                           {cfg.triggerKind === 'schedule' && (
                             <span title={`定时计划：${formatBotTriggerSummary(cfg, bot.scheduleCron)}`}>
-                              <Clock size={11} strokeWidth={1.6} trigger="none" />
+                              <Clock size={11} strokeWidth={1.6} />
                             </span>
                           )}
                           {cfg.triggerKind === 'event' && (
                             <span title={`事件触发：${formatBotTriggerSummary(cfg, bot.scheduleCron)}`}>
-                              <Zap size={11} strokeWidth={1.6} trigger="none" />
+                              <Zap size={11} strokeWidth={1.6} />
                             </span>
                           )}
                           {cfg.memoryEnabled && cfg.memoryScope !== 'off' && (
                             <span title="已启用专属 MEMORY.md">
-                              <Brain size={11} strokeWidth={1.6} trigger="none" />
+                              <Brain size={11} strokeWidth={1.6} />
                             </span>
                           )}
                         </span>
@@ -578,7 +557,7 @@ export function UnifiedBotsView({
             </span>
             {onOpenMesh && (
               <button type="button" className="link-btn" onClick={onOpenMesh}>
-                <Globe size={11} strokeWidth={1.6} trigger="none" /> Keel Connect
+                <Globe size={11} strokeWidth={1.6} /> Keel Connect
               </button>
             )}
           </div>
@@ -630,7 +609,7 @@ export function UnifiedBotsView({
             </div>
 
             <div className="bots-detail-empty">
-              <BotMessageSquare size={26} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+              <BotMessageSquare size={26} strokeWidth={1.5} color="var(--ink-muted)" />
               <h3 className="bots-detail-empty-title">还没有创建 Bot</h3>
               <p className="bots-detail-empty-sub">
                 Bot 不会默认创建，你可以按需新建自己的专属助手——配置人设、记忆、AI 供应商和定时任务，并随时与它 1 对 1 独立对话。
@@ -639,9 +618,9 @@ export function UnifiedBotsView({
                 <button
                   type="button"
                   className="btn primary sm"
-                  onClick={() => openCreateModal('custom')}
+                  onClick={() => openCreateModal()}
                 >
-                  <Plus size={13} strokeWidth={1.7} trigger="none" />
+                  <Plus size={13} strokeWidth={1.7} />
                   <span>新建 Bot</span>
                 </button>
                 {BOT_TEMPLATES.slice(0, 4).map((tpl) => (
@@ -651,7 +630,7 @@ export function UnifiedBotsView({
                     className="btn secondary sm"
                     onClick={() => openCreateModal(tpl.id)}
                   >
-                    <Plus size={13} strokeWidth={1.6} trigger="none" />
+                    <Plus size={13} strokeWidth={1.6} />
                     <span>{tpl.label}模板</span>
                   </button>
                 ))}

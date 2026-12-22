@@ -20,7 +20,7 @@ import {
   Terminal,
   Users,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   describeCapability,
   getExtensionSourceBadge,
@@ -102,14 +102,14 @@ function renderExternalExtensionIcon(ext: ExtensionDescriptor): React.ReactNode 
   });
   if (vendorLogo) return <VendorLogo vendor={vendorLogo} size={20} />;
   const stageIcon = ext.manifest?.stageTab?.icon;
-  if (stageIcon === 'layers') return <Layers size={18} strokeWidth={1.6} trigger="none" />;
-  if (stageIcon === 'kanban') return <Kanban size={18} strokeWidth={1.6} trigger="none" />;
-  if (stageIcon === 'globe') return <Globe size={18} strokeWidth={1.6} trigger="none" />;
-  if (stageIcon === 'terminal') return <Terminal size={18} strokeWidth={1.6} trigger="none" />;
-  if (stageIcon === 'book-open') return <BookOpen size={18} strokeWidth={1.6} trigger="none" />;
-  if (stageIcon === 'plug' || ext.category === 'MCP') return <Plug size={18} strokeWidth={1.6} trigger="none" />;
-  if (ext.category === 'Skill') return <BookOpen size={18} strokeWidth={1.6} trigger="none" />;
-  return <Blocks size={18} strokeWidth={1.6} trigger="none" />;
+  if (stageIcon === 'layers') return <Layers size={18} strokeWidth={1.6} />;
+  if (stageIcon === 'kanban') return <Kanban size={18} strokeWidth={1.6} />;
+  if (stageIcon === 'globe') return <Globe size={18} strokeWidth={1.6} />;
+  if (stageIcon === 'terminal') return <Terminal size={18} strokeWidth={1.6} />;
+  if (stageIcon === 'book-open') return <BookOpen size={18} strokeWidth={1.6} />;
+  if (stageIcon === 'plug' || ext.category === 'MCP') return <Plug size={18} strokeWidth={1.6} />;
+  if (ext.category === 'Skill') return <BookOpen size={18} strokeWidth={1.6} />;
+  return <Blocks size={18} strokeWidth={1.6} />;
 }
 
 export function ExtensionsView({
@@ -202,7 +202,7 @@ export function ExtensionsView({
         actionLabel: swarmExt?.installed ? '打开面板' : '启用扩展',
         detailText:
           'Swarm 通过本地内嵌 MCP Hub 为并行执行的智能体提供任务分发、共享留言板、Artifact 发布与人工决策挂起能力。需要至少 1 个就绪的本地 ACP 智能体。',
-        icon: <Users size={24} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />,
+        icon: <Users size={24} strokeWidth={1.6} color="var(--accent-signal)" />,
         onPrimary: () => {
           if (swarmExt && !swarmExt.installed) {
             onToggleInstall(swarmExt);
@@ -281,7 +281,7 @@ export function ExtensionsView({
         tab: 'swarm',
         ext: swarmExt,
         installed: swarmExt?.installed ?? true,
-        icon: <Users size={20} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />,
+        icon: <Users size={20} strokeWidth={1.6} color="var(--accent-signal)" />,
         category: 'ADE 扩展',
       },
       {
@@ -290,7 +290,7 @@ export function ExtensionsView({
         desc: '读取真实 git diff，支持按行留修改意见并直接发回智能体修复',
         tab: 'review',
         installed: true,
-        icon: <FileDiff size={20} strokeWidth={1.6} color="var(--warn-ink)" trigger="none" />,
+        icon: <FileDiff size={20} strokeWidth={1.6} color="var(--warn-ink)" />,
         category: 'ADE 扩展',
       },
       {
@@ -299,7 +299,7 @@ export function ExtensionsView({
         desc: '按需挂载真实系统 Shell，直连当前仓库或 Worktree 目录',
         tab: 'pty',
         installed: true,
-        icon: <Terminal size={20} strokeWidth={1.6} color="var(--ink-primary)" trigger="none" />,
+        icon: <Terminal size={20} strokeWidth={1.6} color="var(--ink-primary)" />,
         category: 'ADE 扩展',
       },
       {
@@ -308,7 +308,7 @@ export function ExtensionsView({
         desc: '安全沙箱渲染 HTML / SVG / Markdown 与图像产出',
         tab: 'artifact',
         installed: true,
-        icon: <Layers size={20} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />,
+        icon: <Layers size={20} strokeWidth={1.6} color="var(--accent-signal)" />,
         category: 'ADE 扩展',
       },
     ];
@@ -389,7 +389,7 @@ export function ExtensionsView({
     >
       <header className="panel-head">
         <div className="panel-head-left">
-          <Blocks size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Blocks size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <h1 className="panel-title">扩展与接入</h1>
         </div>
         <div className="panel-head-right">
@@ -537,7 +537,7 @@ export function ExtensionsView({
           {/* Pill Search Bar + Filter Button (Antigravity Customizations craft) */}
           <div className="market-search-row">
             <div className="market-search-pill">
-              <Search size={15} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <Search size={15} strokeWidth={1.6} color="var(--ink-muted)" />
               <input
                 value={marketQuery}
                 onChange={(e) => onSetQuery(e.target.value)}
@@ -588,7 +588,7 @@ export function ExtensionsView({
                     <span className="menu-label">
                       <span className="menu-title">{cat}</span>
                     </span>
-                    {marketCat === cat && <Check size={14} strokeWidth={1.6} color="var(--ink-primary)" trigger="none" />}
+                    {marketCat === cat && <Check size={14} strokeWidth={1.6} color="var(--ink-primary)" />}
                   </button>
                 ))}
               </AnchoredPopover>
@@ -805,7 +805,7 @@ export function ExtensionsView({
                     className="btn secondary sm"
                     onClick={() => void onLinkDevDir()}
                   >
-                    <FolderOpen size={13} strokeWidth={1.65} trigger="none" />
+                    <FolderOpen size={13} strokeWidth={1.65} />
                     <span>加载开发目录…</span>
                   </button>
                 )}
@@ -815,7 +815,7 @@ export function ExtensionsView({
                     className="btn secondary sm"
                     onClick={() => void onInstallArchive()}
                   >
-                    <Package size={13} strokeWidth={1.65} trigger="none" />
+                    <Package size={13} strokeWidth={1.65} />
                     <span>导入 .keel-ext…</span>
                   </button>
                 )}
@@ -827,7 +827,7 @@ export function ExtensionsView({
                     onClick={() => void handleRefreshClick()}
                     title="重新扫描 ~/.keel/extensions/"
                   >
-                    <RotateCw size={13} strokeWidth={1.65} trigger="none" />
+                    <RotateCw size={13} strokeWidth={1.65} />
                     <span>{refreshing ? '刷新中' : '刷新'}</span>
                   </button>
                 )}
@@ -862,7 +862,7 @@ export function ExtensionsView({
                           )}
                           {pendingReconsent && (
                             <span className="ext-badge tone-warn">
-                              <ShieldAlert size={10} strokeWidth={1.7} trigger="none" />
+                              <ShieldAlert size={10} strokeWidth={1.7} />
                               <span>待重授权</span>
                             </span>
                           )}
@@ -918,7 +918,7 @@ export function ExtensionsView({
                             disabled={reloadingExtId === pl.id}
                             onClick={() => void handleReloadExtClick(pl.id)}
                           >
-                            <RotateCw size={14} strokeWidth={1.65} trigger="none" />
+                            <RotateCw size={14} strokeWidth={1.65} />
                           </button>
                         )}
 
@@ -1026,7 +1026,7 @@ export function ExtensionsView({
                                   onOpenExtensionSettings(pl.id);
                                 }}
                               >
-                                <Settings size={13} strokeWidth={1.6} trigger="none" />
+                                <Settings size={13} strokeWidth={1.6} />
                                 <span className="menu-title">设置</span>
                               </button>
                             )}
@@ -1054,7 +1054,7 @@ export function ExtensionsView({
               </div>
             ) : (
               <div className="market-local-empty">
-                <Plug size={16} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <Plug size={16} strokeWidth={1.6} color="var(--ink-muted)" />
                 <span>
                   暂无外部扩展。点击右上角「加载开发目录…」直连本地开发扩展、导入 `.keel-ext` 离线包，或将扩展包放入{' '}
                   <code className="mono">~/.keel/extensions/</code> 后刷新。

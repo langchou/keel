@@ -497,7 +497,15 @@
     gap: 2px;
   }
 
+  .hv-row-title-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
   .hv-row-title {
+    min-width: 0;
     font-size: var(--t-ui);
     font-weight: 500;
     color: var(--ink-primary);

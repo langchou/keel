@@ -1,5 +1,6 @@
 use crate::state::AppState;
 use crate::workspace::gitignore::GitIgnoreMatcher;
+use crate::workspace::path_guard::{self, TccPathFilter, WalkTccGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
@@ -109,7 +110,7 @@ struct DirChildEntry {
     size: u64,
 }
 
-fn read_sorted_children(dir: &Path) -> Vec<DirChildEntry> {
+fn read_sorted_children(dir: &Path, walk_guard: &WalkTccGuard<'_>) -> Vec<DirChildEntry> {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -120,10 +121,16 @@ fn read_sorted_children(dir: &Path) -> Vec<DirChildEntry> {
             continue;
         }
         let path = entry.path();
+        if walk_guard.should_skip_entry(&path, &name) {
+            continue;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         let is_symlink = file_type.is_symlink();
+        if is_symlink && walk_guard.is_symlink_target_tcc_protected(&path) {
+            continue;
+        }
         let is_dir = if is_symlink {
             std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false)
         } else {
@@ -235,10 +242,11 @@ fn walk_tree_recursive(
     max_depth: usize,
     max_entries: usize,
     gitignore: &mut GitIgnoreMatcher,
+    walk_guard: &WalkTccGuard<'_>,
     nodes: &mut Vec<WorkspaceTreeNode>,
     truncated: &mut bool,
 ) {
-    let children = read_sorted_children(dir);
+    let children = read_sorted_children(dir, walk_guard);
     for child in children {
         let relative_path = to_relative_slash_path(root, &child.path);
         if gitignore.is_ignored(Path::new(&relative_path), child.is_dir) {
@@ -265,6 +273,7 @@ fn walk_tree_recursive(
                 max_depth,
                 max_entries,
                 gitignore,
+                walk_guard,
                 nodes,
                 truncated,
             );
@@ -280,7 +289,23 @@ pub(crate) fn list_workspace_tree_sync(
     max_depth: Option<usize>,
     max_entries: Option<usize>,
 ) -> Result<WorkspaceTreeResponse, String> {
+    let tcc_filter = TccPathFilter::from_system();
+    list_workspace_tree_sync_with_filter(root_path, max_depth, max_entries, &tcc_filter)
+}
+
+fn list_workspace_tree_sync_with_filter(
+    root_path: &str,
+    max_depth: Option<usize>,
+    max_entries: Option<usize>,
+    tcc_filter: &TccPathFilter,
+) -> Result<WorkspaceTreeResponse, String> {
     let canonical_root = canonicalize_root_dir(root_path)?;
+    if tcc_filter.is_unsafe_scan_root(&canonical_root) {
+        return Err(format!(
+            "拒绝扫描系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录：{}",
+            canonical_root.display()
+        ));
+    }
     let depth_limit = max_depth
         .unwrap_or(DEFAULT_MAX_DEPTH)
         .clamp(1, MAX_ALLOWED_DEPTH);
@@ -295,6 +320,7 @@ pub(crate) fn list_workspace_tree_sync(
         }
     }
 
+    let walk_guard = tcc_filter.for_walk(&canonical_root);
     let mut gitignore = GitIgnoreMatcher::from_root(&canonical_root);
     let mut nodes = Vec::new();
     let mut truncated = false;
@@ -305,6 +331,7 @@ pub(crate) fn list_workspace_tree_sync(
         depth_limit,
         entry_limit,
         &mut gitignore,
+        &walk_guard,
         &mut nodes,
         &mut truncated,
     );
@@ -322,6 +349,7 @@ pub(crate) fn list_workspace_tree_sync(
     Ok(response)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_files_for_search(
     root: &Path,
     dir: &Path,
@@ -329,12 +357,13 @@ fn collect_files_for_search(
     max_depth: usize,
     max_files: usize,
     gitignore: &mut GitIgnoreMatcher,
+    walk_guard: &WalkTccGuard<'_>,
     out: &mut Vec<WorkspaceTreeNode>,
 ) {
     if out.len() >= max_files {
         return;
     }
-    let children = read_sorted_children(dir);
+    let children = read_sorted_children(dir, walk_guard);
     for child in children {
         if out.len() >= max_files {
             return;
@@ -353,6 +382,7 @@ fn collect_files_for_search(
                     max_depth,
                     max_files,
                     gitignore,
+                    walk_guard,
                     out,
                 );
             }
@@ -518,11 +548,28 @@ pub(crate) fn search_workspace_files_sync(
     query: &str,
     limit: Option<usize>,
 ) -> Result<Vec<WorkspaceTreeNode>, String> {
+    let tcc_filter = TccPathFilter::from_system();
+    search_workspace_files_sync_with_filter(root_path, query, limit, &tcc_filter)
+}
+
+fn search_workspace_files_sync_with_filter(
+    root_path: &str,
+    query: &str,
+    limit: Option<usize>,
+    tcc_filter: &TccPathFilter,
+) -> Result<Vec<WorkspaceTreeNode>, String> {
     let canonical_root = canonicalize_root_dir(root_path)?;
+    if tcc_filter.is_unsafe_scan_root(&canonical_root) {
+        return Err(format!(
+            "拒绝搜索系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录：{}",
+            canonical_root.display()
+        ));
+    }
     let max_results = limit
         .unwrap_or(DEFAULT_SEARCH_LIMIT)
         .clamp(1, MAX_SEARCH_LIMIT);
 
+    let walk_guard = tcc_filter.for_walk(&canonical_root);
     let mut gitignore = GitIgnoreMatcher::from_root(&canonical_root);
     let mut all_files = Vec::new();
     collect_files_for_search(
@@ -532,6 +579,7 @@ pub(crate) fn search_workspace_files_sync(
         SEARCH_SCAN_MAX_DEPTH,
         SEARCH_SCAN_MAX_FILES,
         &mut gitignore,
+        &walk_guard,
         &mut all_files,
     );
 
@@ -631,11 +679,8 @@ pub async fn workspace_list_tree(
 ) -> Result<WorkspaceTreeResponse, String> {
     let allowed_roots = collect_allowed_roots(&state).await;
     tauri::async_runtime::spawn_blocking(move || {
-        let validated_root = crate::workspace::path_guard::validate_workspace_path(
-            &allowed_roots,
-            &root_path,
-            false,
-        )?;
+        let validated_root =
+            path_guard::validate_workspace_scan_root(&allowed_roots, &root_path)?;
         list_workspace_tree_sync(&validated_root.to_string_lossy(), max_depth, max_entries)
     })
     .await
@@ -651,11 +696,8 @@ pub async fn workspace_search_files(
 ) -> Result<Vec<WorkspaceTreeNode>, String> {
     let allowed_roots = collect_allowed_roots(&state).await;
     tauri::async_runtime::spawn_blocking(move || {
-        let validated_root = crate::workspace::path_guard::validate_workspace_path(
-            &allowed_roots,
-            &root_path,
-            false,
-        )?;
+        let validated_root =
+            path_guard::validate_workspace_scan_root(&allowed_roots, &root_path)?;
         search_workspace_files_sync(&validated_root.to_string_lossy(), &query, limit)
     })
     .await
@@ -1072,5 +1114,77 @@ mod tests {
         assert!(rels.contains(&"c_written.txt"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_file_explorer_rejects_home_root_and_skips_macos_tcc_bundles() {
+        let base = make_temp_dir("tcc-guard");
+        let fake_home = base.join("Users/carol");
+        let music = fake_home.join("Music");
+        let pictures = fake_home.join("Pictures");
+        let repo = fake_home.join("code/app");
+        let music_bundle = repo.join("My.musiclibrary");
+        let photos_bundle = repo.join("Photos Library.photoslibrary");
+        let tv_bundle = repo.join("Shows.tvlibrary");
+
+        for d in [
+            &music,
+            &pictures,
+            &repo.join("src/Music"),
+            &music_bundle,
+            &photos_bundle,
+            &tv_bundle,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(music.join("song.mp3"), "x").unwrap();
+        fs::write(music_bundle.join("db.bin"), "x").unwrap();
+        fs::write(photos_bundle.join("db.bin"), "x").unwrap();
+        fs::write(tv_bundle.join("db.bin"), "x").unwrap();
+        fs::write(repo.join("src/Music/audio.rs"), "pub fn audio() {}").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let _ = symlink(&music, repo.join("linked_music"));
+            let _ = symlink("../../Music", repo.join("rel_linked_music"));
+            let _ = symlink("../..", repo.join("rel_linked_home"));
+        }
+
+        let tcc_filter = TccPathFilter::for_home(Some(&fake_home));
+
+        // Home root, ~/Music, ~/Pictures, and media bundles are rejected as tree/search roots
+        for forbidden in [&fake_home, &music, &pictures, &photos_bundle] {
+            let p = forbidden.display().to_string();
+            assert!(
+                list_workspace_tree_sync_with_filter(&p, Some(3), Some(100), &tcc_filter).is_err(),
+                "tree must reject {p}"
+            );
+            assert!(
+                search_workspace_files_sync_with_filter(&p, "song", Some(20), &tcc_filter).is_err(),
+                "file search must reject {p}"
+            );
+        }
+
+        // Valid repo skips embedded media bundles and symlinks to ~/Music/$HOME, while keeping src/Music/audio.rs
+        let repo_str = repo.display().to_string();
+        let tree = list_workspace_tree_sync_with_filter(&repo_str, Some(5), Some(100), &tcc_filter)
+            .expect("valid repo tree succeeds");
+        let rels: Vec<&str> = tree.nodes.iter().map(|n| n.relative_path.as_str()).collect();
+        assert!(rels.contains(&"src/Music/audio.rs"));
+        assert!(!rels.iter().any(|r| r.contains("musiclibrary")));
+        assert!(!rels.iter().any(|r| r.contains("photoslibrary")));
+        assert!(!rels.iter().any(|r| r.contains("tvlibrary")));
+        assert!(!rels.iter().any(|r| r.contains("linked_music")));
+        assert!(!rels.iter().any(|r| r.contains("rel_linked_home")));
+
+        let hits = search_workspace_files_sync_with_filter(&repo_str, "db", Some(20), &tcc_filter)
+            .expect("valid repo file search succeeds");
+        assert!(
+            hits.is_empty(),
+            "media bundle internals must never appear in file search: {hits:?}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

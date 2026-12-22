@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Unlink,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   canonicalCapabilityKey,
   describeCapability,
@@ -87,7 +87,7 @@ export function ExtensionConsentModal({
         <>
           <div className="modal-head">
             <span className="modal-head-title">
-              <ShieldAlert size={16} strokeWidth={1.65} color="var(--warn-ink)" trigger="none" />
+              <ShieldAlert size={16} strokeWidth={1.65} color="var(--warn-ink)" />
               <span>{isReconsent ? '扩展权限已变更，需重新确认' : '确认启用外部扩展'}</span>
             </span>
             <button
@@ -173,7 +173,7 @@ export function ExtensionConsentModal({
                 disabled={busy}
                 onClick={() => void onApprove(descriptor)}
               >
-                <ShieldCheck size={14} strokeWidth={1.7} trigger="none" />
+                <ShieldCheck size={14} strokeWidth={1.7} />
                 <span>{busy ? '处理中…' : isReconsent ? '批准新权限并恢复' : '批准并启用'}</span>
               </button>
             </div>
@@ -212,7 +212,7 @@ export function ExtensionOriginApprovalModal({
         <>
           <div className="modal-head">
             <span className="modal-head-title">
-              <Globe size={16} strokeWidth={1.65} color="var(--warn-ink)" trigger="none" />
+              <Globe size={16} strokeWidth={1.65} color="var(--warn-ink)" />
               <span>批准扩展访问外部域名</span>
             </span>
             <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -242,7 +242,7 @@ export function ExtensionOriginApprovalModal({
                 disabled={busy}
                 onClick={() => void onApprove(prompt)}
               >
-                <Check size={14} strokeWidth={1.7} trigger="none" />
+                <Check size={14} strokeWidth={1.7} />
                 <span>{busy ? '授权中…' : '批准该域名访问'}</span>
               </button>
             </div>
@@ -290,7 +290,7 @@ export function ExtensionRemoveModal({
         <>
           <div className="modal-head">
             <span className="modal-head-title">
-              <Unlink size={16} strokeWidth={1.65} color="var(--danger-ink)" trigger="none" />
+              <Unlink size={16} strokeWidth={1.65} color="var(--danger-ink)" />
               <span>{isLocalLink ? '解除开发目录链接' : '移除外部扩展'}</span>
             </span>
             <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -594,7 +594,7 @@ export function ExtensionSettingsModal({
         <>
           <div className="modal-head">
             <span className="modal-head-title">
-              <Settings size={16} strokeWidth={1.65} trigger="none" />
+              <Settings size={16} strokeWidth={1.65} />
               <span>{descriptor.name} · 设置</span>
             </span>
             <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -612,7 +612,7 @@ export function ExtensionSettingsModal({
                     descriptor.secretProtection === 'os-keyring' ? 'tone-ok' : 'tone-warn'
                   }`}
                 >
-                  <KeyRound size={10} strokeWidth={1.7} trigger="none" />
+                  <KeyRound size={10} strokeWidth={1.7} />
                   <span>
                     {descriptor.secretProtection === 'os-keyring'
                       ? '系统钥匙串已就绪'
@@ -646,11 +646,11 @@ export function ExtensionSettingsModal({
 
             {!descriptor.installed ? (
               <div className="ext-modal-note">
-                <CircleAlert size={13} strokeWidth={1.65} trigger="none" /> 该扩展当前处于停用态，请先启用扩展后再保存配置项。
+                <CircleAlert size={13} strokeWidth={1.65} /> 该扩展当前处于停用态，请先启用扩展后再保存配置项。
               </div>
             ) : descriptor.grantStatus === 'grant_pending' ? (
               <div className="ext-modal-note warn">
-                <ShieldAlert size={13} strokeWidth={1.65} trigger="none" /> 该扩展权限尚未确认或发生变更，请先完成权限授权后再修改配置项。
+                <ShieldAlert size={13} strokeWidth={1.65} /> 该扩展权限尚未确认或发生变更，请先完成权限授权后再修改配置项。
               </div>
             ) : null}
 

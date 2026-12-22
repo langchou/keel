@@ -12,7 +12,7 @@ import {
   Trash,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   removeAttachmentAndSyncSeq,
   removeImagePlaceholderFromText,
@@ -464,7 +464,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
               className={`steer-status-pill phase-${st.phase}`}
               title={st.textPreview ? `中途注入：${st.textPreview}` : undefined}
             >
-              <Zap size={11} strokeWidth={1.7} trigger="none" />
+              <Zap size={11} strokeWidth={1.7} />
               <span className="steer-status-phase">{STEER_PHASE_LABELS[st.phase]}</span>
               {st.textPreview && (
                 <span className="steer-status-preview">“{st.textPreview}”</span>
@@ -483,9 +483,9 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
         >
           <span className="queued-section-title">
             {blockedByInteraction || hasReturned ? (
-              <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+              <CircleAlert size={12} strokeWidth={1.7} />
             ) : (
-              <Clock size={12} strokeWidth={1.7} trigger="none" />
+              <Clock size={12} strokeWidth={1.7} />
             )}
             <span>{headerStatusText}</span>
           </span>
@@ -497,7 +497,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                 className="queued-header-btn primary"
                 onClick={() => void onResumeQueue(threadId)}
               >
-                <Play size={11} strokeWidth={1.7} trigger="none" />
+                <Play size={11} strokeWidth={1.7} />
                 <span>继续排队</span>
               </button>
             )}
@@ -520,7 +520,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                   )
                 }
               >
-                <Send size={11} strokeWidth={1.7} trigger="none" />
+                <Send size={11} strokeWidth={1.7} />
                 <span>全部合并发送</span>
               </button>
             )}
@@ -531,7 +531,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
               title="清空所有排队中的消息"
               onClick={() => void onClearQueue(threadId)}
             >
-              <Trash size={11} strokeWidth={1.6} trigger="none" />
+              <Trash size={11} strokeWidth={1.6} />
               <span>清空</span>
             </button>
           </div>
@@ -725,7 +725,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                               }
                             }}
                           >
-                            <X size={11} strokeWidth={1.7} trigger="none" />
+                            <X size={11} strokeWidth={1.7} />
                           </button>
                         </span>
                         );
@@ -774,7 +774,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                         }
                         onClick={() => void commitInlineEdit()}
                       >
-                        <Check size={11} strokeWidth={1.8} trigger="none" />
+                        <Check size={11} strokeWidth={1.8} />
                         <span>保存 ({modKey}↵)</span>
                       </button>
                     </div>
@@ -798,7 +798,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                   )}
                   {isReturned && card.returnedReason && (
                     <div className="msg-queued-error-note">
-                      <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+                      <CircleAlert size={12} strokeWidth={1.7} />
                       <span>{card.returnedReason}</span>
                     </div>
                   )}
@@ -811,9 +811,9 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
               <div className="msg-queued-bar">
                 <span className={`msg-queued-status ${isReturned ? 'is-error' : ''}`}>
                   {isReturned ? (
-                    <CircleAlert size={11} strokeWidth={1.6} trigger="none" />
+                    <CircleAlert size={11} strokeWidth={1.6} />
                   ) : (
-                    <Clock size={11} strokeWidth={1.6} trigger="none" />
+                    <Clock size={11} strokeWidth={1.6} />
                   )}
                   <span>{statusLabel}</span>
                 </span>
@@ -830,7 +830,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                           aria-label="上移待发送消息"
                           onClick={() => handleMoveByOffset(idx, -1)}
                         >
-                          <ChevronUp size={12} strokeWidth={1.7} trigger="none" />
+                          <ChevronUp size={12} strokeWidth={1.7} />
                         </button>
                         <button
                           type="button"
@@ -840,7 +840,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                           aria-label="下移待发送消息"
                           onClick={() => handleMoveByOffset(idx, 1)}
                         >
-                          <ChevronDown size={12} strokeWidth={1.7} trigger="none" />
+                          <ChevronDown size={12} strokeWidth={1.7} />
                         </button>
                       </div>
                     )}
@@ -859,11 +859,11 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                       onClick={() => void triggerSendNow(card.id, actionSpec.mode)}
                     >
                       {actionSpec.icon === 'retry' ? (
-                        <RotateCw size={11} strokeWidth={1.7} trigger="none" />
+                        <RotateCw size={11} strokeWidth={1.7} />
                       ) : actionSpec.icon === 'send' ? (
-                        <Send size={11} strokeWidth={1.6} trigger="none" />
+                        <Send size={11} strokeWidth={1.6} />
                       ) : (
-                        <Zap size={11} strokeWidth={1.6} trigger="none" />
+                        <Zap size={11} strokeWidth={1.6} />
                       )}
                       <span>{actionSpec.label}</span>
                     </button>
@@ -875,7 +875,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                       aria-label="编辑待发送消息"
                       onClick={() => void startInlineEdit(card)}
                     >
-                      <Pencil size={12} strokeWidth={1.6} trigger="none" />
+                      <Pencil size={12} strokeWidth={1.6} />
                     </button>
 
                     <button
@@ -885,7 +885,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                       aria-label="取消待发送消息"
                       onClick={() => void onDeleteCard(threadId, card.id)}
                     >
-                      <X size={12} strokeWidth={1.6} trigger="none" />
+                      <X size={12} strokeWidth={1.6} />
                     </button>
                   </div>
                 )}
@@ -932,7 +932,7 @@ export const QueuedFloatingPill: React.FC<QueuedFloatingPillProps> = ({
         onClick={onJumpToQueue}
         title="跳转到底部待发送消息气泡"
       >
-        <ChevronDown size={13} strokeWidth={1.8} trigger="none" />
+        <ChevronDown size={13} strokeWidth={1.8} />
         <span>{label}</span>
       </button>
     </div>

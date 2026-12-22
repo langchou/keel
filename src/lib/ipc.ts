@@ -8,6 +8,10 @@ import {
 import { ENGINE_META } from '../components/VendorLogo';
 import { APP_BUILD_VERSION } from './appVersion';
 import { buildBrowserPreviewShellDoc } from './artifactPreview';
+import {
+  hasVisibleAssistantContent,
+  sanitizeAssistantDisplayText,
+} from './assistantSanitize';
 import { summarizeNotificationText } from './notificationPreview';
 import type {
   ApprovedOriginEntry,
@@ -6145,10 +6149,8 @@ export const ipc = {
       st.status.nodes[0];
 
     const existing = req.id ? st.bots.find((b) => b.id === req.id) : undefined;
-    const isNativeBot = Boolean(existing?.isNative) || existing?.id === 'bot-keel-native' || normalizedHandle.toLowerCase() === '@keel';
-    const nextIsSupervisor = isNativeBot
-      ? false
-      : req.isSupervisor !== undefined
+    const nextIsSupervisor =
+      req.isSupervisor !== undefined
         ? Boolean(req.isSupervisor)
         : Boolean(existing?.isSupervisor);
     const record: SharedBotRecord = {
@@ -6173,7 +6175,7 @@ export const ipc = {
         req.lastSummary !== undefined
           ? req.lastSummary
           : existing?.lastSummary ?? '已在网格注册，随时可发起对话或按计划执行。',
-      isNative: isNativeBot,
+      isNative: false,
       isSupervisor: nextIsSupervisor,
       createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
@@ -7912,7 +7914,19 @@ export const ipc = {
       for (let i = 0; i < proj.stream.length; i += 1) {
         const item = proj.stream[i];
         const text =
-          item.type === 'user' || item.type === 'assistant' || item.type === 'deliverable'
+          item.type === 'assistant'
+            ? (() => {
+                const clean = sanitizeAssistantDisplayText(item.text);
+                if (clean.trim()) return clean;
+                if (item.thought?.trim()) return item.thought;
+                if (item.toolCalls?.length) {
+                  return item.toolCalls
+                    .map((tc) => [tc.toolName, tc.target].filter(Boolean).join(' '))
+                    .join('\n');
+                }
+                return '';
+              })()
+            : item.type === 'user' || item.type === 'deliverable'
             ? item.text
             : item.type === 'plan_proposal'
             ? `${item.title}\n${item.summary}`
@@ -7990,6 +8004,13 @@ export const ipc = {
     const now = new Date().toISOString();
     const safeSlug = (proj.slug || 'thread').toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
     if (format === 'json') {
+      const cleanStream = proj.stream
+        .filter((it) => it.type !== 'assistant' || hasVisibleAssistantContent(it))
+        .map((it) =>
+          it.type === 'assistant'
+            ? { ...it, text: sanitizeAssistantDisplayText(it.text) }
+            : it,
+        );
       return {
         threadId: proj.id,
         slug: proj.slug,
@@ -7997,22 +8018,40 @@ export const ipc = {
         format: 'json',
         filename: `keel-${safeSlug}.json`,
         mimeType: 'application/json; charset=utf-8',
-        content: JSON.stringify({ schemaVersion: 1, exportedAt: now, thread: proj }, null, 2),
-        messageCount: proj.stream.length,
+        content: JSON.stringify(
+          { schemaVersion: 1, exportedAt: now, thread: { ...proj, stream: cleanStream } },
+          null,
+          2,
+        ),
+        messageCount: cleanStream.length,
         exportedAt: now,
       };
     }
-    const lines = [
-      `# ${proj.slug}`,
-      '',
-      ...proj.stream.map((it, idx) =>
-        it.type === 'user'
-          ? `### ${idx + 1}. User (${it.time})\n\n${it.text}\n`
-          : it.type === 'assistant'
-          ? `### ${idx + 1}. Assistant (${it.time})\n\n${it.text}\n`
-          : '',
-      ),
-    ].filter(Boolean);
+    const lines: string[] = [`# ${proj.slug}`, ''];
+    let visibleIdx = 0;
+    for (const it of proj.stream) {
+      if (it.type === 'user') {
+        visibleIdx += 1;
+        lines.push(`### ${visibleIdx}. User (${it.time})\n\n${it.text}\n`);
+      } else if (it.type === 'assistant') {
+        if (!hasVisibleAssistantContent(it)) continue;
+        visibleIdx += 1;
+        const cleanText = sanitizeAssistantDisplayText(it.text).trim();
+        const parts: string[] = [`### ${visibleIdx}. Assistant (${it.time})`];
+        if (it.thought?.trim()) {
+          parts.push(`<details>\n<summary>Thinking</summary>\n\n${it.thought.trim()}\n\n</details>`);
+        }
+        if (it.toolCalls && it.toolCalls.length > 0) {
+          parts.push(
+            `**Tools:**\n${it.toolCalls.map((tc) => `- \`${tc.toolName}\` (${tc.status})`).join('\n')}`,
+          );
+        }
+        if (cleanText) {
+          parts.push(cleanText);
+        }
+        lines.push(`${parts.join('\n\n')}\n`);
+      }
+    }
     return {
       threadId: proj.id,
       slug: proj.slug,
@@ -8021,7 +8060,7 @@ export const ipc = {
       filename: `keel-${safeSlug}.md`,
       mimeType: 'text/markdown; charset=utf-8',
       content: lines.join('\n'),
-      messageCount: proj.stream.length,
+      messageCount: visibleIdx,
       exportedAt: now,
     };
   },

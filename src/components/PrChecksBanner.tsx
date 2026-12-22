@@ -22,7 +22,7 @@ import {
   Send,
   Wrench,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { AnchoredPopover } from './motion/Overlays';
@@ -161,27 +161,27 @@ function formatPrState(pr: ForgePrStatus): {
     return {
       label: '已合并',
       tone: 'accent',
-      icon: <GitMerge size={11} strokeWidth={1.8} trigger="none" />,
+      icon: <GitMerge size={11} strokeWidth={1.8} />,
     };
   }
   if (lower === 'closed') {
     return {
       label: '已关闭',
       tone: 'danger',
-      icon: <GitPullRequestClosed size={11} strokeWidth={1.8} trigger="none" />,
+      icon: <GitPullRequestClosed size={11} strokeWidth={1.8} />,
     };
   }
   if (pr.isDraft) {
     return {
       label: '草稿',
       tone: 'neutral',
-      icon: <GitPullRequestDraft size={11} strokeWidth={1.8} trigger="none" />,
+      icon: <GitPullRequestDraft size={11} strokeWidth={1.8} />,
     };
   }
   return {
     label: 'Open',
     tone: 'ok',
-    icon: <GitPullRequest size={11} strokeWidth={1.8} trigger="none" />,
+    icon: <GitPullRequest size={11} strokeWidth={1.8} />,
   };
 }
 
@@ -332,7 +332,7 @@ export function PrChecksBanner({
           onClick={toggleIssuePopover}
           title="从远程仓库导入 Issue 为任务"
         >
-          <Import size={12} strokeWidth={1.7} trigger="none" />
+          <Import size={12} strokeWidth={1.7} />
           <span>导入 Issue</span>
         </button>
 
@@ -359,7 +359,6 @@ export function PrChecksBanner({
                   <RotateCw
                     size={11}
                     strokeWidth={1.8}
-                    trigger="none"
                     className={loadingIssues ? 'nqr-spin' : undefined}
                   />
                 </button>
@@ -369,7 +368,7 @@ export function PrChecksBanner({
                   onClick={() => setIssueOpen(false)}
                   aria-label="关闭 Issue 浮窗"
                 >
-                  <X size={12} strokeWidth={1.8} trigger="none" />
+                  <X size={12} strokeWidth={1.8} />
                 </button>
               </div>
             </div>
@@ -377,7 +376,7 @@ export function PrChecksBanner({
             <div className="prb-issue-search-row">
               <div className="ssx-audit-search">
                 <span className="ssx-audit-search-icon" aria-hidden="true">
-                  <Search size={12} strokeWidth={1.7} trigger="none" />
+                  <Search size={12} strokeWidth={1.7} />
                 </span>
                 <input
                   type="text"
@@ -399,7 +398,7 @@ export function PrChecksBanner({
             <div className="prb-issue-list">
               {loadingIssues ? (
                 <div className="ssx-empty-box">
-                  <LoaderCircle size={15} strokeWidth={1.7} trigger="none" className="nqr-spin" />
+                  <LoaderCircle size={15} strokeWidth={1.7} className="nqr-spin" />
                   <span>正在拉取 Issue…</span>
                 </div>
               ) : issueError ? (
@@ -428,7 +427,6 @@ export function PrChecksBanner({
                           <LoaderCircle
                             size={11}
                             strokeWidth={1.8}
-                            trigger="none"
                             className="nqr-spin"
                           />
                         ) : (
@@ -462,7 +460,7 @@ export function PrChecksBanner({
           <div className="prb-bar-left">
             {repoInfo && repoInfo.kind !== 'unknown' && (
               <span className="prb-forge-badge">
-                <GitBranch size={11} strokeWidth={1.7} trigger="none" />
+                <GitBranch size={11} strokeWidth={1.7} />
                 <span>
                   {forgeLabel} · {repoInfo.owner}/{repoInfo.repo}
                 </span>
@@ -487,7 +485,6 @@ export function PrChecksBanner({
                 <RotateCw
                   size={11}
                   strokeWidth={1.8}
-                  trigger="none"
                   className={loading ? 'nqr-spin' : undefined}
                 />
                 <span>{loading ? '刷新中…' : '刷新 PR 状态'}</span>
@@ -520,7 +517,7 @@ export function PrChecksBanner({
             <span className="prb-pr-num">#{prStatus.number}</span>
             <span className="prb-pr-title">{prStatus.title}</span>
             {prStatus.url && onOpenUrl && (
-              <ArrowUpRight size={12} strokeWidth={1.7} trigger="none" />
+              <ArrowUpRight size={12} strokeWidth={1.7} />
             )}
           </button>
 
@@ -563,9 +560,9 @@ export function PrChecksBanner({
               </>
             )}
             {expandedPanel === 'checks' ? (
-              <ChevronUp size={11} strokeWidth={1.8} trigger="none" />
+              <ChevronUp size={11} strokeWidth={1.8} />
             ) : (
-              <ChevronDown size={11} strokeWidth={1.8} trigger="none" />
+              <ChevronDown size={11} strokeWidth={1.8} />
             )}
           </button>
 
@@ -578,14 +575,14 @@ export function PrChecksBanner({
               setExpandedPanel((p) => (p === 'comments' ? 'none' : 'comments'))
             }
           >
-            <MessageSquareText size={11} strokeWidth={1.7} trigger="none" />
+            <MessageSquareText size={11} strokeWidth={1.7} />
             <span>
               评论 {unresolvedCommentsCount > 0 ? unresolvedCommentsCount : reviewComments.length}
             </span>
             {expandedPanel === 'comments' ? (
-              <ChevronUp size={11} strokeWidth={1.8} trigger="none" />
+              <ChevronUp size={11} strokeWidth={1.8} />
             ) : (
-              <ChevronDown size={11} strokeWidth={1.8} trigger="none" />
+              <ChevronDown size={11} strokeWidth={1.8} />
             )}
           </button>
 
@@ -603,7 +600,6 @@ export function PrChecksBanner({
               <RotateCw
                 size={11}
                 strokeWidth={1.8}
-                trigger="none"
                 className={loading ? 'nqr-spin' : undefined}
               />
             </button>
@@ -630,11 +626,11 @@ export function PrChecksBanner({
                 >
                   <div className="prb-check-left">
                     {bucket === 'pass' ? (
-                      <CircleCheck size={13} strokeWidth={1.8} color="var(--ok-ink)" trigger="none" />
+                      <CircleCheck size={13} strokeWidth={1.8} color="var(--ok-ink)" />
                     ) : bucket === 'fail' ? (
-                      <CircleX size={13} strokeWidth={1.8} color="var(--danger-ink)" trigger="none" />
+                      <CircleX size={13} strokeWidth={1.8} color="var(--danger-ink)" />
                     ) : (
-                      <Clock size={13} strokeWidth={1.8} color="var(--warn-ink)" trigger="none" />
+                      <Clock size={13} strokeWidth={1.8} color="var(--warn-ink)" />
                     )}
                     <span className="prb-check-name" title={check.name}>
                       {check.name}
@@ -652,7 +648,7 @@ export function PrChecksBanner({
                         onClick={() => onOpenUrl(check.detailsUrl as string)}
                       >
                         <span>详情</span>
-                        <ArrowUpRight size={11} strokeWidth={1.7} trigger="none" />
+                        <ArrowUpRight size={11} strokeWidth={1.7} />
                       </button>
                     )}
 
@@ -667,11 +663,10 @@ export function PrChecksBanner({
                           <LoaderCircle
                             size={11}
                             strokeWidth={1.8}
-                            trigger="none"
                             className="nqr-spin"
                           />
                         ) : (
-                          <Wrench size={11} strokeWidth={1.7} trigger="none" />
+                          <Wrench size={11} strokeWidth={1.7} />
                         )}
                         <span>
                           {isFixing ? '正在拉取日志…' : '将失败日志发给 Agent 修复'}
@@ -709,12 +704,12 @@ export function PrChecksBanner({
                         title={`跳转到 ${loc}`}
                         onClick={() => onJumpToFileLine?.(comment.path, comment.line)}
                       >
-                        <FileCode size={11} strokeWidth={1.7} trigger="none" />
+                        <FileCode size={11} strokeWidth={1.7} />
                         <span>{loc}</span>
                       </button>
                       {comment.resolved && (
                         <span className="ssx-pill ok">
-                          <CircleDot size={10} strokeWidth={1.8} trigger="none" />
+                          <CircleDot size={10} strokeWidth={1.8} />
                           <span>已解决</span>
                         </span>
                       )}
@@ -728,7 +723,7 @@ export function PrChecksBanner({
                           onClick={() => onOpenUrl(comment.url as string)}
                           title="在系统浏览器中查看评论"
                         >
-                          <ArrowUpRight size={11} strokeWidth={1.7} trigger="none" />
+                          <ArrowUpRight size={11} strokeWidth={1.7} />
                         </button>
                       )}
                       {onAddressReviewComment && (
@@ -742,11 +737,10 @@ export function PrChecksBanner({
                             <LoaderCircle
                               size={11}
                               strokeWidth={1.8}
-                              trigger="none"
                               className="nqr-spin"
                             />
                           ) : (
-                            <Send size={11} strokeWidth={1.7} trigger="none" />
+                            <Send size={11} strokeWidth={1.7} />
                           )}
                           <span>{isAddressing ? '派发中…' : '派给 Agent 处理'}</span>
                         </button>
@@ -766,7 +760,7 @@ export function PrChecksBanner({
         <div className="prb-panel">
           <div className="prb-check-row fail">
             <div className="prb-check-left">
-              <CircleAlert size={13} strokeWidth={1.8} color="var(--danger-ink)" trigger="none" />
+              <CircleAlert size={13} strokeWidth={1.8} color="var(--danger-ink)" />
               <span className="prb-error-text">{error}</span>
             </div>
           </div>

@@ -15,7 +15,7 @@ import {
   Trash,
   Wrench,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { clearFrontendErrors, useFrontendErrors } from '../lib/frontendErrorStore';
 import { ipc, subscribeEvent } from '../lib/ipc';
 import type {
@@ -297,7 +297,7 @@ export function SelfDebugStagePanel({
       {/* 1. Header & Quick Instance Controls */}
       <div className="selfmod-head">
         <div className="selfmod-head-left">
-          <Bug size={14} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+          <Bug size={14} strokeWidth={1.6} color="var(--accent-signal)" />
           <span className="selfmod-title">自举调试</span>
           <span className={`tag mono ${diag?.instanceLabel ? 'warn' : 'ok'}`}>
             {diag?.instanceLabel || '主实例'}
@@ -335,9 +335,9 @@ export function SelfDebugStagePanel({
             onClick={() => void handleLaunch(false)}
           >
             {launchingMode === 'tauri-dev' ? (
-              <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
             ) : (
-              <Rocket size={13} strokeWidth={1.6} trigger="none" />
+              <Rocket size={13} strokeWidth={1.6} />
             )}
             <span>桌面沙箱</span>
           </button>
@@ -348,9 +348,9 @@ export function SelfDebugStagePanel({
             onClick={() => void handleLaunch(true)}
           >
             {launchingMode === 'web-only' ? (
-              <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
             ) : (
-              <Globe size={13} strokeWidth={1.6} trigger="none" />
+              <Globe size={13} strokeWidth={1.6} />
             )}
             <span>Web 实时预览</span>
           </button>
@@ -365,9 +365,9 @@ export function SelfDebugStagePanel({
             onClick={() => void handleRunCheck('frontend')}
           >
             {checkingScope === 'frontend' ? (
-              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" />
             ) : (
-              <ShieldCheck size={12} strokeWidth={1.6} trigger="none" />
+              <ShieldCheck size={12} strokeWidth={1.6} />
             )}
             <span>TS</span>
           </button>
@@ -379,9 +379,9 @@ export function SelfDebugStagePanel({
             onClick={() => void handleRunCheck('rust')}
           >
             {checkingScope === 'rust' ? (
-              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" />
             ) : (
-              <Wrench size={12} strokeWidth={1.6} trigger="none" />
+              <Wrench size={12} strokeWidth={1.6} />
             )}
             <span>Rust</span>
           </button>
@@ -393,9 +393,9 @@ export function SelfDebugStagePanel({
             onClick={() => void handleRunCheck('all')}
           >
             {checkingScope === 'all' ? (
-              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" />
             ) : (
-              <ShieldCheck size={12} strokeWidth={1.6} trigger="none" />
+              <ShieldCheck size={12} strokeWidth={1.6} />
             )}
             <span>全量自检</span>
           </button>
@@ -407,9 +407,9 @@ export function SelfDebugStagePanel({
             <div className="selfmod-check-head">
               <span className="selfmod-check-title">
                 {lastCheck.ok ? (
-                  <CircleCheck size={13} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+                  <CircleCheck size={13} strokeWidth={1.6} color="var(--ok-ink)" />
                 ) : (
-                  <CircleAlert size={13} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />
+                  <CircleAlert size={13} strokeWidth={1.6} color="var(--danger-ink)" />
                 )}
                 <span>{lastCheck.ok ? '自检通过' : '自检未通过'}</span>
                 <span className="mono stage-meta">
@@ -429,7 +429,7 @@ export function SelfDebugStagePanel({
                     void handleSendDiagnosticToAgent('编译自检报错', failedOut);
                   }}
                 >
-                  <Send size={11} strokeWidth={1.6} trigger="none" />
+                  <Send size={11} strokeWidth={1.6} />
                   <span>发给智能体修复</span>
                 </button>
               )}
@@ -513,7 +513,7 @@ export function SelfDebugStagePanel({
                           }
                         }}
                       >
-                        <Eye size={12} strokeWidth={1.6} trigger="none" />
+                        <Eye size={12} strokeWidth={1.6} />
                         <span>{isPreviewing ? '收起' : '预览'}</span>
                       </button>
                     )}
@@ -525,7 +525,7 @@ export function SelfDebugStagePanel({
                         title="停止该沙箱实例"
                         onClick={() => void handleStop(inst.id)}
                       >
-                        <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+                        <CircleStop size={12} strokeWidth={1.6} />
                         <span>停止</span>
                       </button>
                     )}
@@ -611,7 +611,7 @@ export function SelfDebugStagePanel({
               title="将当前报错日志直接发送给对话中的智能体修复"
               onClick={handleSendActiveLogErrors}
             >
-              <Send size={11} strokeWidth={1.6} trigger="none" />
+              <Send size={11} strokeWidth={1.6} />
               <span>交给智能体</span>
             </button>
             <button

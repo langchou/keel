@@ -5,7 +5,7 @@ import {
   RotateCw,
   Shield,
   ShieldCheck,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../../lib/ipc';
 import type { RepoWorkspace } from '../../types/ipc';
 import { matchesSearchQuery, useExtSettings } from './extSettings';
@@ -92,7 +92,7 @@ export function MemoryFirewallSection({
             {onOpenBotSettings && (
               <button type="button" className="ks-action-link" onClick={onOpenBotSettings}>
                 <span>Bot 私有记忆</span>
-                <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+                <ArrowUpRight size={12} strokeWidth={1.6} />
               </button>
             )}
             <button
@@ -101,7 +101,7 @@ export function MemoryFirewallSection({
               disabled={loadingRepos}
               onClick={() => void loadRepos()}
             >
-              <RotateCw size={13} strokeWidth={1.6} className={loadingRepos ? 'run-icon' : undefined} trigger="none" />
+              <RotateCw size={13} strokeWidth={1.6} className={loadingRepos ? 'run-icon' : undefined} />
               <span>刷新</span>
             </button>
           </div>
@@ -154,9 +154,9 @@ export function MemoryFirewallSection({
                 <div className="ks-engine-head-left">
                   <span className="ks-engine-tile">
                     {guarded ? (
-                      <ShieldCheck size={15} strokeWidth={1.7} className="ks-shield-auto" trigger="none" />
+                      <ShieldCheck size={15} strokeWidth={1.7} className="ks-shield-auto" />
                     ) : (
-                      <Folder size={15} strokeWidth={1.6} trigger="none" />
+                      <Folder size={15} strokeWidth={1.6} />
                     )}
                   </span>
                   <div className="ks-row-copy">
@@ -164,7 +164,7 @@ export function MemoryFirewallSection({
                       <span className="ks-row-label">{repo.name}</span>
                       {guarded && (
                         <span className="ks-count-pill ok">
-                          <Shield size={10} strokeWidth={1.7} trigger="none" />
+                          <Shield size={10} strokeWidth={1.7} />
                           <span>防火墙已启用</span>
                         </span>
                       )}

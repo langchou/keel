@@ -9,7 +9,7 @@ import {
   RotateCw,
   TriangleAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { ThemeId } from '../types/ipc';
 import { DialogShell } from './motion/Overlays';
 import '../styles/orca-chat-craft.css';
@@ -706,7 +706,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
         <header className="ihv-head">
           <div className="ihv-head-left">
             <span className="ihv-icon" aria-hidden="true">
-              <AppWindow size={12} strokeWidth={1.65} trigger="none" />
+              <AppWindow size={12} strokeWidth={1.65} />
             </span>
             <span className="ihv-title" title={displayTitle}>
               {displayTitle}
@@ -720,7 +720,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 aria-expanded={errorsExpanded}
                 title={runtimeErrors[runtimeErrors.length - 1]}
               >
-                <TriangleAlert size={11} strokeWidth={1.8} trigger="none" />
+                <TriangleAlert size={11} strokeWidth={1.8} />
                 <span>
                   {runtimeErrors.length > 1
                     ? `脚本异常 (${runtimeErrors.length})`
@@ -739,7 +739,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 className={`ihv-seg-btn ${mode === 'preview' ? 'active' : ''}`}
                 onClick={() => setMode('preview')}
               >
-                <Eye size={11} strokeWidth={1.65} trigger="none" />
+                <Eye size={11} strokeWidth={1.65} />
                 <span>预览</span>
               </button>
               <button
@@ -749,7 +749,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 className={`ihv-seg-btn ${mode === 'source' ? 'active' : ''}`}
                 onClick={() => setMode('source')}
               >
-                <Code size={11} strokeWidth={1.65} trigger="none" />
+                <Code size={11} strokeWidth={1.65} />
                 <span>源码</span>
               </button>
             </div>
@@ -762,7 +762,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 title="重新渲染视图"
                 aria-label="重新渲染视图"
               >
-                <RotateCw size={12} strokeWidth={1.65} trigger="none" />
+                <RotateCw size={12} strokeWidth={1.65} />
               </button>
             )}
 
@@ -775,12 +775,12 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
             >
               {copied ? (
                 <>
-                  <Check size={12} strokeWidth={1.75} trigger="none" />
+                  <Check size={12} strokeWidth={1.75} />
                   <span>已复制</span>
                 </>
               ) : (
                 <>
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                   <span>复制源码</span>
                 </>
               )}
@@ -793,7 +793,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
               title="全屏展开"
               aria-label="全屏展开交互视图"
             >
-              <Maximize size={12} strokeWidth={1.65} trigger="none" />
+              <Maximize size={12} strokeWidth={1.65} />
             </button>
           </div>
         </header>
@@ -807,7 +807,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 className="ihv-act-btn"
                 onClick={handleReload}
               >
-                <RotateCw size={11} strokeWidth={1.7} trigger="none" />
+                <RotateCw size={11} strokeWidth={1.7} />
                 <span>重试</span>
               </button>
             </div>
@@ -862,7 +862,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
         <div className="ihv-head">
           <div className="ihv-head-left">
             <span className="ihv-icon" aria-hidden="true">
-              <AppWindow size={12} strokeWidth={1.65} trigger="none" />
+              <AppWindow size={12} strokeWidth={1.65} />
             </span>
             <span className="ihv-title" title={displayTitle}>
               {displayTitle}
@@ -870,7 +870,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
             <span className="ihv-badge">交互视图</span>
             {hasErrors && (
               <span className="ihv-error-pill" title={runtimeErrors[runtimeErrors.length - 1]}>
-                <TriangleAlert size={11} strokeWidth={1.8} trigger="none" />
+                <TriangleAlert size={11} strokeWidth={1.8} />
                 <span>
                   {runtimeErrors.length > 1
                     ? `脚本异常 (${runtimeErrors.length})`
@@ -889,7 +889,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 className={`ihv-seg-btn ${modalMode === 'preview' ? 'active' : ''}`}
                 onClick={() => setModalMode('preview')}
               >
-                <Eye size={11} strokeWidth={1.65} trigger="none" />
+                <Eye size={11} strokeWidth={1.65} />
                 <span>预览</span>
               </button>
               <button
@@ -899,7 +899,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 className={`ihv-seg-btn ${modalMode === 'source' ? 'active' : ''}`}
                 onClick={() => setModalMode('source')}
               >
-                <Code size={11} strokeWidth={1.65} trigger="none" />
+                <Code size={11} strokeWidth={1.65} />
                 <span>源码</span>
               </button>
             </div>
@@ -912,7 +912,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
                 title="重新渲染视图"
                 aria-label="重新渲染视图"
               >
-                <RotateCw size={12} strokeWidth={1.65} trigger="none" />
+                <RotateCw size={12} strokeWidth={1.65} />
               </button>
             )}
 
@@ -925,12 +925,12 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
             >
               {copied ? (
                 <>
-                  <Check size={12} strokeWidth={1.75} trigger="none" />
+                  <Check size={12} strokeWidth={1.75} />
                   <span>已复制</span>
                 </>
               ) : (
                 <>
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                   <span>复制源码</span>
                 </>
               )}
@@ -943,7 +943,7 @@ export const InlineHtmlVisualCard = React.memo(function InlineHtmlVisualCard({
               title="关闭全屏"
               aria-label="关闭全屏交互视图"
             >
-              <X size={13} strokeWidth={1.7} trigger="none" />
+              <X size={13} strokeWidth={1.7} />
             </button>
           </div>
         </div>

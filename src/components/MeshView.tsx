@@ -17,14 +17,14 @@ import {
   RotateCw,
   Server,
   ShieldAlert,
-  ShieldLock,
+  LockKeyhole,
   Smartphone,
   Sparkles,
-  Sync,
+  RefreshCw,
   Terminal,
   Waypoints,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import {
   formatMeshNetworkChannelSummary,
@@ -342,15 +342,15 @@ function NodeDeviceIcon({ node }: { node: MeshNodeRecord }) {
   const role = node.role.toLowerCase();
   const os = node.os.toLowerCase();
   if (role === 'mobile' || os === 'ios' || os === 'android') {
-    return <Smartphone size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />;
+    return <Smartphone size={15} strokeWidth={1.6} color="var(--ink-secondary)" />;
   }
   if (role.includes('super') || role === 'runner' || node.platform === 'server') {
-    return <Server size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />;
+    return <Server size={15} strokeWidth={1.6} color="var(--ink-secondary)" />;
   }
   if (os === 'windows') {
-    return <Monitor size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />;
+    return <Monitor size={15} strokeWidth={1.6} color="var(--ink-secondary)" />;
   }
-  return <Laptop size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />;
+  return <Laptop size={15} strokeWidth={1.6} color="var(--ink-secondary)" />;
 }
 
 export function MeshView({
@@ -864,7 +864,7 @@ export function MeshView({
     <section className="main-panel" aria-label="Keel Connect 多设备互联">
       <header className="panel-head">
         <div className="panel-head-left">
-          <Waypoints size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Waypoints size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <h1 className="panel-title">Keel Connect</h1>
           {initialized && meshStatus ? (
             <span className="mesh-count-meta mono">
@@ -885,7 +885,6 @@ export function MeshView({
               size={13}
               strokeWidth={1.6}
               className={probing || loading ? 'run-icon' : ''}
-              trigger="none"
             />
             <span>{probing ? '刷新中…' : '刷新'}</span>
           </button>
@@ -907,7 +906,7 @@ export function MeshView({
             <div className="mesh-guard-locked-banner" role="alert">
               <div className="mesh-guard-locked-body">
                 <div className="mesh-guard-locked-head">
-                  <ShieldLock size={15} strokeWidth={1.7} color="var(--danger-ink)" trigger="none" />
+                  <LockKeyhole size={15} strokeWidth={1.7} color="var(--danger-ink)" />
                   <span className="mesh-guard-locked-title">正在被其他设备远程控制</span>
                 </div>
                 <p className="mesh-guard-locked-desc">
@@ -923,9 +922,9 @@ export function MeshView({
                     onClick={() => void handleEmergencyKill()}
                   >
                     {killingDesktop ? (
-                      <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+                      <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
                     ) : (
-                      <ShieldAlert size={13} strokeWidth={1.7} trigger="none" />
+                      <ShieldAlert size={13} strokeWidth={1.7} />
                     )}
                     <span>{killingDesktop ? '断开中…' : '立即断开 (⌘⇧Esc)'}</span>
                   </button>
@@ -966,9 +965,9 @@ export function MeshView({
                   }}
                 >
                   {creatingTicket ? (
-                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                   ) : (
-                    <QrCode size={13} strokeWidth={1.6} trigger="none" />
+                    <QrCode size={13} strokeWidth={1.6} />
                   )}
                   <span>添加设备</span>
                 </button>
@@ -980,7 +979,7 @@ export function MeshView({
                     setEnrollPanelOpen(false);
                   }}
                 >
-                  <Link size={13} strokeWidth={1.6} trigger="none" />
+                  <Link size={13} strokeWidth={1.6} />
                   <span>输入配对码</span>
                 </button>
               </div>
@@ -1002,7 +1001,7 @@ export function MeshView({
                         void handleGenerateTicket('workstation');
                       }}
                     >
-                      <Laptop size={12} strokeWidth={1.6} trigger="none" />
+                      <Laptop size={12} strokeWidth={1.6} />
                       <span>电脑 / 手机</span>
                     </button>
                     <button
@@ -1016,7 +1015,7 @@ export function MeshView({
                         void handleGenerateTicket('super_node');
                       }}
                     >
-                      <Server size={12} strokeWidth={1.6} trigger="none" />
+                      <Server size={12} strokeWidth={1.6} />
                       <span>无头 Linux 服务器</span>
                     </button>
                   </div>
@@ -1032,7 +1031,6 @@ export function MeshView({
                         size={12}
                         strokeWidth={1.6}
                         className={creatingTicket ? 'run-icon' : ''}
-                        trigger="none"
                       />
                       <span>换一个</span>
                     </button>
@@ -1042,7 +1040,7 @@ export function MeshView({
                       aria-label="收起配对码"
                       onClick={() => setEnrollPanelOpen(false)}
                     >
-                      <X size={13} strokeWidth={1.6} trigger="none" />
+                      <X size={13} strokeWidth={1.6} />
                     </button>
                   </div>
                 </div>
@@ -1084,9 +1082,9 @@ export function MeshView({
                           }
                         >
                           {copiedKey === 'headlessCmd' ? (
-                            <Check size={12} strokeWidth={1.7} trigger="none" />
+                            <Check size={12} strokeWidth={1.7} />
                           ) : (
-                            <Copy size={12} strokeWidth={1.6} trigger="none" />
+                            <Copy size={12} strokeWidth={1.6} />
                           )}
                           <span>{copiedKey === 'headlessCmd' ? '已复制一行命令' : '一键复制安装入网命令'}</span>
                         </button>
@@ -1097,9 +1095,9 @@ export function MeshView({
                           onClick={() => copyText('enrollTicket', activeTicket.ticketUri, '服务器配对码')}
                         >
                           {copiedKey === 'enrollTicket' ? (
-                            <Check size={12} strokeWidth={1.7} trigger="none" />
+                            <Check size={12} strokeWidth={1.7} />
                           ) : (
-                            <Copy size={12} strokeWidth={1.6} trigger="none" />
+                            <Copy size={12} strokeWidth={1.6} />
                           )}
                           <span>{copiedKey === 'enrollTicket' ? '已复制配对码' : '仅复制配对码'}</span>
                         </button>
@@ -1109,9 +1107,9 @@ export function MeshView({
                           onClick={() => setShowManualServerCmds((v) => !v)}
                         >
                           {showManualServerCmds ? (
-                            <ChevronDown size={12} strokeWidth={1.6} trigger="none" />
+                            <ChevronDown size={12} strokeWidth={1.6} />
                           ) : (
-                            <ChevronRight size={12} strokeWidth={1.6} trigger="none" />
+                            <ChevronRight size={12} strokeWidth={1.6} />
                           )}
                           <span>已安装？手动 3 步命令</span>
                         </button>
@@ -1136,9 +1134,9 @@ export function MeshView({
                               }
                             >
                               {copiedKey === 'headlessManualCmd' ? (
-                                <Check size={12} strokeWidth={1.7} trigger="none" />
+                                <Check size={12} strokeWidth={1.7} />
                               ) : (
-                                <Copy size={12} strokeWidth={1.6} trigger="none" />
+                                <Copy size={12} strokeWidth={1.6} />
                               )}
                               <span>{copiedKey === 'headlessManualCmd' ? '已复制手动命令' : '复制手动 3 步命令'}</span>
                             </button>
@@ -1158,7 +1156,7 @@ export function MeshView({
                           }}
                         >
                           <div className="mesh-agent-ssh-head">
-                            <Terminal size={13} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                            <Terminal size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
                             <span className="mesh-agent-ssh-title">纯 SSH 免 UDP 直连入网 / Agent 自动部署</span>
                           </div>
                           <p className="setting-row-hint">
@@ -1184,9 +1182,9 @@ export function MeshView({
                                   disabled={guardModeEngaged || pureSshEnrolling || !sshTargetDraft.trim()}
                                 >
                                   {pureSshEnrolling ? (
-                                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                                   ) : (
-                                    <Terminal size={13} strokeWidth={1.6} trigger="none" />
+                                    <Terminal size={13} strokeWidth={1.6} />
                                   )}
                                   <span>{pureSshEnrolling ? 'SSH 入网中…' : '纯 SSH 入网（免 UDP）'}</span>
                                 </button>
@@ -1198,7 +1196,7 @@ export function MeshView({
                                   disabled={guardModeEngaged || pureSshEnrolling}
                                   onClick={() => handleStartAgentSsh()}
                                 >
-                                  <Sparkles size={13} strokeWidth={1.6} trigger="none" />
+                                  <Sparkles size={13} strokeWidth={1.6} />
                                   <span>交给 Agent 自动连接</span>
                                 </button>
                               )}
@@ -1212,9 +1210,9 @@ export function MeshView({
                               onClick={() => setShowPureSshAdvanced((v) => !v)}
                             >
                               {showPureSshAdvanced ? (
-                                <ChevronDown size={12} strokeWidth={1.6} trigger="none" />
+                                <ChevronDown size={12} strokeWidth={1.6} />
                               ) : (
-                                <ChevronRight size={12} strokeWidth={1.6} trigger="none" />
+                                <ChevronRight size={12} strokeWidth={1.6} />
                               )}
                               <span>更多 SSH 参数（端口 / 私钥 / HostKey）</span>
                             </button>
@@ -1342,9 +1340,9 @@ export function MeshView({
                           onClick={() => copyText('enrollTicket', activeTicket.ticketUri, '配对码')}
                         >
                           {copiedKey === 'enrollTicket' ? (
-                            <Check size={12} strokeWidth={1.7} trigger="none" />
+                            <Check size={12} strokeWidth={1.7} />
                           ) : (
-                            <Copy size={12} strokeWidth={1.6} trigger="none" />
+                            <Copy size={12} strokeWidth={1.6} />
                           )}
                           <span>{copiedKey === 'enrollTicket' ? '已复制' : '复制配对码'}</span>
                         </button>
@@ -1370,7 +1368,7 @@ export function MeshView({
                     aria-label="收起输入框"
                     onClick={() => setJoinPanelOpen(false)}
                   >
-                    <X size={13} strokeWidth={1.6} trigger="none" />
+                    <X size={13} strokeWidth={1.6} />
                   </button>
                 </div>
                 <div className="mesh-join-inputs">
@@ -1391,9 +1389,9 @@ export function MeshView({
                     disabled={enrolling || !joinUriDraft.trim()}
                   >
                     {enrolling ? (
-                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                     ) : (
-                      <Link size={13} strokeWidth={1.6} trigger="none" />
+                      <Link size={13} strokeWidth={1.6} />
                     )}
                     <span>{enrolling ? '配对中…' : '立即配对'}</span>
                   </button>
@@ -1413,9 +1411,9 @@ export function MeshView({
                 onClick={() => void handleTriggerSync()}
               >
                 {syncing ? (
-                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <Sync size={12} strokeWidth={1.6} trigger="none" />
+                  <RefreshCw size={12} strokeWidth={1.6} />
                 )}
                 <span>
                   {syncing
@@ -1520,7 +1518,7 @@ export function MeshView({
                               }
                               onClick={() => toggleNodeSshPanel(node)}
                             >
-                              <Terminal size={13} strokeWidth={1.6} trigger="none" />
+                              <Terminal size={13} strokeWidth={1.6} />
                               <span
                                 className={
                                   node.sshTarget && node.transportMode !== 'p2p' ? 'mono' : undefined
@@ -1539,7 +1537,7 @@ export function MeshView({
                               className="btn secondary sm"
                               onClick={() => onOpenRemoteDebug(node.nodeId)}
                             >
-                              <MonitorPlay size={13} strokeWidth={1.6} trigger="none" />
+                              <MonitorPlay size={13} strokeWidth={1.6} />
                               <span>远程桌面</span>
                             </button>
                           )}
@@ -1634,7 +1632,7 @@ export function MeshView({
                                 }
                               >
                                 {isSavingSsh && (
-                                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                                 )}
                                 <span>
                                   {isSavingSsh
@@ -1657,9 +1655,9 @@ export function MeshView({
                                     }
                                   >
                                     {sshDraft.showMore ? (
-                                      <ChevronDown size={12} strokeWidth={1.6} trigger="none" />
+                                      <ChevronDown size={12} strokeWidth={1.6} />
                                     ) : (
-                                      <ChevronRight size={12} strokeWidth={1.6} trigger="none" />
+                                      <ChevronRight size={12} strokeWidth={1.6} />
                                     )}
                                     <span>更多 SSH 参数</span>
                                   </button>
@@ -1772,7 +1770,6 @@ export function MeshView({
                     size={14}
                     strokeWidth={1.6}
                     className={`ks-collapse-chev ${advancedOpen ? 'open' : ''}`}
-                    trigger="none"
                   />
                   <span className="setting-row-label">高级选项</span>
                 </span>
@@ -1899,7 +1896,7 @@ export function MeshView({
                                 disabled={savingPolicy || guardModeEngaged}
                                 onClick={() => void handleRemoveTunnelPort(port)}
                               >
-                                <X size={10} strokeWidth={1.7} trigger="none" />
+                                <X size={10} strokeWidth={1.7} />
                               </button>
                             </span>
                           ))
@@ -1923,7 +1920,7 @@ export function MeshView({
                           className="btn secondary xs"
                           disabled={!portDraft.trim() || savingPolicy || guardModeEngaged}
                         >
-                          <Plus size={12} strokeWidth={1.7} trigger="none" />
+                          <Plus size={12} strokeWidth={1.7} />
                           <span>添加</span>
                         </button>
                       </form>
@@ -1950,7 +1947,7 @@ export function MeshView({
                         disabled={runningGc}
                         onClick={() => void handleTriggerDiskGc()}
                       >
-                        <BrushCleaning size={12} strokeWidth={1.6} trigger="none" />
+                        <BrushCleaning size={12} strokeWidth={1.6} />
                         <span>{runningGc ? '清理中' : '清理'}</span>
                       </button>
                     </div>
@@ -1998,11 +1995,11 @@ export function MeshView({
                     <div className="mesh-sync-input-wrap">
                       <span className="mesh-sync-input-icon" aria-hidden="true">
                         {mailboxModeDraft === 'git_ref' ? (
-                          <GitBranch size={13} strokeWidth={1.6} trigger="none" />
+                          <GitBranch size={13} strokeWidth={1.6} />
                         ) : mailboxModeDraft === 'folder' ? (
-                          <Folder size={13} strokeWidth={1.6} trigger="none" />
+                          <Folder size={13} strokeWidth={1.6} />
                         ) : (
-                          <Server size={13} strokeWidth={1.6} trigger="none" />
+                          <Server size={13} strokeWidth={1.6} />
                         )}
                       </span>
                       <input

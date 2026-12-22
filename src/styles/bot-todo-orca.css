@@ -299,7 +299,7 @@
   color: var(--ink-muted);
 }
 
-/* Avatars (Bot pixel Dino / Native Mascot / User human glyph / System fork) */
+/* Avatars (Bot monogram / User human glyph / System fork) */
 .bt-avatar {
   display: inline-flex;
   align-items: center;
@@ -322,14 +322,20 @@
   color: var(--ink-muted);
 }
 
-/* RightStage Subtask Tab Subtle Live Dot */
+.bt-avatar-bot {
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  border-radius: 25%;
+}
+
+/* RightStage Subtask Tab Subtle Static Semantic Dot (6px, zero idle animation) */
 .bt-stage-live-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--accent-signal);
   flex-shrink: 0;
-  animation: bt-live-pulse 1.8s ease-in-out infinite;
 }
 
 /* RightStage Todo Tab Amber Pending-Decision Pill (symmetric with Subtask live dot) */
@@ -355,54 +361,11 @@
 }
 
 .bt-stage-decision-dot {
-  width: 5.5px;
-  height: 5.5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--warn, #D97706);
   flex-shrink: 0;
-  animation: bt-decision-pulse 2s ease-in-out infinite;
-}
-
-@keyframes bt-live-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-
-@keyframes bt-decision-pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.48;
-    transform: scale(0.78);
-  }
-}
-
-@keyframes bt-badge-breathe {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.85;
-    transform: scale(1.06);
-  }
-}
-
-.stage-panel.stage-closed .bt-stage-live-dot,
-.stage-panel.stage-closed .bt-stage-decision-dot,
-.stage-panel.stage-closed .bt-filter-decision-dot {
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bt-stage-live-dot,
-  .bt-stage-decision-dot,
-  .bt-filter-decision-dot,
-  .stage-toggle-badge.warn {
-    animation: none;
-  }
 }
 
 /* List Header */
@@ -478,12 +441,11 @@
 }
 
 .bt-filter-decision-dot {
-  width: 5.5px;
-  height: 5.5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--warn, #D97706);
   flex-shrink: 0;
-  animation: bt-decision-pulse 2s ease-in-out infinite;
 }
 
 .bt-filter-pill-decision.has-pending .bt-filter-decision-count {
@@ -598,7 +560,6 @@
 .stage-toggle-badge.warn {
   background: var(--warn, #D97706);
   color: var(--on-ink, #ffffff);
-  animation: bt-badge-breathe 2.2s ease-in-out infinite;
 }
 
 .stage-toggle-dot {

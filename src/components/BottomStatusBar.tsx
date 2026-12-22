@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Cable, Download, GitFork, HardDrive } from 'kubai-icons-react/line';
+import { Cable, Download, GitFork, HardDrive } from 'lucide-react';
 import { formatMeshNetworkChannelSummary } from '../lib/meshDisplay';
 import type { ExtensionStatusBarPillProps } from '../types/extensions';
 import type { MeshStatusSnapshot } from '../types/ipc';
@@ -191,7 +191,7 @@ export function BottomStatusBar({
               aria-label={`远程缓存 ${formatGbCompact(diskUsedGb!)}/${formatGbCompact(resolvedBudgetGb!)}G`}
               onClick={onOpenDiskSettings ?? onOpenMesh}
             >
-              <HardDrive size={11} strokeWidth={1.65} trigger="none" />
+              <HardDrive size={11} strokeWidth={1.65} />
               <span>
                 借调 {formatGbCompact(diskUsedGb!)}/{formatGbCompact(resolvedBudgetGb!)}G
               </span>
@@ -208,7 +208,7 @@ export function BottomStatusBar({
           aria-label={`活跃 Loopback 端口隧道 ${tunnelCount}`}
           onClick={onOpenTunnels ?? onOpenMesh}
         >
-          <Cable size={11} strokeWidth={1.65} trigger="none" />
+          <Cable size={11} strokeWidth={1.65} />
           <span className="keel-sbar-num">{tunnelCount}</span>
         </button>
 
@@ -222,7 +222,7 @@ export function BottomStatusBar({
           {activeSubAgentCount > 0 && (
             <span className="keel-sbar-dot accent" aria-hidden="true" />
           )}
-          <GitFork size={11} strokeWidth={1.65} trigger="none" />
+          <GitFork size={11} strokeWidth={1.65} />
           <span className="keel-sbar-num">{activeSubAgentCount}</span>
         </button>
 
@@ -237,7 +237,7 @@ export function BottomStatusBar({
               onClick={onOpenUpdates}
             >
               <span className="keel-sbar-dot accent" aria-hidden="true" />
-              <Download size={11} strokeWidth={1.65} trigger="none" />
+              <Download size={11} strokeWidth={1.65} />
               <span>{updateLabel}</span>
             </button>
           </>

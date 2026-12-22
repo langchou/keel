@@ -29,7 +29,8 @@ import {
   Wrench,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
+import { sanitizeAssistantDisplayText } from '../lib/assistantSanitize';
 import {
   BOT_EVENT_TRIGGER_OPTIONS,
   BOT_MEMORY_SCOPE_LABELS,
@@ -69,7 +70,6 @@ import {
 import { flushComposerDrafts, usePersistedDraftText } from '../lib/composerDraftStore';
 import { useImeGuard } from '../lib/ime';
 import { ipc, subscribeEvent } from '../lib/ipc';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 import { summarizeNotificationText } from '../lib/notificationPreview';
 import type {
   AcpConfigOption,
@@ -94,8 +94,7 @@ import { SlidingIndicator } from './motion/SlidingIndicator';
 import { BotModelList } from './BotModelList';
 import { summarizeBotTodos } from '../lib/subthreadLiveProgress';
 import { BotTodoStagePanel } from './BotTodoStagePanel';
-import { KeelDinoAvatar, describeDinoTraits } from './KeelDinoAvatar';
-import { KeelMascotSvg } from './KeelMascotPet';
+import { EntityMonogram } from './EntityMonogram';
 import { ENGINE_META, ENGINE_ORDER, EngineLogo, ModelLogo } from './VendorLogo';
 
 export type BotDetailTab = 'chats' | 'todos' | 'soul_memory' | 'automations' | 'host_tools';
@@ -154,8 +153,15 @@ function isEffortOpt(opt: AcpConfigOption): boolean {
 function threadLastText(thread: ProjectRun): string {
   for (let i = thread.stream.length - 1; i >= 0; i -= 1) {
     const item = thread.stream[i];
-    if (item.type === 'assistant' || item.type === 'user' || item.type === 'deliverable') {
-      return summarizeNotificationText(item.text, { maxChars: 110, fallback: '暂无消息' });
+    if (item.type === 'assistant') {
+      const clean = sanitizeAssistantDisplayText(item.text);
+      const summary = summarizeNotificationText(clean, { maxChars: 110, fallback: '' });
+      if (summary) return summary;
+      continue;
+    }
+    if (item.type === 'user' || item.type === 'deliverable') {
+      const summary = summarizeNotificationText(item.text, { maxChars: 110, fallback: '' });
+      if (summary) return summary;
     }
   }
   return '暂无消息';
@@ -258,7 +264,6 @@ export function BotDetailPane({
 
   // Subscribe to Bot-scoped `todo:updated` / `todo:deleted` events so counts & embedded panel stay live
   useEffect(() => {
-    if (isNativeMascotBot(bot)) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
     const targetBotId = bot.id;
@@ -281,14 +286,9 @@ export function BotDetailPane({
       disposed = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, [bot.id, bot.isNative]);
+  }, [bot.id]);
 
   useEffect(() => {
-    if (isNativeMascotBot(bot)) {
-      setBotTodoCount(0);
-      setBotTodoPendingDecisionCount(0);
-      return;
-    }
     let cancelled = false;
     void ipc
       .listBotTodos({ botId: bot.id, statusFilter: 'active', limit: 80 })
@@ -303,7 +303,7 @@ export function BotDetailPane({
     return () => {
       cancelled = true;
     };
-  }, [bot.id, bot.isNative, botTodoNonce]);
+  }, [bot.id, botTodoNonce]);
 
   useEffect(() => {
     setSoulDraft(parsedConfig);
@@ -767,10 +767,8 @@ export function BotDetailPane({
     });
   };
 
-  const nativeBot = isNativeMascotBot(bot);
-
   const handleToggleSupervisor = async () => {
-    if (nativeBot || savingPatch) return;
+    if (savingPatch) return;
     setSavingPatch(true);
     try {
       await onUpsertBot(
@@ -784,7 +782,6 @@ export function BotDetailPane({
   };
 
   const handleConfirmDelete = async () => {
-    if (nativeBot) return;
     setDeleting(true);
     try {
       await onDeleteBot(bot.id);
@@ -798,19 +795,10 @@ export function BotDetailPane({
   const st = statusMeta(isLiveWorking ? 'running' : bot.status);
   const purposeLine = parsedConfig.purpose || extractBotPurpose(bot.description);
   const cleanHandleSlug = bot.handle.replace(/^@+/, '') || bot.id;
-  const botDinoSeed = bot.id || bot.name;
+  const botEntitySeed = bot.id || bot.name;
   const stableTodoBots = useMemo(
     () => (allBots && allBots.length > 0 ? allBots : [bot]),
     [allBots, bot],
-  );
-  const botDinoState = isLiveWorking
-    ? 'working'
-    : bot.status.toLowerCase() === 'paused'
-      ? 'waiting'
-      : 'idle';
-  const botDinoTraits = useMemo(
-    () => (nativeBot ? null : describeDinoTraits(botDinoSeed)),
-    [nativeBot, botDinoSeed],
   );
 
   const tabs: ReadonlyArray<{
@@ -820,16 +808,12 @@ export function BotDetailPane({
     decisionCount?: number;
   }> = [
     { id: 'chats', label: '独立对话', count: botThreads.length || undefined },
-    ...(!nativeBot
-      ? [
-          {
-            id: 'todos' as BotDetailTab,
-            label: '事项',
-            count: botTodoPendingDecisionCount > 0 ? undefined : botTodoCount || undefined,
-            decisionCount: botTodoPendingDecisionCount || undefined,
-          },
-        ]
-      : []),
+    {
+      id: 'todos',
+      label: '事项',
+      count: botTodoPendingDecisionCount > 0 ? undefined : botTodoCount || undefined,
+      decisionCount: botTodoPendingDecisionCount || undefined,
+    },
     { id: 'soul_memory', label: '人设与记忆', count: memories.length || undefined },
     { id: 'automations', label: '定时与触发' },
     {
@@ -852,41 +836,31 @@ export function BotDetailPane({
         <div className="bots-detail-head-row">
           <div className="bots-detail-ident">
             <span
-              className={`bots-detail-plate ${nativeBot ? 'km-native-plate' : 'kda-bot-plate'} ${
-                isLiveWorking ? 'running' : ''
-              }`}
-              title={
-                nativeBot
-                  ? 'Keel 原生伴随伙伴'
-                  : `${bot.name} · ${botDinoTraits?.summary ?? engineDisplayName}`
-              }
+              className={`bots-detail-plate ${isLiveWorking ? 'running' : ''}`}
+              title={`${bot.name} (${bot.handle})`}
             >
-              {nativeBot ? (
-                <KeelMascotSvg size={24} />
-              ) : (
-                <KeelDinoAvatar
-                  seed={botDinoSeed}
-                  size={30}
-                  state={botDinoState}
-                  title={`${bot.name} · ${botDinoTraits?.summary ?? engineDisplayName}`}
-                />
-              )}
+              <EntityMonogram
+                seed={botEntitySeed}
+                label={bot.handle || bot.name}
+                isSupervisor={Boolean(bot.isSupervisor)}
+                size={36}
+                title={`${bot.name} (${bot.handle})`}
+              />
             </span>
 
             <div className="bots-detail-title-col">
               <div className="bots-detail-title-line">
                 <h2 className="bots-detail-name">{bot.name}</h2>
-                {nativeBot && <span className="km-native-badge">原生</span>}
-                {!nativeBot && bot.isSupervisor && (
+                {bot.isSupervisor && (
                   <span className="bots-supervisor-badge" title="当前默认研发主管总控入口">
-                    <Compass size={11} strokeWidth={1.8} trigger="none" />
+                    <Compass size={11} strokeWidth={1.8} />
                     <span>主管</span>
                   </span>
                 )}
                 <span className="bots-detail-handle mono">{bot.handle}</span>
                 {isLiveWorking ? (
                   <span className="bots-working-badge md">
-                    <LoaderCircle size={11} strokeWidth={2} className="run-icon" trigger="none" />
+                    <LoaderCircle size={11} strokeWidth={2} className="run-icon" />
                     <span>工作中</span>
                   </span>
                 ) : (
@@ -906,7 +880,7 @@ export function BotDetailPane({
               className="btn primary sm"
               onClick={() => onOpenBotChat(bot)}
             >
-              <MessageSquare size={13} strokeWidth={1.6} trigger="none" />
+              <MessageSquare size={13} strokeWidth={1.6} />
               <span>开始独立对话</span>
             </button>
 
@@ -917,29 +891,27 @@ export function BotDetailPane({
               onClick={() => void onRunBot(bot)}
             >
               {running ? (
-                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
               ) : (
-                <Play size={13} strokeWidth={1.6} trigger="none" />
+                <Play size={13} strokeWidth={1.6} />
               )}
               <span>{running ? '运行中…' : '立即运行'}</span>
             </button>
 
-            {!nativeBot && (
-              <button
-                type="button"
-                className={`btn sm ${bot.isSupervisor ? 'secondary bots-supervisor-btn active' : 'ghost'}`}
-                disabled={savingPatch}
-                title={
-                  bot.isSupervisor
-                    ? '当前为默认主管 Bot，点击取消主管标记'
-                    : '设为默认主管 Bot（解锁跨仓派发、专职 Bot 路由与推荐工作流置顶入口）'
-                }
-                onClick={() => void handleToggleSupervisor()}
-              >
-                <Compass size={13} strokeWidth={1.7} trigger="none" />
-                <span>{bot.isSupervisor ? '默认主管' : '设为主管'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className={`btn sm ${bot.isSupervisor ? 'secondary bots-supervisor-btn active' : 'ghost'}`}
+              disabled={savingPatch}
+              title={
+                bot.isSupervisor
+                  ? '当前为默认主管 Bot，点击取消主管标记'
+                  : '设为默认主管 Bot（解锁跨仓派发、专职 Bot 路由与推荐工作流置顶入口）'
+              }
+              onClick={() => void handleToggleSupervisor()}
+            >
+              <Compass size={13} strokeWidth={1.7} />
+              <span>{bot.isSupervisor ? '默认主管' : '设为主管'}</span>
+            </button>
 
             <button
               type="button"
@@ -948,18 +920,10 @@ export function BotDetailPane({
               aria-label={`编辑 ${bot.name}`}
               onClick={() => onEditBot(bot)}
             >
-              <Pencil size={13} strokeWidth={1.6} trigger="none" />
+              <Pencil size={13} strokeWidth={1.6} />
             </button>
 
-            {nativeBot ? (
-              <span
-                className="km-native-lock-hint"
-                title="Keel 是系统内置原生 Bot，不可删除"
-              >
-                <Lock size={11} strokeWidth={1.7} trigger="none" />
-                <span>原生保护</span>
-              </span>
-            ) : confirmDelete ? (
+            {confirmDelete ? (
               <div className="bots-confirm-del">
                 <button
                   type="button"
@@ -986,7 +950,7 @@ export function BotDetailPane({
                 aria-label={`删除 ${bot.name}`}
                 onClick={() => setConfirmDelete(true)}
               >
-                <Trash size={13} strokeWidth={1.6} trigger="none" />
+                <Trash size={13} strokeWidth={1.6} />
               </button>
             )}
 
@@ -1024,9 +988,9 @@ export function BotDetailPane({
                 aria-hidden="true"
               />
               {isServerHostNode(assignedNode) ? (
-                <Server size={13} strokeWidth={1.6} trigger="none" />
+                <Server size={13} strokeWidth={1.6} />
               ) : (
-                <Laptop size={13} strokeWidth={1.6} trigger="none" />
+                <Laptop size={13} strokeWidth={1.6} />
               )}
               <span>{assignedNode?.displayName ?? bot.hostNodeName ?? '本机'}</span>
               {assignedNode && (
@@ -1034,7 +998,7 @@ export function BotDetailPane({
                   {formatHostPathTelemetry(assignedNode)}
                 </span>
               )}
-              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" />
             </button>
 
             <AnchoredPopover
@@ -1079,11 +1043,11 @@ export function BotDetailPane({
                         <span className="bots-popover-row-main">
                           <span className={`bots-dot ${node.online ? 'ok' : 'muted'}`} aria-hidden="true" />
                           {mobile ? (
-                            <Smartphone size={13} strokeWidth={1.6} trigger="none" />
+                            <Smartphone size={13} strokeWidth={1.6} />
                           ) : server ? (
-                            <Server size={13} strokeWidth={1.6} trigger="none" />
+                            <Server size={13} strokeWidth={1.6} />
                           ) : (
-                            <Laptop size={13} strokeWidth={1.6} trigger="none" />
+                            <Laptop size={13} strokeWidth={1.6} />
                           )}
                           <span className="bots-popover-row-copy">
                             <span className="bots-popover-row-title">{node.displayName}</span>
@@ -1092,7 +1056,7 @@ export function BotDetailPane({
                             </span>
                           </span>
                         </span>
-                        {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />}
+                        {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />}
                       </button>
                     );
                   })
@@ -1127,7 +1091,7 @@ export function BotDetailPane({
                   <span className="bots-quick-pill-muted">{bot.effort}</span>
                 </>
               )}
-              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" />
             </button>
 
             <AnchoredPopover
@@ -1142,7 +1106,7 @@ export function BotDetailPane({
                   <span>AI 引擎 (--agent)</span>
                   {engineItems.length > 6 && (
                     <div className="bots-search-box bots-popover-search">
-                      <Search size={11} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                      <Search size={11} strokeWidth={1.6} color="var(--ink-muted)" />
                       <input
                         ref={engineSearchInputRef}
                         type="text"
@@ -1167,7 +1131,7 @@ export function BotDetailPane({
                             engineSearchInputRef.current?.focus({ preventScroll: true });
                           }}
                         >
-                          <X size={11} strokeWidth={1.7} trigger="none" />
+                          <X size={11} strokeWidth={1.7} />
                         </button>
                       )}
                     </div>
@@ -1212,7 +1176,7 @@ export function BotDetailPane({
                   <span>模型 (--model)</span>
                   {modelChoices.length > 0 && (
                     <div className="bots-search-box bots-popover-search">
-                      <Search size={11} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                      <Search size={11} strokeWidth={1.6} color="var(--ink-muted)" />
                       <input
                         ref={modelSearchInputRef}
                         type="text"
@@ -1237,7 +1201,7 @@ export function BotDetailPane({
                             modelSearchInputRef.current?.focus({ preventScroll: true });
                           }}
                         >
-                          <X size={11} strokeWidth={1.7} trigger="none" />
+                          <X size={11} strokeWidth={1.7} />
                         </button>
                       )}
                     </div>
@@ -1357,7 +1321,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Home size={14} strokeWidth={1.6} trigger="none" />
+                    <Home size={14} strokeWidth={1.6} />
                     <span>独立对话</span>
                   </h3>
                   <button
@@ -1365,7 +1329,7 @@ export function BotDetailPane({
                     className="btn secondary sm"
                     onClick={() => onOpenBotChat(bot, { forceNew: true })}
                   >
-                    <Plus size={13} strokeWidth={1.6} trigger="none" />
+                    <Plus size={13} strokeWidth={1.6} />
                     <span>新建独立对话</span>
                   </button>
                 </div>
@@ -1378,7 +1342,10 @@ export function BotDetailPane({
                       </div>
                       <p className="bots-home-chat-summary">
                         {(bot.lastSummary &&
-                          summarizeNotificationText(bot.lastSummary, { maxChars: 120 })) ||
+                          summarizeNotificationText(
+                            sanitizeAssistantDisplayText(bot.lastSummary),
+                            { maxChars: 120 },
+                          )) ||
                           (homeThread
                             ? threadLastText(homeThread)
                             : `直接与「${bot.name}」进行 1 对 1 独立对话，自动沿用它的人设、专属记忆、模型和绑定工作区。`)}
@@ -1403,7 +1370,7 @@ export function BotDetailPane({
                       className="btn primary sm"
                       onClick={() => onOpenBotChat(bot, { threadId: homeThread?.id })}
                     >
-                      <MessageSquare size={13} strokeWidth={1.6} trigger="none" />
+                      <MessageSquare size={13} strokeWidth={1.6} />
                       <span>{homeThread ? '继续对话' : '进入对话'}</span>
                     </button>
                   </div>
@@ -1444,7 +1411,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <MessageSquare size={14} strokeWidth={1.6} trigger="none" />
+                    <MessageSquare size={14} strokeWidth={1.6} />
                     <span>历史独立对话</span>
                   </h3>
                   <span className="bots-field-hint mono">{subThreads.length} 个会话</span>
@@ -1472,13 +1439,13 @@ export function BotDetailPane({
                           <div className="bots-chat-row-meta">
                             {isThreadRunning ? (
                               <span className="bots-working-badge">
-                                <LoaderCircle size={10} strokeWidth={2} className="run-icon" trigger="none" />
+                                <LoaderCircle size={10} strokeWidth={2} className="run-icon" />
                                 <span>回复中</span>
                               </span>
                             ) : (
                               <span className="mono">{thread.stream.length} 条消息</span>
                             )}
-                            <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                            <ChevronRight size={13} strokeWidth={1.6} />
                           </div>
                         </button>
                       );
@@ -1490,7 +1457,7 @@ export function BotDetailPane({
           )}
 
           {/* TAB 1b: BOT TODOS */}
-          {activeTab === 'todos' && !nativeBot && (
+          {activeTab === 'todos' && (
             <section className="bots-section">
               <BotTodoStagePanel
                 embeddedInBotDetail
@@ -1512,7 +1479,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <FileText size={14} strokeWidth={1.6} trigger="none" />
+                    <FileText size={14} strokeWidth={1.6} />
                     <span>人设定义 (SOUL.md)</span>
                   </h3>
                   <span className="bots-path-code mono">~/.keel/bots/{cleanHandleSlug}/SOUL.md</span>
@@ -1596,9 +1563,9 @@ export function BotDetailPane({
                       onClick={() => setSoulMdOpen((v) => !v)}
                     >
                       {soulMdOpen ? (
-                        <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                        <ChevronDown size={13} strokeWidth={1.6} />
                       ) : (
-                        <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                        <ChevronRight size={13} strokeWidth={1.6} />
                       )}
                       <span>完整 SOUL.md 正文 Markdown</span>
                     </button>
@@ -1649,7 +1616,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Brain size={14} strokeWidth={1.6} trigger="none" />
+                    <Brain size={14} strokeWidth={1.6} />
                     <span>专属记忆 (MEMORY.md)</span>
                   </h3>
                   <span className="bots-path-code mono">
@@ -1710,7 +1677,7 @@ export function BotDetailPane({
                             title={r.firewall ? `${r.name} 已开启记忆隔离` : undefined}
                             onClick={() => void handleToggleMemoryProject(r.id)}
                           >
-                            {r.firewall && <Lock size={11} strokeWidth={1.6} trigger="none" />}
+                            {r.firewall && <Lock size={11} strokeWidth={1.6} />}
                             <span>{r.name}</span>
                           </button>
                         );
@@ -1757,7 +1724,7 @@ export function BotDetailPane({
                         className="btn primary sm"
                         disabled={addingMemory || !memoryTextDraft.trim()}
                       >
-                        <Plus size={13} strokeWidth={1.6} trigger="none" />
+                        <Plus size={13} strokeWidth={1.6} />
                         <span>写入记忆</span>
                       </button>
                     </div>
@@ -1808,7 +1775,7 @@ export function BotDetailPane({
                             aria-label="删除记忆"
                             onClick={() => void handleDeleteMemoryItem(item.id)}
                           >
-                            <Trash size={12} strokeWidth={1.6} trigger="none" />
+                            <Trash size={12} strokeWidth={1.6} />
                           </button>
                         </div>
                       ))
@@ -1825,7 +1792,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Clock size={14} strokeWidth={1.6} trigger="none" />
+                    <Clock size={14} strokeWidth={1.6} />
                     <span>触发规则 (Automations)</span>
                   </h3>
                   <span className="bots-field-hint mono">
@@ -1979,14 +1946,14 @@ export function BotDetailPane({
                             >
                               <span className="bots-event-opt-copy">
                                 <span className="bots-event-opt-title">
-                                  <Zap size={12} strokeWidth={1.6} trigger="none" />
+                                  <Zap size={12} strokeWidth={1.6} />
                                   <span>{ev.label}</span>
                                   <span className="bots-event-opt-source">{ev.source}</span>
                                 </span>
                                 <span className="bots-event-opt-desc">{ev.detail}</span>
                               </span>
                               {on && (
-                                <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />
+                                <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />
                               )}
                             </button>
                           );
@@ -2111,7 +2078,10 @@ export function BotDetailPane({
                       </div>
                       <p className="bots-home-chat-summary">
                         {(bot.lastSummary &&
-                          summarizeNotificationText(bot.lastSummary, { maxChars: 120 })) ||
+                          summarizeNotificationText(
+                            sanitizeAssistantDisplayText(bot.lastSummary),
+                            { maxChars: 120 },
+                          )) ||
                           '点击右侧「立即运行」可在当前部署机器上发起一次即时测试运行。'}
                       </p>
                     </div>
@@ -2122,9 +2092,9 @@ export function BotDetailPane({
                       onClick={() => void onRunBot(bot)}
                     >
                       {running ? (
-                        <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                        <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                       ) : (
-                        <Play size={13} strokeWidth={1.6} trigger="none" />
+                        <Play size={13} strokeWidth={1.6} />
                       )}
                       <span>{running ? '运行中…' : '立即运行'}</span>
                     </button>
@@ -2140,12 +2110,12 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Server size={14} strokeWidth={1.6} trigger="none" />
+                    <Server size={14} strokeWidth={1.6} />
                     <span>部署机器 (--on)</span>
                   </h3>
                   {onOpenMesh && (
                     <button type="button" className="btn ghost xs" onClick={onOpenMesh}>
-                      <Globe size={12} strokeWidth={1.6} trigger="none" />
+                      <Globe size={12} strokeWidth={1.6} />
                       <span>查看设备网格</span>
                     </button>
                   )}
@@ -2168,7 +2138,7 @@ export function BotDetailPane({
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="bots-home-chat-meta">
-                                <HardDrive size={11} strokeWidth={1.6} trigger="none" />
+                                <HardDrive size={11} strokeWidth={1.6} />
                                 <span className="mono">
                                   可用磁盘 {meshStatus.selfCapabilities.freeDiskGb} GB（缓存预算{' '}
                                   {meshStatus.selfCapabilities.diskBudgetGb} GB）
@@ -2211,16 +2181,16 @@ export function BotDetailPane({
                                 <span className="bots-host-card-name">
                                   <span className={`bots-dot ${node.online ? 'ok' : 'muted'}`} aria-hidden="true" />
                                   {mobile ? (
-                                    <Smartphone size={13} strokeWidth={1.6} trigger="none" />
+                                    <Smartphone size={13} strokeWidth={1.6} />
                                   ) : server ? (
-                                    <Server size={13} strokeWidth={1.6} trigger="none" />
+                                    <Server size={13} strokeWidth={1.6} />
                                   ) : (
-                                    <Laptop size={13} strokeWidth={1.6} trigger="none" />
+                                    <Laptop size={13} strokeWidth={1.6} />
                                   )}
                                   <span>{node.displayName}</span>
                                 </span>
                                 {active && (
-                                  <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />
+                                  <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />
                                 )}
                               </div>
                               <div className="bots-host-card-meta">
@@ -2251,7 +2221,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Shield size={14} strokeWidth={1.6} trigger="none" />
+                    <Shield size={14} strokeWidth={1.6} />
                     <span>权限审批策略 (Shell / 改文件)</span>
                   </h3>
                   <div className="seg" role="radiogroup" aria-label="Bot 权限审批策略">
@@ -2286,7 +2256,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Folder size={14} strokeWidth={1.6} trigger="none" />
+                    <Folder size={14} strokeWidth={1.6} />
                     <span>绑定工作区 (--worktree)</span>
                   </h3>
                   <span className="bots-field-hint mono">已绑定 {parsedConfig.boundRepos.length} 个</span>
@@ -2311,10 +2281,10 @@ export function BotDetailPane({
                               title={r.path}
                               onClick={() => void handleToggleBoundRepo(r.id)}
                             >
-                              <Folder size={12} strokeWidth={1.6} trigger="none" />
+                              <Folder size={12} strokeWidth={1.6} />
                               <span>{r.name}</span>
                               {r.defaultBranch && <span className="bots-field-hint mono">{r.defaultBranch}</span>}
-                              {on && <Check size={11} strokeWidth={1.8} trigger="none" />}
+                              {on && <Check size={11} strokeWidth={1.8} />}
                             </button>
                           );
                         })}
@@ -2327,7 +2297,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Wrench size={14} strokeWidth={1.6} trigger="none" />
+                    <Wrench size={14} strokeWidth={1.6} />
                     <span>专属 MCP 工具 (bot tools)</span>
                   </h3>
                   <span className="bots-field-hint">
@@ -2361,7 +2331,7 @@ export function BotDetailPane({
                         className="btn primary sm"
                         disabled={!toolSourceDraft.trim() || savingPatch}
                       >
-                        <Plus size={13} strokeWidth={1.6} trigger="none" />
+                        <Plus size={13} strokeWidth={1.6} />
                         <span>添加工具</span>
                       </button>
                     </div>
@@ -2377,9 +2347,9 @@ export function BotDetailPane({
                         <div className="bots-tool-main">
                           <div className="bots-tool-title-line">
                             {tool.kind === 'url' ? (
-                              <Plug size={13} strokeWidth={1.6} trigger="none" />
+                              <Plug size={13} strokeWidth={1.6} />
                             ) : (
-                              <Terminal size={13} strokeWidth={1.6} trigger="none" />
+                              <Terminal size={13} strokeWidth={1.6} />
                             )}
                             <span className="bots-tool-name">{tool.name}</span>
                             <span className="bots-tier-tag mono">
@@ -2407,7 +2377,7 @@ export function BotDetailPane({
                             aria-label={`移除 ${tool.name}`}
                             onClick={() => void handleRemoveMcpTool(tool.id)}
                           >
-                            <Trash size={12} strokeWidth={1.6} trigger="none" />
+                            <Trash size={12} strokeWidth={1.6} />
                           </button>
                         </div>
                       </div>
@@ -2419,7 +2389,7 @@ export function BotDetailPane({
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
-                    <Cpu size={14} strokeWidth={1.6} trigger="none" />
+                    <Cpu size={14} strokeWidth={1.6} />
                     <span>专属技能 (Skills)</span>
                   </h3>
                 </div>
@@ -2441,7 +2411,7 @@ export function BotDetailPane({
                         className="btn secondary sm"
                         disabled={!skillDraft.trim() || savingPatch}
                       >
-                        <Plus size={13} strokeWidth={1.6} trigger="none" />
+                        <Plus size={13} strokeWidth={1.6} />
                         <span>添加</span>
                       </button>
                     </form>
@@ -2457,7 +2427,7 @@ export function BotDetailPane({
                               aria-label={`移除技能 ${skill}`}
                               onClick={() => void handleRemoveSkill(skill)}
                             >
-                              <X size={11} strokeWidth={1.6} trigger="none" />
+                              <X size={11} strokeWidth={1.6} />
                             </button>
                           </span>
                         ))}

@@ -65,8 +65,8 @@ def build_source_document(
     plist = read_ipa_plist(ipa_path)
     bundle_id = str(plist.get("CFBundleIdentifier") or "ai.keel.mobile")
     display_name = str(plist.get("CFBundleDisplayName") or plist.get("CFBundleName") or "Keel")
-    version = str(plist.get("CFBundleShortVersionString") or "0.4.24")
-    build_version = str(plist.get("CFBundleVersion") or "24")
+    version = str(plist.get("CFBundleShortVersionString") or "0.4.25")
+    build_version = str(plist.get("CFBundleVersion") or "25")
     min_os = str(plist.get("MinimumOSVersion") or "17.0")
     privacy = extract_privacy_descriptions(plist)
 

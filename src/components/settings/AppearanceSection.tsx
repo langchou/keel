@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Moon, Sun } from 'kubai-icons-react/line';
+import { Check, Moon, Sun } from 'lucide-react';
 import { THEMES } from '../../data/seed';
 import type { AppSettings, ThemeId } from '../../types/ipc';
 import { matchesSearchQuery, useExtSettings } from './extSettings';
@@ -40,9 +40,9 @@ export function AppearanceSection({
               <h3 className="ks-section-title">界面主题</h3>
               <span className="ks-count-pill">
                 {isLight ? (
-                  <Sun size={11} strokeWidth={1.6} trigger="none" />
+                  <Sun size={11} strokeWidth={1.6} />
                 ) : (
-                  <Moon size={11} strokeWidth={1.6} trigger="none" />
+                  <Moon size={11} strokeWidth={1.6} />
                 )}
                 <span>{activeTheme.name}</span>
               </span>
@@ -97,7 +97,7 @@ export function AppearanceSection({
                       <span className="ks-count-pill">{lightMode ? '浅色' : '深色'}</span>
                       {active && (
                         <span className="perm-mode-check" aria-hidden="true">
-                          <Check size={12} strokeWidth={2} trigger="none" />
+                          <Check size={12} strokeWidth={2} />
                         </span>
                       )}
                     </div>

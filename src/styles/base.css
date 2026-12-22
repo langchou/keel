@@ -41,6 +41,11 @@
     box-sizing: border-box;
   }
 
+  :where(svg.lucide) {
+    stroke-width: 1.75;
+    flex-shrink: 0;
+  }
+
   html,
   body,
   #root {

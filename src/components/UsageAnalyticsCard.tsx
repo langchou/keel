@@ -6,7 +6,7 @@ import {
   Gauge,
   Shrink,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { ThreadContextUsage } from '../lib/streamStore';
 import {
   formatCompactTokens,
@@ -439,7 +439,7 @@ export function UsageAnalyticsCard({
       <div className="usage-card-head">
         <div className="usage-card-ident">
           <span className="agent-plate">
-            <ChartBar size={15} strokeWidth={1.6} trigger="none" />
+            <ChartBar size={15} strokeWidth={1.6} />
           </span>
           <div className="usage-card-title-wrap">
             <h3 className="usage-card-title">{title}</h3>
@@ -498,7 +498,7 @@ export function UsageAnalyticsCard({
       <div className="usage-kpi-grid">
         <div className="usage-kpi-tile">
           <span className="usage-kpi-label">
-            <Activity size={12} strokeWidth={1.6} trigger="none" />
+            <Activity size={12} strokeWidth={1.6} />
             <span>总 Token 消耗</span>
           </span>
           <span className="usage-kpi-value">
@@ -515,7 +515,7 @@ export function UsageAnalyticsCard({
 
         <div className="usage-kpi-tile">
           <span className="usage-kpi-label">
-            <Zap size={12} strokeWidth={1.6} trigger="none" />
+            <Zap size={12} strokeWidth={1.6} />
             <span>缓存读取节省</span>
           </span>
           <span
@@ -538,7 +538,7 @@ export function UsageAnalyticsCard({
 
         <div className="usage-kpi-tile">
           <span className="usage-kpi-label">
-            <Gauge size={12} strokeWidth={1.6} trigger="none" />
+            <Gauge size={12} strokeWidth={1.6} />
             <span>平均 TTFT / TPS</span>
           </span>
           <span className="usage-kpi-value">
@@ -553,7 +553,7 @@ export function UsageAnalyticsCard({
 
         <div className="usage-kpi-tile">
           <span className="usage-kpi-label">
-            <Coins size={12} strokeWidth={1.6} trigger="none" />
+            <Coins size={12} strokeWidth={1.6} />
             <span>估算总费用</span>
           </span>
           <span className="usage-kpi-value">{formatUsd(summary.estimatedCostUsd)}</span>
@@ -906,7 +906,7 @@ export function ContextBudgetPopover({
               void onCompact();
             }}
           >
-            <Shrink size={12} strokeWidth={1.7} trigger="none" />
+            <Shrink size={12} strokeWidth={1.7} />
             <span>{compacting ? '压缩中…' : '/compact 压缩'}</span>
           </button>
         )}

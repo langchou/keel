@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   TriangleAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { DiffFile } from '../types/ipc';
 import { DialogShell } from './motion/Overlays';
 import '../styles/git-diff-orca.css';
@@ -214,7 +214,7 @@ export function CheckpointRestoreModal({
         <>
           <div className="modal-head">
             <span className="modal-head-title">
-              <History size={16} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />
+              <History size={16} strokeWidth={1.65} color="var(--ink-secondary)" />
               <span>回退到代码检查点</span>
               {checkpoint.commitOid && (
                 <span className="tag">{checkpoint.commitOid.slice(0, 7)}</span>
@@ -242,7 +242,7 @@ export function CheckpointRestoreModal({
               </div>
               <div className="gdo-cp-sub-row">
                 <span className="gdo-cp-sub-item">
-                  <Clock size={12} strokeWidth={1.6} trigger="none" />
+                  <Clock size={12} strokeWidth={1.6} />
                   <span>{formatCheckpointTimestamp(checkpoint.createdAt)}</span>
                 </span>
                 {checkpoint.turnId && (
@@ -251,7 +251,7 @@ export function CheckpointRestoreModal({
                   </span>
                 )}
                 <span className="gdo-cp-sub-item">
-                  <FileDiff size={12} strokeWidth={1.6} trigger="none" />
+                  <FileDiff size={12} strokeWidth={1.6} />
                   <span>
                     {previewFiles.length > 0 ? previewFiles.length : checkpoint.filesChanged} 个文件
                   </span>
@@ -265,7 +265,6 @@ export function CheckpointRestoreModal({
                   size={14}
                   strokeWidth={1.65}
                   style={{ flexShrink: 0, marginTop: 1 }}
-                  trigger="none"
                 />
                 <span>{errorMsg}</span>
               </div>
@@ -288,7 +287,7 @@ export function CheckpointRestoreModal({
               <div className="gdo-cp-files-list">
                 {isLoadingPreview ? (
                   <div className="diff-filter-empty" style={{ padding: '20px 12px' }}>
-                    <LoaderCircle size={14} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                    <LoaderCircle size={14} strokeWidth={1.7} className="gdo-spin" />
                     <span>正在计算工作区差异预览…</span>
                   </div>
                 ) : previewFiles.length === 0 ? (
@@ -318,9 +317,9 @@ export function CheckpointRestoreModal({
                         >
                           <div className="gdo-cp-file-left">
                             {isExpanded ? (
-                              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                              <ChevronDown size={12} strokeWidth={1.6} color="var(--ink-muted)" />
                             ) : (
-                              <ChevronRight size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                              <ChevronRight size={12} strokeWidth={1.6} color="var(--ink-muted)" />
                             )}
                             <span className={`diff-status-badge ${badge.tone}`}>
                               {badge.code}
@@ -385,7 +384,6 @@ export function CheckpointRestoreModal({
                 size={16}
                 strokeWidth={1.7}
                 style={{ flexShrink: 0, marginTop: 1 }}
-                trigger="none"
               />
               <div className="gdo-cp-safety-copy">
                 <span className="gdo-cp-safety-title">回退前将自动保存安全备份检查点</span>
@@ -403,7 +401,6 @@ export function CheckpointRestoreModal({
                   size={15}
                   strokeWidth={1.7}
                   style={{ flexShrink: 0, marginTop: 1 }}
-                  trigger="none"
                 />
                 <span>
                   请二次确认：点击「确认回退到此节点」后，工作区文件将立即恢复为{' '}
@@ -455,9 +452,9 @@ export function CheckpointRestoreModal({
                       onClick={() => void handleRestoreClick()}
                     >
                       {isRestoring ? (
-                        <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                        <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                       ) : (
-                        <RotateCcw size={13} strokeWidth={1.7} trigger="none" />
+                        <RotateCcw size={13} strokeWidth={1.7} />
                       )}
                       <span>{isRestoring ? '正在安全回退…' : '确认回退到此节点'}</span>
                     </button>

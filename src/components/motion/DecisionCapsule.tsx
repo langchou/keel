@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, MessageCircleQuestion } from 'kubai-icons-react/line';
+import { ChevronDown, MessageCircleQuestion } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { FAST_EXIT, SPRING_CAPSULE } from '../../lib/motion';
 
@@ -91,7 +91,7 @@ export function DecisionCapsule({
             }}
           >
             <span className="dec-icon" aria-hidden="true">
-              <MessageCircleQuestion size={14} strokeWidth={1.6} trigger="none" />
+              <MessageCircleQuestion size={14} strokeWidth={1.6} />
             </span>
             {single ? (
               <>
@@ -104,7 +104,7 @@ export function DecisionCapsule({
               <>
                 <span className="dec-label">{sessions.length} 个项目需要你决定</span>
                 <span className="dec-chev" aria-hidden="true">
-                  <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                  <ChevronDown size={13} strokeWidth={1.6} />
                 </span>
               </>
             )}
@@ -137,7 +137,7 @@ export function DecisionCapsule({
                     }}
                   >
                     <span className="dec-row-icon" aria-hidden="true">
-                      <MessageCircleQuestion size={15} strokeWidth={1.6} trigger="none" />
+                      <MessageCircleQuestion size={15} strokeWidth={1.6} />
                     </span>
                     <span className="menu-label">
                       <span className="menu-title">

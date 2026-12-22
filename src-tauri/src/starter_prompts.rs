@@ -7,11 +7,10 @@
 //! - Project tech stack & runnable manifests (`package.json`, `Cargo.toml`,
 //!   `pyproject.toml`, `go.mod`, `Makefile`)
 //! - Keel SQLite database context (pending decisions/questions, undismissed AI
-//!   review findings, recent threads, project memories, Bot runs, Mascot profile,
+//!   review findings, recent threads, project memories, Bot runs,
 //!   specialist `@handles`, and multi-repo activity in Global Space)
 //! - Category-diverse selection with `seed` + `exclude_ids` anti-repetition rotation.
 
-use crate::mascot::{self, NATIVE_MASCOT_BOT_ID};
 use crate::store::Store;
 use crate::traits::StoreApi;
 use crate::types::RepoWorkspace;
@@ -116,7 +115,7 @@ pub fn build_starter_prompts(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        build_bot_chat_candidates(store, conn.as_ref(), &repos, bot_id)
+        build_bot_chat_candidates(conn.as_ref(), &repos, bot_id)
     } else if req.repo_id.trim().is_empty() || req.repo_id == GLOBAL_SPACE_ID {
         build_global_space_candidates(conn.as_ref(), &repos, req.ready_engine_count)
     } else {
@@ -1160,140 +1159,11 @@ fn build_global_space_candidates(
  * ========================================================================= */
 
 fn build_bot_chat_candidates(
-    store: &Store,
     conn: Option<&Connection>,
     repos: &[RepoWorkspace],
     bot_id: &str,
 ) -> (Option<String>, Vec<StarterPromptItem>) {
     let mut out: Vec<StarterPromptItem> = Vec::new();
-
-    // Special rich handling for Native Mascot Bot「Keel (@keel)」
-    if bot_id == NATIVE_MASCOT_BOT_ID {
-        let dash = mascot::build_dashboard(store, None).ok();
-        if let Some(d) = dash {
-            let profile = &d.profile;
-            let hint = if profile.total_turns > 0 {
-                Some(format!(
-                    "近 7 天活跃 {} 天 · 累计 {} 轮对话",
-                    profile.active_days_7d, profile.total_turns
-                ))
-            } else {
-                Some("本地使用画像实时联动".to_string())
-            };
-
-            if let Some(top_sug) = d.suggestions.iter().find(|s| s.applied_history_id.is_none()) {
-                out.push(StarterPromptItem {
-                    id: format!("bot:keel:sug:{}", top_sug.id),
-                    tag: "建议".to_string(),
-                    title: format!("聊聊「{}」的具体影响与取舍", truncate_chars(&top_sug.title, 22)),
-                    meta: Some(top_sug.impact_tag.clone()),
-                    action: "send_prompt".to_string(),
-                    prompt: Some(format!(
-                        "你刚才提到建议「{}」（{}）。请结合我的实际使用数据详细解释利弊，并说明开启后对我日常流程的影响。",
-                        top_sug.title, top_sug.summary
-                    )),
-                    target_repo_id: None,
-                    target_thread_id: None,
-                    target_bot_id: None,
-                    category: "mascot_suggestion".to_string(),
-                    score: 90,
-                });
-            }
-
-            if let Some(top_tool) = profile.permission_friction_tools.first() {
-                out.push(StarterPromptItem {
-                    id: format!("bot:keel:friction:{}", top_tool.tool_name),
-                    tag: "放行".to_string(),
-                    title: format!("整理 {} 等高频确认工具的安全放行规则", top_tool.tool_name),
-                    meta: Some(format!("触发 {} 次", top_tool.count)),
-                    action: "send_prompt".to_string(),
-                    prompt: Some(format!(
-                        "我最近频繁在 `{}` 等工具上触发权限确认。请结合我的权限日志，帮我区分哪些命令适合加入安全白名单、哪些仍应保留人工确认。",
-                        top_tool.tool_name
-                    )),
-                    target_repo_id: None,
-                    target_thread_id: None,
-                    target_bot_id: None,
-                    category: "mascot_friction".to_string(),
-                    score: 84,
-                });
-            }
-
-            if let Some(top_repo) = profile.top_repos.first() {
-                out.push(StarterPromptItem {
-                    id: format!("bot:keel:repo-habit:{}", top_repo.name),
-                    tag: "习惯".to_string(),
-                    title: format!("复盘我在 {} 的工作模式与提效空间", top_repo.name),
-                    meta: Some(format!("占比 {:.0}%", top_repo.share_pct)),
-                    action: "send_prompt".to_string(),
-                    prompt: Some(format!(
-                        "结合我近期在 {}（占比 {:.0}%）和其他仓库的使用数据，帮我分析哪些高频操作可以沉淀成规则、技能或自动化 Bot。",
-                        top_repo.name, top_repo.share_pct
-                    )),
-                    target_repo_id: None,
-                    target_thread_id: None,
-                    target_bot_id: None,
-                    category: "mascot_habit".to_string(),
-                    score: 78,
-                });
-            }
-
-            if !profile.top_models.is_empty() {
-                out.push(StarterPromptItem {
-                    id: "bot:keel:models".to_string(),
-                    tag: "模型".to_string(),
-                    title: "对比我近期各引擎与模型的响应速度与搭配".to_string(),
-                    meta: Some(format!("常用 {} 款模型", profile.top_models.len())),
-                    action: "send_prompt".to_string(),
-                    prompt: Some(
-                        "请结合我最近的模型调用时长和首字延迟统计，分析我在不同复杂度任务上的引擎/档位搭配是否合理，给出更顺手的建议。"
-                            .to_string(),
-                    ),
-                    target_repo_id: None,
-                    target_thread_id: None,
-                    target_bot_id: None,
-                    category: "mascot_models".to_string(),
-                    score: 72,
-                });
-            }
-
-            out.push(StarterPromptItem {
-                id: "bot:keel:memory-audit".to_string(),
-                tag: "记忆".to_string(),
-                title: "盘点我的 3 层记忆库，清理过时项并提炼新约定".to_string(),
-                meta: Some(format!("当前 {} 条记忆", profile.memory_count)),
-                action: "send_prompt".to_string(),
-                prompt: Some(
-                    "请帮我盘点当前保存在 Keel 中的 L1/L2/L3 记忆，指出可能过时或冲突的条目，并建议值得补充的个人工程偏好。"
-                        .to_string(),
-                ),
-                target_repo_id: None,
-                target_thread_id: None,
-                target_bot_id: None,
-                category: "mascot_memory".to_string(),
-                score: 64,
-            });
-
-            out.push(StarterPromptItem {
-                id: "bot:keel:design-bot".to_string(),
-                tag: "自动化".to_string(),
-                title: "根据我的项目节奏构思一个实用的定时巡检 Bot".to_string(),
-                meta: Some(format!("已有 {} 个 Bot", profile.bot_count)),
-                action: "send_prompt".to_string(),
-                prompt: Some(
-                    "结合我最常开发的仓库和工作习惯，帮我设计一个低噪音、高价值的定时巡检 Bot（包括触发频率、检查项和输出格式）。"
-                        .to_string(),
-                ),
-                target_repo_id: None,
-                target_thread_id: None,
-                target_bot_id: None,
-                category: "mascot_bot".to_string(),
-                score: 60,
-            });
-
-            return (hint, out);
-        }
-    }
 
     // Custom Shared Bot
     let bot_row = conn.and_then(|c| load_bot_lite(c, bot_id));
@@ -1339,7 +1209,8 @@ fn build_bot_chat_candidates(
 
         // 2. Follow up on last run summary
         if let Some(ref last_sum) = bot.last_summary {
-            let clean_sum = last_sum.trim();
+            let sanitized_sum = crate::acp::sanitize::sanitize_assistant_text(last_sum);
+            let clean_sum = sanitized_sum.trim();
             if !clean_sum.is_empty() {
                 out.push(StarterPromptItem {
                     id: format!("bot:last-summary:{}", bot.id),
@@ -2285,16 +2156,16 @@ fn inspect_global_db_context(conn: &Connection, _repos: &[RepoWorkspace]) -> Glo
             .flatten();
     }
 
-    // Custom (non-native) shared bots
+    // User-created shared bots
     if table_exists(conn, "shared_bots") {
         if let Ok(mut stmt) = conn.prepare(
             "SELECT id, name, handle, description, scope_summary, schedule_cron, last_run_at, last_summary
              FROM shared_bots
-             WHERE is_native = 0 AND id != ?1
+             WHERE COALESCE(is_native, 0) = 0
              ORDER BY updated_at DESC
              LIMIT 3",
         ) {
-            if let Ok(rows) = stmt.query_map(params![NATIVE_MASCOT_BOT_ID], |r| {
+            if let Ok(rows) = stmt.query_map([], |r| {
                 Ok(BotLite {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -2417,7 +2288,7 @@ fn load_bot_lite(conn: &Connection, bot_id: &str) -> Option<BotLite> {
     conn.query_row(
         "SELECT id, name, handle, description, scope_summary, schedule_cron, last_run_at, last_summary
          FROM shared_bots
-         WHERE id = ?1
+         WHERE id = ?1 AND COALESCE(is_native, 0) = 0
          LIMIT 1",
         params![bot_id],
         |r| {
@@ -2811,15 +2682,35 @@ mod tests {
     }
 
     #[test]
-    fn mascot_bot_chat_returns_dynamic_starters() {
+    fn custom_bot_chat_returns_dynamic_starters() {
         let tmp = TempDir::new().unwrap();
         let store = Store::open_in_dir(tmp.path().join("data")).unwrap();
+        let bot = store
+            .upsert_shared_bot(crate::types::UpsertSharedBotRequest {
+                id: None,
+                name: "研发主管".to_string(),
+                handle: "@chief".to_string(),
+                description: Some("统一统筹跨仓库开发任务".to_string()),
+                host_node_id: Some("local".to_string()),
+                host_node_name: Some("本机".to_string()),
+                engine: "AGY".to_string(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".to_string()),
+                scope_summary: Some("全局 · 跨仓库统筹".to_string()),
+                thread_id: None,
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(true),
+            })
+            .unwrap();
 
         let resp = build_starter_prompts(
             &store,
             &GetStarterPromptsRequest {
                 repo_id: GLOBAL_SPACE_ID.to_string(),
-                bot_id: Some(NATIVE_MASCOT_BOT_ID.to_string()),
+                bot_id: Some(bot.id),
                 seed: 0,
                 limit: Some(4),
                 ..Default::default()

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronRight } from 'kubai-icons-react/line';
+import { ChevronRight } from 'lucide-react';
 import { CollapseRegion } from '../motion/CollapseRegion';
 
 export interface SettingsDisclosureProps {
@@ -47,7 +47,7 @@ export function SettingsDisclosure({
           onClick={() => setOpen((v) => !v)}
         >
           <span className={`ks-disclosure-chev ${open ? 'open' : ''}`} aria-hidden="true">
-            <ChevronRight size={14} strokeWidth={1.7} trigger="none" />
+            <ChevronRight size={14} strokeWidth={1.7} />
           </span>
           <div className="ks-disclosure-copy">
             <div className="ks-disclosure-title-row">

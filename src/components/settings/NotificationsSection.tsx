@@ -7,7 +7,7 @@ import {
   Coffee,
   LoaderCircle,
   Send,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { ipc } from '../../lib/ipc';
 import type { AppSettings, PushWebhookTestResult } from '../../types/ipc';
@@ -143,7 +143,7 @@ export function NotificationsSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Bell size={15} strokeWidth={1.6} trigger="none" />
+                <Bell size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <div className="ks-row-title-line">
@@ -170,7 +170,7 @@ export function NotificationsSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Coffee size={15} strokeWidth={1.6} trigger="none" />
+                <Coffee size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <div className="ks-row-title-line">
@@ -203,7 +203,7 @@ export function NotificationsSection({
             <div className="ks-section-title-row">
               <h3 className="ks-section-title">手机推送提醒（Bark / Webhook）</h3>
               <span className={`ks-count-pill ${savedPushUrl ? 'ok' : ''}`}>
-                <Bell size={11} strokeWidth={1.6} trigger="none" />
+                <Bell size={11} strokeWidth={1.6} />
                 <span>{savedPushUrl ? '已配置' : '未配置'}</span>
               </span>
             </div>
@@ -242,9 +242,9 @@ export function NotificationsSection({
                 disabled={savingPush || !pushDirty}
               >
                 {savingPush ? (
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                 ) : (
-                  <Check size={13} strokeWidth={1.7} trigger="none" />
+                  <Check size={13} strokeWidth={1.7} />
                 )}
                 <span>{savingPush ? '保存中…' : '保存'}</span>
               </button>
@@ -255,9 +255,9 @@ export function NotificationsSection({
                 onClick={() => void handleTestPushWebhook()}
               >
                 {testingPush ? (
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                 ) : (
-                  <Send size={13} strokeWidth={1.6} trigger="none" />
+                  <Send size={13} strokeWidth={1.6} />
                 )}
                 <span>{testingPush ? '发送中…' : '发送测试推送'}</span>
               </button>
@@ -266,9 +266,9 @@ export function NotificationsSection({
             {pushTestResult && (
               <div className={`remote-push-feedback ${pushTestResult.ok ? 'ok' : 'warn'}`}>
                 {pushTestResult.ok ? (
-                  <CircleCheck size={13} strokeWidth={1.7} trigger="none" />
+                  <CircleCheck size={13} strokeWidth={1.7} />
                 ) : (
-                  <CircleAlert size={13} strokeWidth={1.7} trigger="none" />
+                  <CircleAlert size={13} strokeWidth={1.7} />
                 )}
                 <span>{pushTestResult.message}</span>
               </div>

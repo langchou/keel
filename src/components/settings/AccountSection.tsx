@@ -20,7 +20,7 @@ import {
   Unlink,
   User,
   Waypoints,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { ipc, openExternalUrl } from '../../lib/ipc';
 import type { AccountServerProviders, AccountStateSnapshot } from '../../types/ipc';
@@ -62,15 +62,15 @@ function clientIcon(clientType?: string | null, os?: string | null) {
   const ct = (clientType ?? '').toLowerCase();
   const osL = (os ?? '').toLowerCase();
   if (ct === 'ios' || osL.includes('ios') || osL.includes('iphone')) {
-    return <Smartphone size={15} strokeWidth={1.6} trigger="none" />;
+    return <Smartphone size={15} strokeWidth={1.6} />;
   }
   if (ct === 'web') {
-    return <Globe size={15} strokeWidth={1.6} trigger="none" />;
+    return <Globe size={15} strokeWidth={1.6} />;
   }
   if (osL.includes('linux') || ct === 'server') {
-    return <Server size={15} strokeWidth={1.6} trigger="none" />;
+    return <Server size={15} strokeWidth={1.6} />;
   }
-  return <Laptop size={15} strokeWidth={1.6} trigger="none" />;
+  return <Laptop size={15} strokeWidth={1.6} />;
 }
 
 function clientLabel(clientType?: string | null, os?: string | null): string {
@@ -401,7 +401,6 @@ export function AccountSection({
               size={13}
               strokeWidth={1.6}
               className={refreshing ? 'run-icon' : undefined}
-              trigger="none"
             />
             <span>刷新状态</span>
           </button>
@@ -412,7 +411,7 @@ export function AccountSection({
             <div className="ks-row">
               <div className="ac-profile-row">
                 <span className="ks-engine-tile">
-                  <LoaderCircle className="run-icon" size={16} strokeWidth={1.7} trigger="none" />
+                  <LoaderCircle className="run-icon" size={16} strokeWidth={1.7} />
                 </span>
                 <div className="ks-row-copy">
                   <span className="ks-row-label">等待浏览器完成 Google 授权…</span>
@@ -432,7 +431,7 @@ export function AccountSection({
                       }
                     }}
                   >
-                    <ExternalLink size={12} strokeWidth={1.6} trigger="none" />
+                    <ExternalLink size={12} strokeWidth={1.6} />
                     <span>打开链接</span>
                   </button>
                 )}
@@ -450,7 +449,7 @@ export function AccountSection({
             <div className="ks-row column">
               <div className="ac-profile-row">
                 <span className="ks-engine-tile">
-                  <User size={16} strokeWidth={1.6} trigger="none" />
+                  <User size={16} strokeWidth={1.6} />
                 </span>
                 <div className="ks-row-copy">
                   <span className="ks-row-label">当前处于本地优先模式（未登录）</span>
@@ -474,7 +473,7 @@ export function AccountSection({
                   className="btn secondary sm"
                   onClick={onOpenAccountModal}
                 >
-                  <LogIn size={13} strokeWidth={1.6} trigger="none" />
+                  <LogIn size={13} strokeWidth={1.6} />
                   <span>邮箱登录 / 注册</span>
                 </button>
                 {account?.serverProviders?.devLoginEnabled && (
@@ -484,7 +483,7 @@ export function AccountSection({
                     disabled={devLoggingIn}
                     onClick={() => void handleDevLogin()}
                   >
-                    <Sparkles size={13} strokeWidth={1.6} trigger="none" />
+                    <Sparkles size={13} strokeWidth={1.6} />
                     <span>{devLoggingIn ? '登录中…' : '本地开发一键登录'}</span>
                   </button>
                 )}
@@ -515,7 +514,7 @@ export function AccountSection({
                   disabled={accountBusy}
                   onClick={() => void onLogout()}
                 >
-                  <LogOut size={12} strokeWidth={1.6} trigger="none" />
+                  <LogOut size={12} strokeWidth={1.6} />
                   <span>退出登录</span>
                 </button>
               </div>
@@ -541,7 +540,7 @@ export function AccountSection({
                     className="btn secondary sm"
                     disabled={savingName || nameDraft.trim() === (user.displayName ?? '')}
                   >
-                    <Check size={13} strokeWidth={1.7} trigger="none" />
+                    <Check size={13} strokeWidth={1.7} />
                     <span>{savingName ? '保存中…' : '保存资料'}</span>
                   </button>
                 </div>
@@ -578,7 +577,7 @@ export function AccountSection({
                     }
                     onClick={() => void handleUnlinkGoogle()}
                   >
-                    <Unlink size={12} strokeWidth={1.6} trigger="none" />
+                    <Unlink size={12} strokeWidth={1.6} />
                     <span>{unlinkingGoogle ? '解绑中…' : '解除关联'}</span>
                   </button>
                 ) : (
@@ -620,7 +619,7 @@ export function AccountSection({
               });
             }}
           >
-            <ExternalLink size={13} strokeWidth={1.6} trigger="none" />
+            <ExternalLink size={13} strokeWidth={1.6} />
             <span>打开官网门户</span>
           </button>
         </div>
@@ -657,7 +656,7 @@ export function AccountSection({
                 disabled={savingServer}
                 onClick={() => void handleSaveServerUrl()}
               >
-                <Check size={13} strokeWidth={1.7} trigger="none" />
+                <Check size={13} strokeWidth={1.7} />
                 <span>{savingServer ? '保存中…' : '保存'}</span>
               </button>
               <button
@@ -666,7 +665,7 @@ export function AccountSection({
                 disabled={probing}
                 onClick={() => void handleProbeServer()}
               >
-                <Globe size={13} strokeWidth={1.6} trigger="none" />
+                <Globe size={13} strokeWidth={1.6} />
                 <span>{probing ? '检测中…' : '连接检测'}</span>
               </button>
             </div>
@@ -675,9 +674,9 @@ export function AccountSection({
               <div className={`ha-banner ${probeInfo.ok ? 'ok' : 'danger'}`} role="status">
                 <span className="ha-banner-icon" aria-hidden="true">
                   {probeInfo.ok ? (
-                    <ShieldCheck size={14} strokeWidth={1.6} trigger="none" />
+                    <ShieldCheck size={14} strokeWidth={1.6} />
                   ) : (
-                    <TriangleAlert size={14} strokeWidth={1.6} trigger="none" />
+                    <TriangleAlert size={14} strokeWidth={1.6} />
                   )}
                 </span>
                 <span>
@@ -769,7 +768,7 @@ export function AccountSection({
             <div style={{ display: 'flex', gap: 6 }}>
               {onOpenMesh && (
                 <button type="button" className="ks-action-link" onClick={onOpenMesh}>
-                  <Waypoints size={13} strokeWidth={1.6} trigger="none" />
+                  <Waypoints size={13} strokeWidth={1.6} />
                   <span>设备网格</span>
                 </button>
               )}
@@ -783,7 +782,6 @@ export function AccountSection({
                   size={12}
                   strokeWidth={1.6}
                   className={syncingDevices ? 'run-icon' : undefined}
-                  trigger="none"
                 />
                 <span>{syncingDevices ? '同步中…' : '同步本机设备到账号'}</span>
               </button>
@@ -834,7 +832,7 @@ export function AccountSection({
                     disabled={removingNodeId === dev.nodeId}
                     onClick={() => void handleRemoveDevice(dev.nodeId)}
                   >
-                    <Trash size={12} strokeWidth={1.6} trigger="none" />
+                    <Trash size={12} strokeWidth={1.6} />
                     <span>{removingNodeId === dev.nodeId ? '移除中…' : '移除'}</span>
                   </button>
                 </div>
@@ -847,7 +845,7 @@ export function AccountSection({
             <div className="ks-row">
               <div className="ks-engine-head-left">
                 <span className="ks-engine-tile">
-                  <Lock size={15} strokeWidth={1.6} trigger="none" />
+                  <Lock size={15} strokeWidth={1.6} />
                 </span>
                 <div className="ks-row-copy">
                   <div className="ks-row-title-line">
@@ -876,7 +874,7 @@ export function AccountSection({
                 {vaultError && (
                   <div className="ha-banner danger" role="alert">
                     <span className="ha-banner-icon" aria-hidden="true">
-                      <TriangleAlert size={14} strokeWidth={1.6} trigger="none" />
+                      <TriangleAlert size={14} strokeWidth={1.6} />
                     </span>
                     <span>{vaultError}</span>
                   </div>
@@ -919,7 +917,7 @@ export function AccountSection({
                       className="btn secondary sm"
                       disabled={backingUp || backupPass.length < 8 || backupConfirm.length < 8}
                     >
-                      <CloudUpload size={13} strokeWidth={1.6} trigger="none" />
+                      <CloudUpload size={13} strokeWidth={1.6} />
                       <span>{backingUp ? '加密上传中…' : '加密备份到账号'}</span>
                     </button>
                   </div>
@@ -949,7 +947,7 @@ export function AccountSection({
                         className="btn secondary sm"
                         disabled={restoring || restorePass.length < 8}
                       >
-                        <CloudDownload size={13} strokeWidth={1.6} trigger="none" />
+                        <CloudDownload size={13} strokeWidth={1.6} />
                         <span>{restoring ? '解密恢复中…' : '恢复身份'}</span>
                       </button>
                     </div>
@@ -964,7 +962,7 @@ export function AccountSection({
                           className="btn ghost xs"
                           onClick={() => setConfirmDeleteVault(true)}
                         >
-                          <Trash size={12} strokeWidth={1.6} trigger="none" />
+                          <Trash size={12} strokeWidth={1.6} />
                           <span>删除云端备份</span>
                         </button>
                       ) : (

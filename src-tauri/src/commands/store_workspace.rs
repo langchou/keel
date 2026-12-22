@@ -685,6 +685,14 @@ pub(crate) fn read_local_file_preview(
     let display_path = canonical.display().to_string();
 
     if meta.is_dir() {
+        let tcc_filter = crate::workspace::path_guard::TccPathFilter::from_system();
+        if tcc_filter.is_unsafe_scan_root(&canonical) {
+            return Err(format!(
+                "拒绝预览系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录：{}",
+                canonical.display()
+            ));
+        }
+        let walk_guard = tcc_filter.for_walk(&canonical);
         let mut entries = Vec::new();
         let mut truncated = false;
         let read_dir = std::fs::read_dir(&canonical)
@@ -692,6 +700,14 @@ pub(crate) fn read_local_file_preview(
         for item in read_dir.flatten() {
             let entry_path = item.path();
             let entry_name = item.file_name().to_string_lossy().to_string();
+            if walk_guard.should_skip_entry(&entry_path, &entry_name) {
+                continue;
+            }
+            if item.file_type().is_ok_and(|ft| ft.is_symlink())
+                && walk_guard.is_symlink_target_tcc_protected(&entry_path)
+            {
+                continue;
+            }
             let entry_meta = item.metadata().ok();
             let is_dir = entry_meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
             let entry_size = entry_meta.as_ref().map(|m| m.len()).unwrap_or(0);

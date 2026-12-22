@@ -9,8 +9,12 @@ import {
   SearchX,
   User,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
+import {
+  hasVisibleAssistantContent,
+  sanitizeAssistantDisplayText,
+} from '../lib/assistantSanitize';
 import { useImeGuard } from '../lib/ime';
 import { detectModKey } from '../lib/window';
 import type { EngineId, ProjectRun, RepoWorkspace, StreamItem } from '../types/ipc';
@@ -107,6 +111,8 @@ export function formatThreadAsMarkdown(project: ProjectRun, repoName?: string): 
       ? '自由空间'
       : repoName || project.repo;
 
+  const headerCountIdx =
+    3 + (project.branchName ? 1 : 0) + (project.acpEngine ? 1 : 0) + 1;
   const lines: string[] = [
     `# ${project.slug || project.id}`,
     '',
@@ -114,17 +120,22 @@ export function formatThreadAsMarkdown(project: ProjectRun, repoName?: string): 
     `- **工作空间**: ${repoLabel}`,
     ...(project.branchName ? [`- **分支**: \`${project.branchName}\``] : []),
     ...(project.acpEngine ? [`- **引擎**: ${ENGINE_META[project.acpEngine]?.name ?? project.acpEngine}`] : []),
-    `- **消息条数**: ${project.stream.length}`,
+    '- **消息条数**: 0',
     `- **导出时间**: ${exportedAt}`,
     '',
     '---',
     '',
   ];
 
-  project.stream.forEach((item, idx) => {
+  let visibleIdx = 0;
+  project.stream.forEach((item) => {
+    if (item.type === 'assistant' && !hasVisibleAssistantContent(item)) {
+      return;
+    }
+    visibleIdx += 1;
     const heading = describeStreamRole(item);
     const timeStr = 'time' in item && item.time ? ` · ${item.time}` : '';
-    lines.push(`## #${idx + 1} ${heading}${timeStr}`, '');
+    lines.push(`## #${visibleIdx} ${heading}${timeStr}`, '');
 
     switch (item.type) {
       case 'user': {
@@ -161,7 +172,10 @@ export function formatThreadAsMarkdown(project: ProjectRun, repoName?: string): 
           }
           lines.push('');
         }
-        lines.push(item.text || '', '');
+        const cleanText = sanitizeAssistantDisplayText(item.text || '').trim();
+        if (cleanText) {
+          lines.push(cleanText, '');
+        }
         break;
       }
       case 'deliverable': {
@@ -207,10 +221,19 @@ export function formatThreadAsMarkdown(project: ProjectRun, repoName?: string): 
     }
   });
 
+  lines[headerCountIdx] = `- **消息条数**: ${visibleIdx}`;
+
   return lines.join('\n').trimEnd() + '\n';
 }
 
 export function formatThreadAsJson(project: ProjectRun, repoName?: string): string {
+  const cleanStream = project.stream
+    .filter((item) => item.type !== 'assistant' || hasVisibleAssistantContent(item))
+    .map((item) =>
+      item.type === 'assistant'
+        ? { ...item, text: sanitizeAssistantDisplayText(item.text) }
+        : item,
+    );
   const payload = {
     schemaVersion: 1,
     exportedAt: new Date().toISOString(),
@@ -224,8 +247,8 @@ export function formatThreadAsJson(project: ProjectRun, repoName?: string): stri
       worktreePath: project.worktreePath ?? null,
       acpEngine: project.acpEngine ?? null,
       projectState: project.projectState,
-      streamCount: project.stream.length,
-      stream: project.stream,
+      streamCount: cleanStream.length,
+      stream: cleanStream,
     },
   };
   return JSON.stringify(payload, null, 2) + '\n';
@@ -305,12 +328,15 @@ function extractSearchableStreamEntry(item: StreamItem): {
         time: item.time,
       };
     case 'assistant': {
+      const cleanText = sanitizeAssistantDisplayText(item.text || '');
       const toolBits = (item.toolCalls ?? [])
         .map((t) => [t.toolName, t.target, t.summary].filter(Boolean).join(' '))
         .join(' ');
+      const joined = [cleanText, item.thought, toolBits].filter(Boolean).join('\n');
+      if (!joined.trim()) return null;
       return {
         role: 'assistant',
-        text: [item.text, item.thought, toolBits].filter(Boolean).join('\n'),
+        text: joined,
         time: item.time,
         engine: item.engine,
       };
@@ -1199,7 +1225,7 @@ export function GlobalSearchModal({
 
       {/* Top Search Bar + Repo Scope Dropdown */}
       <div className="gs-head">
-        <Search size={16} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />
+        <Search size={16} strokeWidth={1.65} color="var(--ink-muted)" />
         <input
           ref={inputRef}
           autoFocus
@@ -1242,7 +1268,7 @@ export function GlobalSearchModal({
               inputRef.current?.focus();
             }}
           >
-            <X size={13} strokeWidth={1.8} trigger="none" />
+            <X size={13} strokeWidth={1.8} />
           </button>
         )}
 
@@ -1260,7 +1286,7 @@ export function GlobalSearchModal({
             ))}
           </select>
           <span className="gs-repo-chev" aria-hidden="true">
-            <ChevronDown size={12} strokeWidth={1.7} trigger="none" />
+            <ChevronDown size={12} strokeWidth={1.7} />
           </span>
         </div>
 
@@ -1323,7 +1349,7 @@ export function GlobalSearchModal({
           <div className="gs-empty">
             {trimmedQuery ? (
               <>
-                <SearchX size={22} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+                <SearchX size={22} strokeWidth={1.5} color="var(--ink-muted)" />
                 <div className="gs-empty-title">
                   未找到与「{trimmedQuery}」匹配的消息
                 </div>
@@ -1346,7 +1372,7 @@ export function GlobalSearchModal({
               </>
             ) : (
               <>
-                <MessageSquareText size={22} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+                <MessageSquareText size={22} strokeWidth={1.5} color="var(--ink-muted)" />
                 <div className="gs-empty-title">暂无可检索的对话记录</div>
                 <div className="gs-empty-sub">
                   发起对话后，可随时按 {shortcutHint} 跨项目全文检索历史消息与结论。
@@ -1387,11 +1413,11 @@ export function GlobalSearchModal({
                     <div className="gs-hit-ident">
                       <span className={`gs-role-tag ${roleKind}`}>
                         {roleKind === 'user' ? (
-                          <User size={10} strokeWidth={1.8} trigger="none" />
+                          <User size={10} strokeWidth={1.8} />
                         ) : resolvedEngine ? (
                           <EngineLogo engine={resolvedEngine} size={11} />
                         ) : (
-                          <MessageSquareText size={10} strokeWidth={1.8} trigger="none" />
+                          <MessageSquareText size={10} strokeWidth={1.8} />
                         )}
                         <span>{roleKind === 'user' ? '用户' : '助手'}</span>
                       </span>
@@ -1403,7 +1429,7 @@ export function GlobalSearchModal({
                       </span>
 
                       <span className="gs-repo-badge" title={repoLabel}>
-                        <Folder size={10} strokeWidth={1.6} trigger="none" />
+                        <Folder size={10} strokeWidth={1.6} />
                         <span>{repoLabel}</span>
                       </span>
                     </div>
@@ -1412,7 +1438,7 @@ export function GlobalSearchModal({
                       <span>#{hit.msgIndex + 1}</span>
                       {hit.time && <span>{hit.time}</span>}
                       {selected && (
-                        <CornerDownLeft size={11} strokeWidth={1.7} color="var(--ink-secondary)" trigger="none" />
+                        <CornerDownLeft size={11} strokeWidth={1.7} color="var(--ink-secondary)" />
                       )}
                     </span>
                   </div>
@@ -1455,7 +1481,7 @@ export function GlobalSearchModal({
               title="将当前选中线程导出为 Markdown 文件"
               onClick={handleExportActiveHit}
             >
-              <Download size={11} strokeWidth={1.7} trigger="none" />
+              <Download size={11} strokeWidth={1.7} />
               <span>导出 MD</span>
             </button>
           )}

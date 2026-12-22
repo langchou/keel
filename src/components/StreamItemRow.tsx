@@ -6,7 +6,7 @@ import {
   CircleCheck,
   FileDiff,
   GitPullRequest,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   isLeakedSystemWakeUserText,
   sanitizeAssistantDisplayText,
@@ -189,10 +189,32 @@ export const StreamItemRow = React.memo(function StreamItemRow({
 
   if (item.type === 'assistant') {
     const displayText = assistantDisplayText;
+    const hasDisplayText = displayText.trim().length > 0;
+    const hasThought = Boolean(item.thought?.trim());
+    const hasToolCalls = Boolean(item.toolCalls && item.toolCalls.length > 0);
     const ids = item.artifactIds ?? (item.artifactId ? [item.artifactId] : []);
     const arts = ids
       .map((id) => projArtifacts.find((a) => a.id === id))
       .filter((a): a is LivingArtifact => Boolean(a));
+
+    const agent = !repoFirewall ? globalAgents.find((g) => g.handle === item.author) : undefined;
+    const agentScope = agent
+      ? agent.memoryScope ?? (agent.globalMemoryEnabled ? 'global' : 'project')
+      : 'off';
+    const memRefs =
+      agent && agentScope === 'global'
+        ? (item.memoryRefs ?? [])
+            .map((id) => agent.memoryItems.find((m) => m.id === id))
+            .filter((m): m is NonNullable<typeof m> => Boolean(m))
+        : [];
+    const showMemWrite = Boolean(
+      agent && agentScope !== 'off' && item.memoryWrite && !item.memoryWrite.undone,
+    );
+    const hasVisibleMemory = memRefs.length > 0 || showMemWrite;
+
+    if (!hasDisplayText && !hasThought && !hasToolCalls && arts.length === 0 && !hasVisibleMemory) {
+      return null;
+    }
 
     return (
       <div
@@ -212,14 +234,16 @@ export const StreamItemRow = React.memo(function StreamItemRow({
         </div>
         <ThoughtDisclosure thought={item.thought} elapsedSec={item.thoughtSec} />
         <ToolCallRows calls={item.toolCalls} />
-        <div className="msg-body">
-          <MarkdownContent
-            text={displayText}
-            onOpenFile={handleOpenFile}
-            onOpenUrl={handleOpenUrl}
-            onOpenTodo={handleOpenTodo}
-          />
-        </div>
+        {hasDisplayText && (
+          <div className="msg-body">
+            <MarkdownContent
+              text={displayText}
+              onOpenFile={handleOpenFile}
+              onOpenUrl={handleOpenUrl}
+              onOpenTodo={handleOpenTodo}
+            />
+          </div>
+        )}
         {hasVisibleTurnMetrics(item.metrics) && (() => {
           const m = item.metrics;
           const breakdownTip = formatMetricsBreakdownTooltip(m);
@@ -282,91 +306,78 @@ export const StreamItemRow = React.memo(function StreamItemRow({
             </div>
           );
         })()}
-        {(() => {
-          const agent = globalAgents.find((g) => g.handle === item.author);
-          if (!agent || repoFirewall) return null;
-          const agentScope = agent.memoryScope ?? (agent.globalMemoryEnabled ? 'global' : 'project');
-          const refs =
-            agentScope === 'global'
-              ? (item.memoryRefs ?? [])
-                  .map((id) => agent.memoryItems.find((m) => m.id === id))
-                  .filter((m): m is NonNullable<typeof m> => Boolean(m))
-              : [];
-          const showWrite = agentScope !== 'off' && item.memoryWrite && !item.memoryWrite.undone;
-          if (refs.length === 0 && !showWrite) return null;
-          return (
-            <>
-              {refs.length > 0 && (
-                <div className="mem-disclosure">
-                  <button
-                    type="button"
-                    className="mem-line"
-                    aria-expanded={memOpen}
-                    onClick={() => actionsRef.current?.onToggleMemLine(item.id)}
-                  >
-                    <Brain size={14} strokeWidth={1.6} trigger="none" />
-                    <span>引用了 {refs.length} 条跨项目记忆</span>
-                    {memOpen ? (
-                      <ChevronDown size={14} strokeWidth={1.6} trigger="none" />
-                    ) : (
-                      <ChevronRight size={14} strokeWidth={1.6} trigger="none" />
-                    )}
-                  </button>
-                  <CollapseRegion open={memOpen}>
-                    <ul className="mem-refs">
-                      {refs.map((m) => (
-                        <li key={m.id}>
-                          <span className="mem-ref-scope">{m.scope}</span>
-                          <span className="mem-ref-text">{m.text}</span>
-                          <button
-                            type="button"
-                            className="link-btn"
-                            onClick={() => {
-                              actionsRef.current?.onUpdateStreamItem(item.id, {
-                                memoryRefs: (item.memoryRefs ?? []).filter((x) => x !== m.id),
-                              });
-                              actionsRef.current?.onNotify('这次对话不再使用这条记忆', 'emerald');
-                            }}
-                          >
-                            这次不用
-                          </button>
-                          <button
-                            type="button"
-                            className="link-btn danger"
-                            onClick={() =>
-                              actionsRef.current?.onDeleteMemory(m.id, `${agent.handle} 已忘记这条记忆`)
-                            }
-                          >
-                            忘记
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </CollapseRegion>
-                </div>
-              )}
-              {showWrite && item.memoryWrite && (
-                <div className="mem-line static">
-                  <Brain size={14} strokeWidth={1.6} trigger="none" />
-                  <span>记住了：{item.memoryWrite.text}</span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => {
-                      const mw = item.memoryWrite!;
-                      actionsRef.current?.onUpdateStreamItem(item.id, {
-                        memoryWrite: { ...mw, undone: true },
-                      });
-                      actionsRef.current?.onDeleteMemory(mw.id, '已撤销这条记忆');
-                    }}
-                  >
-                    撤销
-                  </button>
-                </div>
-              )}
-            </>
-          );
-        })()}
+        {hasVisibleMemory && agent && (
+          <>
+            {memRefs.length > 0 && (
+              <div className="mem-disclosure">
+                <button
+                  type="button"
+                  className="mem-line"
+                  aria-expanded={memOpen}
+                  onClick={() => actionsRef.current?.onToggleMemLine(item.id)}
+                >
+                  <Brain size={14} strokeWidth={1.6} />
+                  <span>引用了 {memRefs.length} 条跨项目记忆</span>
+                  {memOpen ? (
+                    <ChevronDown size={14} strokeWidth={1.6} />
+                  ) : (
+                    <ChevronRight size={14} strokeWidth={1.6} />
+                  )}
+                </button>
+                <CollapseRegion open={memOpen}>
+                  <ul className="mem-refs">
+                    {memRefs.map((m) => (
+                      <li key={m.id}>
+                        <span className="mem-ref-scope">{m.scope}</span>
+                        <span className="mem-ref-text">{m.text}</span>
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => {
+                            actionsRef.current?.onUpdateStreamItem(item.id, {
+                              memoryRefs: (item.memoryRefs ?? []).filter((x) => x !== m.id),
+                            });
+                            actionsRef.current?.onNotify('这次对话不再使用这条记忆', 'emerald');
+                          }}
+                        >
+                          这次不用
+                        </button>
+                        <button
+                          type="button"
+                          className="link-btn danger"
+                          onClick={() =>
+                            actionsRef.current?.onDeleteMemory(m.id, `${agent.handle} 已忘记这条记忆`)
+                          }
+                        >
+                          忘记
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </CollapseRegion>
+              </div>
+            )}
+            {showMemWrite && item.memoryWrite && (
+              <div className="mem-line static">
+                <Brain size={14} strokeWidth={1.6} />
+                <span>记住了：{item.memoryWrite.text}</span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    const mw = item.memoryWrite!;
+                    actionsRef.current?.onUpdateStreamItem(item.id, {
+                      memoryWrite: { ...mw, undone: true },
+                    });
+                    actionsRef.current?.onDeleteMemory(mw.id, '已撤销这条记忆');
+                  }}
+                >
+                  撤销
+                </button>
+              </div>
+            )}
+          </>
+        )}
         {arts.length > 0 && (
           <div className="artifact-grid">
             {arts.map((a) => (
@@ -395,7 +406,7 @@ export const StreamItemRow = React.memo(function StreamItemRow({
     if (!item.launched) return null;
     return (
       <div className={`sys-line${enterCls}`}>
-        <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+        <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" />
         <span>已开工 · {item.suggestedSlug}</span>
       </div>
     );
@@ -425,7 +436,7 @@ export const StreamItemRow = React.memo(function StreamItemRow({
           <span className="activity-text">{item.headline}</span>
           <span className="activity-meta">{item.duration}</span>
           <span className="activity-chev" aria-hidden="true">
-            <ChevronRight size={14} strokeWidth={1.6} trigger="none" />
+            <ChevronRight size={14} strokeWidth={1.6} />
           </span>
         </button>
         <CollapseRegion open={capsuleOpen}>
@@ -484,7 +495,7 @@ export const StreamItemRow = React.memo(function StreamItemRow({
               <span className="del">−{item.del}</span>
             </span>
             <span className="change-check">
-              <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+              <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" />
               <span>{item.testsSummary} 测试通过</span>
             </span>
           </div>
@@ -567,7 +578,7 @@ export const StreamItemRow = React.memo(function StreamItemRow({
     if (!item.resolved) return null;
     return (
       <div className={`sys-line${enterCls}`}>
-        <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+        <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" />
         <span>你选择了「{item.resolved}」</span>
       </div>
     );

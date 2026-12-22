@@ -5,9 +5,9 @@ import {
   Plus,
   ShieldAlert,
   ShieldCheck,
-  ShieldLock,
+  LockKeyhole,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../../lib/ipc';
 import type { LocalInboundPolicy, MeshStatusSnapshot } from '../../types/ipc';
 import { matchesSearchQuery, useExtSettings } from './extSettings';
@@ -220,7 +220,7 @@ export function RemoteSecuritySection({ searchQuery = '', onNotify }: RemoteSecu
                     disabled={saving}
                     onClick={() => void handleRemovePort(port)}
                   >
-                    <X size={11} strokeWidth={1.8} trigger="none" />
+                    <X size={11} strokeWidth={1.8} />
                   </button>
                 </span>
               ))}
@@ -237,7 +237,7 @@ export function RemoteSecuritySection({ searchQuery = '', onNotify }: RemoteSecu
                 aria-label="新增白名单端口"
               />
               <button type="submit" className="btn secondary sm" disabled={saving || !portDraft.trim()}>
-                <Plus size={13} strokeWidth={1.6} trigger="none" />
+                <Plus size={13} strokeWidth={1.6} />
                 <span>添加端口</span>
               </button>
             </form>
@@ -258,7 +258,7 @@ export function RemoteSecuritySection({ searchQuery = '', onNotify }: RemoteSecu
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <ShieldLock size={15} strokeWidth={1.7} className="ks-shield-auto" trigger="none" />
+                <LockKeyhole size={15} strokeWidth={1.7} className="ks-shield-auto" />
               </span>
               <div className="ks-row-copy">
                 <div className="ks-row-title-line">
@@ -276,7 +276,7 @@ export function RemoteSecuritySection({ searchQuery = '', onNotify }: RemoteSecu
           <div className="ks-row">
             <div className="ks-row-copy">
               <div className="ks-row-title-line">
-                <Monitor size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                <Monitor size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                 <span className="ks-row-label">RemoteControlledGuardMode 受控护栏</span>
               </div>
               <span className="ks-row-desc">
@@ -333,18 +333,18 @@ export function RemoteSecuritySection({ searchQuery = '', onNotify }: RemoteSecu
         <div className={`ks-card ${superNodeMatch ? 'search-match' : ''}`}>
           <div className="ks-row column">
             <div className="ks-callout">
-              <Lock size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+              <Lock size={14} strokeWidth={1.7} className="ks-callout-icon" />
               <div className="ks-row-copy">
                 <span>
                   公网 Linux <code className="mono">SuperNode</code> 在协议握手层被永久钳制于受限能力集合，永不持有根密钥：
                 </span>
                 <div className="ks-chip-list">
                   <span className="ks-chip mono ok">
-                    <ShieldCheck size={11} strokeWidth={1.7} trigger="none" />
+                    <ShieldCheck size={11} strokeWidth={1.7} />
                     <span>允许：read · interact · exec · tunnel · repo_sync</span>
                   </span>
                   <span className="ks-chip mono danger">
-                    <ShieldAlert size={11} strokeWidth={1.7} trigger="none" />
+                    <ShieldAlert size={11} strokeWidth={1.7} />
                     <span>永拒：mesh_admin · approve · desktop:control</span>
                   </span>
                 </div>

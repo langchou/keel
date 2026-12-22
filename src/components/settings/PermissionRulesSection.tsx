@@ -8,7 +8,7 @@ import {
   ShieldBan,
   ShieldCheck,
   Trash,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { CollapseRegion } from '../motion/CollapseRegion';
 import { matchesSearchQuery } from './extSettings';
@@ -353,7 +353,7 @@ export function PermissionRulesSection({
               className="btn primary sm"
               onClick={() => setAddingRule((v) => !v)}
             >
-              <Plus size={13} strokeWidth={1.8} trigger="none" />
+              <Plus size={13} strokeWidth={1.8} />
               <span>{addingRule ? '收起表单' : '添加规则'}</span>
             </button>
           </div>
@@ -388,9 +388,9 @@ export function PermissionRulesSection({
                     title={added ? '已添加此预设规则' : `一键允许 ${preset.pattern}`}
                   >
                     {added ? (
-                      <Check size={11} strokeWidth={2} trigger="none" />
+                      <Check size={11} strokeWidth={2} />
                     ) : (
-                      <Plus size={11} strokeWidth={1.8} trigger="none" />
+                      <Plus size={11} strokeWidth={1.8} />
                     )}
                     <span>{preset.pattern}</span>
                   </button>
@@ -413,7 +413,7 @@ export function PermissionRulesSection({
                       className={`ks-seg-btn ${actionDraft === 'allow' ? 'active' : ''}`}
                       onClick={() => setActionDraft('allow')}
                     >
-                      <ShieldCheck size={12} strokeWidth={1.7} trigger="none" />
+                      <ShieldCheck size={12} strokeWidth={1.7} />
                       <span>允许 Allow</span>
                     </button>
                     <button
@@ -423,7 +423,7 @@ export function PermissionRulesSection({
                       className={`ks-seg-btn ${actionDraft === 'deny' ? 'active' : ''}`}
                       onClick={() => setActionDraft('deny')}
                     >
-                      <ShieldBan size={12} strokeWidth={1.7} trigger="none" />
+                      <ShieldBan size={12} strokeWidth={1.7} />
                       <span>拒绝 Deny</span>
                     </button>
                   </div>
@@ -439,7 +439,7 @@ export function PermissionRulesSection({
                       className={`ks-seg-btn ${scopeDraft === 'global' ? 'active' : ''}`}
                       onClick={() => setScopeDraft('global')}
                     >
-                      <Globe size={12} strokeWidth={1.7} trigger="none" />
+                      <Globe size={12} strokeWidth={1.7} />
                       <span>全局 Global</span>
                     </button>
                     <button
@@ -449,7 +449,7 @@ export function PermissionRulesSection({
                       className={`ks-seg-btn ${scopeDraft === 'repo' ? 'active' : ''}`}
                       onClick={() => setScopeDraft('repo')}
                     >
-                      <Folder size={12} strokeWidth={1.7} trigger="none" />
+                      <Folder size={12} strokeWidth={1.7} />
                       <span>按仓库 Repo</span>
                     </button>
                   </div>
@@ -555,7 +555,7 @@ export function PermissionRulesSection({
                     className="btn primary sm"
                     disabled={!patternDraft.trim() || savingRule}
                   >
-                    <Check size={13} strokeWidth={1.8} trigger="none" />
+                    <Check size={13} strokeWidth={1.8} />
                     <span>{savingRule ? '保存中…' : '保存规则'}</span>
                   </button>
                 </div>
@@ -593,9 +593,9 @@ export function PermissionRulesSection({
                         <td>
                           <span className={`prm-action-pill ${rule.action}`}>
                             {rule.action === 'allow' ? (
-                              <ShieldCheck size={11} strokeWidth={1.9} trigger="none" />
+                              <ShieldCheck size={11} strokeWidth={1.9} />
                             ) : (
-                              <ShieldBan size={11} strokeWidth={1.9} trigger="none" />
+                              <ShieldBan size={11} strokeWidth={1.9} />
                             )}
                             <span>{rule.action === 'allow' ? '允许' : '拒绝'}</span>
                           </span>
@@ -612,9 +612,9 @@ export function PermissionRulesSection({
                         <td>
                           <span className={`prm-scope-pill ${rule.scope}`}>
                             {rule.scope === 'repo' ? (
-                              <Folder size={10} strokeWidth={1.7} trigger="none" />
+                              <Folder size={10} strokeWidth={1.7} />
                             ) : (
-                              <Globe size={10} strokeWidth={1.7} trigger="none" />
+                              <Globe size={10} strokeWidth={1.7} />
                             )}
                             <span>{resolvedRepoLabel}</span>
                           </span>
@@ -627,7 +627,7 @@ export function PermissionRulesSection({
                             aria-label={`删除规则 ${rule.pattern}`}
                             title="一键删除规则"
                           >
-                            <Trash size={13} strokeWidth={1.6} trigger="none" />
+                            <Trash size={13} strokeWidth={1.6} />
                           </button>
                         </td>
                       </tr>
@@ -639,7 +639,7 @@ export function PermissionRulesSection({
           )}
 
           <div className="prm-precedence-foot">
-            <Info size={13} strokeWidth={1.7} trigger="none" />
+            <Info size={13} strokeWidth={1.7} />
             <span>评估优先级：拒绝 (Deny) 规则始终优先于允许 (Allow) 规则，仓库级规则覆盖同维度全局规则。</span>
           </div>
         </div>

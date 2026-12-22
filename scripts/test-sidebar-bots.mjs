@@ -31,6 +31,7 @@ import {
   resolveSidebarBotsPaneMode,
   resolveSidebarHeaderRunningCount,
   resolveSidebarThreadDisplayTitle,
+  resolveStartupActiveThread,
   writeStoredBooleanFlag,
   writeStoredBooleanMap,
 } from '../src/lib/sidebarBots.ts';
@@ -48,7 +49,6 @@ function makeBot(index, overrides = {}) {
     status: index % 3 === 0 ? 'offline' : 'online',
     scopeSummary: 'global',
     threadId: `bot-home-${index}`,
-    isNative: index === 1,
     isSupervisor: index === 2,
     createdAt: `2026-12-16T${hh}:00:00Z`,
     updatedAt: `2026-12-16T${hh}:00:00Z`,
@@ -1527,5 +1527,284 @@ test('attention filter & badge strictly exclude failed/timed-out threads while k
     sidebarSrc,
     /const attentionOptions = useMemo\(/,
     'Sidebar.tsx must memoize attentionOptions to avoid per-row object allocations',
+  );
+});
+
+test('zero-bot sidebar empty state, status counts, and UI invariants without native @keel', () => {
+  const bots = [];
+  const globalChat = makeThread('global-1', '自由对话', 'chat', { repo: 'global' });
+  const repoChat = makeThread('repo-1', '主线开发', 'running', { repo: 'keel' });
+  const grouped = groupSidebarBotThreads({
+    bots,
+    visibleProjects: [globalChat, repoChat],
+  });
+  assert.equal(grouped.allBotThreadIds.size, 0);
+  assert.equal(grouped.botHomeThreadById.size, 0);
+
+  const runningBots = computeRunningBotIds({
+    bots,
+    projects: [globalChat, repoChat],
+    runningThreadIds: new Set(['repo-1']),
+  });
+  assert.equal(runningBots.size, 0);
+
+  const entries = buildSidebarBotEntries({
+    bots,
+    botHomeThreadById: grouped.botHomeThreadById,
+    botExtraThreadsById: grouped.botExtraThreadsById,
+    normalizedQuery: '',
+    statusFilter: 'all',
+    isArchived: () => false,
+    matchesThreadQuery: () => true,
+    matchesStatusFilter: () => true,
+    resolveEngineName: (engine) => String(engine),
+  });
+  assert.equal(entries.length, 0);
+
+  const counts = computeSidebarStatusCounts({
+    bots,
+    botHomeThreadById: grouped.botHomeThreadById,
+    botExtraThreadsById: grouped.botExtraThreadsById,
+    globalChats: [globalChat],
+    visibleProjects: [globalChat, repoChat],
+    repoIds: new Set(['keel']),
+    allBotThreadIds: grouped.allBotThreadIds,
+    isVisible: () => true,
+    isArchived: () => false,
+    isSessionRunning: (p) => p.projectState === 'running',
+    isSessionAttention: () => false,
+  });
+  assert.deepEqual(counts, { all: 2, running: 1, attention: 0 });
+
+  assert.equal(
+    resolveSidebarBotHeaderCount({
+      hasQuery: false,
+      statusFilter: 'all',
+      visibleCount: 0,
+      totalCount: 0,
+      hasAuthoritativeList: true,
+      fallbackOnlineCount: 3,
+    }),
+    0,
+    'Authoritative empty bot list must display 0 (no badge) even if fallbackOnlineCount is stale',
+  );
+
+  const paneMode = resolveSidebarBotsPaneMode({
+    botsListOpen: true,
+    hasBots: false,
+    hasFreeSpaceSection: true,
+    hasProjectsSection: true,
+    hasArchivedSection: false,
+    freeSpaceOpen: true,
+    projectsOpen: true,
+    archivedOpen: false,
+    hasLowerEmptyState: false,
+  });
+  assert.equal(paneMode.mode, 'collapsed');
+
+  const sidebarSrc = fs.readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  const sidebarCss = fs.readFileSync(new URL('../src/styles/sidebar-orca.css', import.meta.url), 'utf8');
+  assert.ok(
+    sidebarSrc.includes('always-visible') && sidebarSrc.includes('创建主管或专职 Bot…'),
+    'Sidebar.tsx must keep the + button always-visible and render the zero-bot empty CTA',
+  );
+  assert.ok(
+    sidebarCss.includes('.sb-nav-actions.always-visible'),
+    'sidebar-orca.css must style .sb-nav-actions.always-visible for zero-bot state',
+  );
+  assert.equal(
+    sidebarSrc.includes('isNativeMascotBot') || sidebarSrc.includes('KeelMascotSvg'),
+    false,
+    'Sidebar.tsx must not reference removed native mascot symbols',
+  );
+});
+
+test('resolveStartupActiveThread gracefully falls back from archived legacy @keel threads', () => {
+  const archivedKeel = makeThread('bot-chat-keel-old', 'Keel (@keel)', 'chat', { repo: 'global' });
+  const regularThread = makeThread('thread-normal-1', '普通开发会话', 'chat', { repo: 'keel' });
+  const chiefHome = makeThread('bot-chat-chief', '研发主管 (@chief)', 'chat', {
+    repo: 'global',
+    threadSource: 'bot',
+    delegatedAgentHandle: '@chief',
+  });
+  const hiddenSub = makeThread('sub-1', '子任务', 'chat', {
+    repo: 'keel',
+    threadSource: 'subagent',
+  });
+  const swarmThread = makeThread('t::swarm::1', 'swarm', 'chat', { repo: 'keel' });
+  const sideThread = makeThread('side:1', 'side', 'chat', { repo: 'keel' });
+
+  const chiefBot = makeBot(1, {
+    id: 'bot-chief',
+    name: '研发主管',
+    handle: '@chief',
+    threadId: 'bot-chat-chief',
+    isSupervisor: true,
+  });
+
+  // 1. Unarchived primary candidate stays selected directly
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [regularThread, chiefHome],
+      threadFlags: {},
+      bots: [chiefBot],
+    })?.id,
+    'thread-normal-1',
+  );
+
+  // 2. Archived primary candidate (@keel) prefers unarchived default supervisor home chat
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread, chiefHome],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [chiefBot],
+    })?.id,
+    'bot-chat-chief',
+  );
+
+  // 3. If supervisor home chat is also archived or absent, fall back to first unarchived regular thread
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, hiddenSub, swarmThread, sideThread, regularThread, chiefHome],
+      threadFlags: {
+        'bot-chat-keel-old': { archived: true },
+        'bot-chat-chief': { archived: true },
+      },
+      bots: [chiefBot],
+    })?.id,
+    'thread-normal-1',
+  );
+
+  // 4. If no supervisor exists and first candidate is archived, pick first unarchived regular thread
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [],
+    })?.id,
+    'thread-normal-1',
+  );
+
+  // 5. All threads archived or only internal threads -> returns null (App falls back to draft-welcome)
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, hiddenSub, swarmThread, sideThread],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [],
+    }),
+    null,
+  );
+
+  // 6. Empty projects list -> returns null
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [],
+      threadFlags: {},
+      bots: [chiefBot],
+    }),
+    null,
+  );
+
+  // 7. Defensive guard: a Bot marked isNative: true is never selected as fallback supervisor
+  const legacyNativeSupervisor = makeBot(9, {
+    id: 'keel-native-mascot',
+    handle: '@keel',
+    threadId: 'bot-chat-chief',
+    isNative: true,
+    isSupervisor: true,
+  });
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread, chiefHome],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [legacyNativeSupervisor],
+    })?.id,
+    'thread-normal-1',
+  );
+
+  // 8. Same-host replay_gap preserves an intentionally opened archived legacy @keel thread
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread, chiefHome],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [chiefBot],
+      currentThreadId: 'bot-chat-keel-old',
+      preserveCurrentThread: true,
+    })?.id,
+    'bot-chat-keel-old',
+  );
+
+  // 9. preserveCurrentThread falls back cleanly when currentThreadId is draft-welcome or deleted
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread, chiefHome],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [chiefBot],
+      currentThreadId: 'draft-welcome',
+      preserveCurrentThread: true,
+    })?.id,
+    'bot-chat-chief',
+  );
+  assert.equal(
+    resolveStartupActiveThread({
+      projects: [archivedKeel, regularThread, chiefHome],
+      threadFlags: { 'bot-chat-keel-old': { archived: true } },
+      bots: [chiefBot],
+      currentThreadId: 'deleted-thread-id',
+      preserveCurrentThread: true,
+    })?.id,
+    'bot-chat-chief',
+  );
+
+  // Structural invariants across App, SettingsView, UnifiedBotsView, BotSettingsSection
+  const appSrc = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const settingsSrc = fs.readFileSync(new URL('../src/components/SettingsView.tsx', import.meta.url), 'utf8');
+  const unifiedBotsSrc = fs.readFileSync(new URL('../src/components/UnifiedBotsView.tsx', import.meta.url), 'utf8');
+  const botSettingsSrc = fs.readFileSync(
+    new URL('../src/components/settings/BotSettingsSection.tsx', import.meta.url),
+    'utf8',
+  );
+
+  assert.equal(
+    appSrc.includes('ensureNativeMascotBotFirst') ||
+      appSrc.includes('createFallbackNativeBot') ||
+      appSrc.includes('mascotIpc'),
+    false,
+    'App.tsx must not retain native mascot bootstrap or mascotIpc imports',
+  );
+  assert.ok(
+    appSrc.includes('resolveStartupActiveThread'),
+    'App.tsx must delegate startup archived-thread fallback to resolveStartupActiveThread',
+  );
+  assert.ok(
+    appSrc.includes('sharedBotsSeqRef') &&
+      appSrc.includes('commitSharedBots') &&
+      appSrc.includes('patchSharedBots') &&
+      appSrc.includes('refreshMeshAndBots({ skipBots: true })'),
+    'App.tsx must guard sharedBots commits & point patches with monotonic sequence and host checks',
+  );
+  assert.equal(
+    (appSrc.match(/\bsetSharedBots\(/g) ?? []).length,
+    2,
+    'All sharedBots writes in App.tsx must funnel exclusively through commitSharedBots and patchSharedBots',
+  );
+  assert.ok(
+    appSrc.includes('preserveCurrentThread: true') &&
+      appSrc.includes('targetHostId !== activeHostIdRef.current'),
+    'App.tsx replay_gap must preserve active archived threads and ignore stale responses after host switch',
+  );
+  assert.ok(
+    settingsSrc.includes("case 'keel':") &&
+      settingsSrc.includes("case 'mascot':") &&
+      !settingsSrc.includes('KeelMascotSection'),
+    'SettingsView must map legacy keel/mascot routes to assistants without KeelMascotSection',
+  );
+  assert.ok(
+    unifiedBotsSrc.includes('onClick={() => openCreateModal()}'),
+    'UnifiedBotsView empty CTA must call openCreateModal() so first Bot defaults to supervisor template',
+  );
+  assert.ok(
+    botSettingsSrc.includes('默认主管 Bot') && !botSettingsSrc.includes('isNativeMascotBot'),
+    'BotSettingsSection must expose default supervisor selector and remove isNativeMascotBot filter',
   );
 });

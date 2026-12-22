@@ -9,7 +9,7 @@ import {
   Server,
   Smartphone,
   Waypoints,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc, subscribeEvent } from '../../lib/ipc';
 import { formatMeshNodePathTelemetry } from '../../lib/meshDisplay';
 import type { MeshPrivacyMode, MeshStatusSnapshot } from '../../types/ipc';
@@ -229,7 +229,7 @@ export function MeshSettingsSection({
             disabled={loading}
             onClick={() => void loadMesh()}
           >
-            <RotateCw size={13} strokeWidth={1.6} className={loading ? 'run-icon' : undefined} trigger="none" />
+            <RotateCw size={13} strokeWidth={1.6} className={loading ? 'run-icon' : undefined} />
             <span>刷新拓扑</span>
           </button>
         </div>
@@ -238,7 +238,7 @@ export function MeshSettingsSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Waypoints size={16} strokeWidth={1.6} trigger="none" />
+                <Waypoints size={16} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <div className="ks-row-title-line">
@@ -253,9 +253,9 @@ export function MeshSettingsSection({
             {mesh?.meshId && (
               <button type="button" className="btn ghost xs" onClick={copyMeshId}>
                 {copiedId ? (
-                  <Check size={12} strokeWidth={1.8} trigger="none" />
+                  <Check size={12} strokeWidth={1.8} />
                 ) : (
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                 )}
                 <span>{copiedId ? '已复制' : '复制 ID'}</span>
               </button>
@@ -297,11 +297,11 @@ export function MeshSettingsSection({
                       title={pathInfo.title}
                     >
                       {node.platform === 'mobile' ? (
-                        <Smartphone size={11} strokeWidth={1.6} trigger="none" />
+                        <Smartphone size={11} strokeWidth={1.6} />
                       ) : node.role === 'super_node' ? (
-                        <Server size={11} strokeWidth={1.6} trigger="none" />
+                        <Server size={11} strokeWidth={1.6} />
                       ) : (
-                        <Laptop size={11} strokeWidth={1.6} trigger="none" />
+                        <Laptop size={11} strokeWidth={1.6} />
                       )}
                       <span>{node.displayName}</span>
                       <span>· {pathInfo.label}</span>
@@ -395,7 +395,7 @@ export function MeshSettingsSection({
                 aria-label="自建私有中继地址"
               />
               <button type="submit" className="btn primary sm">
-                <Globe size={13} strokeWidth={1.6} trigger="none" />
+                <Globe size={13} strokeWidth={1.6} />
                 <span>保存中继</span>
               </button>
             </div>
@@ -422,7 +422,7 @@ export function MeshSettingsSection({
 
           <div className="ks-row column">
             <div className="ks-callout">
-              <Info size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+              <Info size={14} strokeWidth={1.7} className="ks-callout-icon" />
               <span>
                 开启系统代理或 Clash TUN（<code className="mono">198.18.0.0/15</code>）时，建议在代理规则中将自建 <code className="mono">iroh-relay</code> 域名与局域网 CIDR 设为 <code className="mono">DIRECT</code>，以获得最低 UDP QUIC 延迟。
               </span>

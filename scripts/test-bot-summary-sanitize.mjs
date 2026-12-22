@@ -296,7 +296,7 @@ test('normalizes multiline descriptions, plain text, empty values, word-boundary
   assert.equal(formatBotSummary('abcdef', { maxChars: 0 }), '');
 });
 
-test('serializeBotDescription and SharedBotsView quick-edit merge keep metadata and scheduleCron synchronized', () => {
+test('serializeBotDescription and quick-edit merge keep metadata and scheduleCron synchronized', () => {
   const baseCfg = {
     ...parseBotOrcaConfig(makeBot()),
     templateId: 'server-ops',
@@ -310,7 +310,7 @@ test('serializeBotDescription and SharedBotsView quick-edit merge keep metadata 
   assert.equal(extractBotPurpose(serialized), '干净职责');
   assert.equal((serialized.match(/<!--keel-orca-bot:v1:/g) ?? []).length, 1);
 
-  // P1-3: Editing a v1 Bot in SharedBotsView updates scheduleCron & triggerKind inside metadata
+  // Editing a v1 Bot updates scheduleCron & triggerKind inside metadata
   const existingBot = makeBot({
     description: serialized,
     scheduleCron: '0 9 * * *',
@@ -399,20 +399,10 @@ test('frontend bot summary rendering & CSS line-clamp invariants', () => {
     'BotSettingsSection search & tooltip must use full sanitized subtitle.title',
   );
 
-  const sharedBotsSrc = fs.readFileSync('src/components/SharedBotsView.tsx', 'utf8');
   assert.equal(
-    sharedBotsSrc.includes('setDescDraft(bot.description)'),
+    fs.existsSync('src/components/SharedBotsView.tsx'),
     false,
-    'SharedBotsView must strip metadata before populating description draft input',
-  );
-  assert.equal(
-    sharedBotsSrc.includes('b.description.toLowerCase()'),
-    false,
-    'SharedBotsView search must not match raw metadata JSON in b.description',
-  );
-  assert.ok(
-    sharedBotsSrc.includes('mergeSharedBotQuickEditDescription'),
-    'SharedBotsView must sync metadata & scheduleCron via mergeSharedBotQuickEditDescription',
+    'Obsolete SharedBotsView.tsx must remain removed',
   );
 
   const unifiedBotsSrc = fs.readFileSync('src/components/UnifiedBotsView.tsx', 'utf8');

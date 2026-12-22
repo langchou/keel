@@ -26,6 +26,10 @@ export interface TurnCopyController {
   invalidate: () => void;
 }
 
+export function canCopyTurnText(text: string): boolean {
+  return text.trim().length > 0;
+}
+
 export function getTurnCopyLabel(role: TurnActionRole, copied: boolean): string {
   if (copied) return '已复制';
   return role === 'assistant' ? '复制 Markdown' : '复制';
@@ -75,6 +79,9 @@ export async function copyTurnText(
   text: string,
   writers: TurnClipboardWriters,
 ): Promise<boolean> {
+  if (!canCopyTurnText(text)) {
+    return false;
+  }
   if (writers.writePrimary) {
     try {
       await writers.writePrimary(text);

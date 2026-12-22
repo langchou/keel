@@ -8,11 +8,16 @@ import {
   History,
   Pencil,
   RotateCcw,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../lib/ipc';
+import {
+  hasVisibleAssistantContent,
+  sanitizeAssistantDisplayText,
+} from '../lib/assistantSanitize';
 import { FAST_EXIT, SPRING_POPOVER, STATUS_SWAP } from '../lib/motion';
 import {
   TURN_RESTORE_CONFIRM_MS,
+  canCopyTurnText,
   createTurnCopyController,
   getRestoreCheckpointMeta,
   getTurnCopyLabel,
@@ -94,6 +99,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
     canRestore: role === 'user' && Boolean(checkpointId && onRestoreCheckpoint),
   });
 
+  const canCopy = canCopyTurnText(text);
   const canRestore = role === 'user' && Boolean(checkpointId && onRestoreCheckpoint);
 
   useEffect(() => {
@@ -113,6 +119,13 @@ export const TurnActionBar = React.memo(function TurnActionBar({
   }, [turnId]);
 
   useEffect(() => {
+    if (!canCopy) {
+      copyControllerRef.current?.invalidate();
+      setCopied((prev) => (prev ? false : prev));
+    }
+  }, [canCopy]);
+
+  useEffect(() => {
     const scopeChanged =
       prevRestoreScopeRef.current.checkpointId !== checkpointId ||
       prevRestoreScopeRef.current.canRestore !== canRestore;
@@ -127,13 +140,14 @@ export const TurnActionBar = React.memo(function TurnActionBar({
   }, [checkpointId, canRestore, disabled]);
 
   const handleCopy = useCallback(() => {
+    if (!canCopy) return;
     void copyControllerRef.current?.copy({
       text,
       writers: DEFAULT_CLIPBOARD_WRITERS,
       onCopiedChange: setCopied,
       onSuccess: onCopy,
     });
-  }, [text, onCopy]);
+  }, [canCopy, text, onCopy]);
 
   const handleRestoreClick = useCallback(() => {
     if (!checkpointId || !onRestoreCheckpoint || disabled) return;
@@ -165,6 +179,14 @@ export const TurnActionBar = React.memo(function TurnActionBar({
     disabled,
   });
 
+  const hasAnyAction =
+    canCopy ||
+    (role === 'assistant' && Boolean(onRetry || onFork)) ||
+    (role === 'user' && Boolean(onEditResend || canRestore || onFork));
+  if (!hasAnyAction) {
+    return null;
+  }
+
   return (
     <div
       className={[
@@ -179,40 +201,42 @@ export const TurnActionBar = React.memo(function TurnActionBar({
       role="toolbar"
       aria-label={role === 'assistant' ? '回复操作栏' : '消息操作栏'}
     >
-      {/* Copy / Copy Markdown */}
-      <button
-        type="button"
-        className={`turn-act-btn ${copied ? 'copied' : ''}`}
-        title={copyLabel}
-        aria-label={copyLabel}
-        onClick={handleCopy}
-      >
-        <AnimatePresence mode="wait" initial={false}>
-          {copied ? (
-            <m.span
-              key="copied-icon"
-              className="turn-act-icon-slot"
-              aria-hidden="true"
-              initial={CHECK_ICON_INITIAL}
-              animate={ICON_ACTIVE_ANIMATE}
-              exit={CHECK_ICON_EXIT}
-            >
-              <Check size={14} strokeWidth={1.8} trigger="none" />
-            </m.span>
-          ) : (
-            <m.span
-              key="copy-icon"
-              className="turn-act-icon-slot"
-              aria-hidden="true"
-              initial={COPY_ICON_INITIAL}
-              animate={ICON_ACTIVE_ANIMATE}
-              exit={COPY_ICON_EXIT}
-            >
-              <Copy size={14} strokeWidth={1.6} trigger="none" />
-            </m.span>
-          )}
-        </AnimatePresence>
-      </button>
+      {/* Copy / Copy Markdown (hidden cleanly when turn has no body text) */}
+      {canCopy && (
+        <button
+          type="button"
+          className={`turn-act-btn ${copied ? 'copied' : ''}`}
+          title={copyLabel}
+          aria-label={copyLabel}
+          onClick={handleCopy}
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            {copied ? (
+              <m.span
+                key="copied-icon"
+                className="turn-act-icon-slot"
+                aria-hidden="true"
+                initial={CHECK_ICON_INITIAL}
+                animate={ICON_ACTIVE_ANIMATE}
+                exit={CHECK_ICON_EXIT}
+              >
+                <Check size={14} strokeWidth={1.8} />
+              </m.span>
+            ) : (
+              <m.span
+                key="copy-icon"
+                className="turn-act-icon-slot"
+                aria-hidden="true"
+                initial={COPY_ICON_INITIAL}
+                animate={ICON_ACTIVE_ANIMATE}
+                exit={COPY_ICON_EXIT}
+              >
+                <Copy size={14} strokeWidth={1.6} />
+              </m.span>
+            )}
+          </AnimatePresence>
+        </button>
+      )}
 
       {/* Assistant-Specific Actions */}
       {role === 'assistant' && (
@@ -226,7 +250,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
               aria-label="重试"
               onClick={() => void onRetry(turnId)}
             >
-              <RotateCcw size={14} strokeWidth={1.6} trigger="none" />
+              <RotateCcw size={14} strokeWidth={1.6} />
             </button>
           )}
 
@@ -239,7 +263,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
               aria-label="从此轮 Fork 分支"
               onClick={() => void onFork(turnId)}
             >
-              <GitFork size={14} strokeWidth={1.6} trigger="none" />
+              <GitFork size={14} strokeWidth={1.6} />
             </button>
           )}
         </>
@@ -257,7 +281,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
               aria-label="编辑并重发"
               onClick={() => void onEditResend(turnId, text)}
             >
-              <Pencil size={14} strokeWidth={1.6} trigger="none" />
+              <Pencil size={14} strokeWidth={1.6} />
             </button>
           )}
 
@@ -272,7 +296,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
               aria-label={restoreMeta.ariaLabel}
               onClick={handleRestoreClick}
             >
-              <History size={14} strokeWidth={1.6} trigger="none" />
+              <History size={14} strokeWidth={1.6} />
               {pendingRestoreConfirm && <span>再次点击确认回退</span>}
             </button>
           )}
@@ -286,7 +310,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
               aria-label="从此轮 Fork 分支"
               onClick={() => void onFork(turnId)}
             >
-              <GitFork size={14} strokeWidth={1.6} trigger="none" />
+              <GitFork size={14} strokeWidth={1.6} />
             </button>
           )}
         </>
@@ -342,12 +366,19 @@ export function extractTurnOutlineFromStream(
         index: seq,
       });
     } else if (item.type === 'assistant') {
+      if (!hasVisibleAssistantContent(item)) continue;
       seq += 1;
+      const cleanText = sanitizeAssistantDisplayText(item.text);
       const firstLine =
-        item.text
+        cleanText
           .split('\n')
           .map((l) => stripInlineMarkdownForOutline(l))
-          .find((l) => l.length > 0) ?? '(回复)';
+          .find((l) => l.length > 0) ??
+        (item.toolCalls && item.toolCalls.length > 0
+          ? `已执行 ${item.toolCalls.length} 项操作`
+          : item.thought?.trim()
+          ? '思考过程'
+          : '(回复)');
       result.push({
         id: item.id,
         role: 'assistant',
@@ -705,7 +736,7 @@ export function ChatScrollNavigator({
               animate={{ opacity: 1, y: 0, scale: 1, transition: SPRING_POPOVER }}
               exit={{ opacity: 0, y: 6, scale: 0.92, transition: FAST_EXIT }}
             >
-              <ArrowDown size={15} strokeWidth={1.85} trigger="none" />
+              <ArrowDown size={15} strokeWidth={1.85} />
               {unreadCount > 0 && (
                 <span className="chat-scroll-unread" aria-label={`${unreadCount} 条新消息`}>
                   {unreadCount > 99 ? '99+' : unreadCount}

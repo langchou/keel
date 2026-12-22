@@ -205,9 +205,8 @@
   .bots-rail-logo {
     width: 28px;
     height: 28px;
-    border-radius: var(--r-sm);
-    background: var(--surface-recessed);
-    box-shadow: inset 0 0 0 1px var(--line-soft);
+    border-radius: 25%;
+    background: transparent;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -216,8 +215,22 @@
   }
 
   .bots-rail-item.selected .bots-rail-logo {
-    background: var(--surface-panel);
-    box-shadow: inset 0 0 0 1px var(--line-mid);
+    background: transparent;
+  }
+
+  .bots-engine-mini-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--surface-recessed);
+    box-shadow: inset 0 0 0 1px var(--line-soft);
+    color: var(--ink-muted);
+    font-size: 10px;
+    line-height: 1;
+    flex-shrink: 0;
   }
 
   .bots-rail-item-body {
@@ -343,21 +356,7 @@
     opacity: 0.45;
   }
 
-  /* ── Unmistakable Live Working State for Active Bots ── */
-  @keyframes bots-plate-halo {
-    0%,
-    100% {
-      box-shadow:
-        inset 0 0 0 1.5px var(--accent-signal),
-        0 0 0 0 color-mix(in srgb, var(--accent-signal) 36%, transparent);
-    }
-    55% {
-      box-shadow:
-        inset 0 0 0 1.5px var(--accent-signal),
-        0 0 0 3.5px color-mix(in srgb, var(--accent-signal) 0%, transparent);
-    }
-  }
-
+  /* ── Calm Static Working State for Active Bots (zero idle/halo animation) ── */
   .bots-rail-item.running {
     background: color-mix(in srgb, var(--accent-bg) 56%, transparent);
     box-shadow: inset 0 0 0 1px var(--accent-border);
@@ -370,8 +369,7 @@
 
   .bots-rail-logo.running,
   .bots-detail-plate.running {
-    background: var(--accent-bg);
-    animation: bots-plate-halo 1.7s ease-out infinite;
+    box-shadow: 0 0 0 1.5px var(--accent-border);
   }
 
   .bots-working-badge {
@@ -400,13 +398,6 @@
 
   .bots-chat-row.running {
     background: color-mix(in srgb, var(--accent-bg) 42%, transparent);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .bots-rail-logo.running,
-    .bots-detail-plate.running {
-      animation: none;
-    }
   }
 
   /* ── Right Detail Pane ── */
@@ -485,11 +476,10 @@
   }
 
   .bots-detail-plate {
-    width: 38px;
-    height: 38px;
-    border-radius: var(--r-pill-card);
-    background: var(--surface-recessed);
-    box-shadow: inset 0 0 0 1px var(--line-soft);
+    width: 36px;
+    height: 36px;
+    border-radius: 25%;
+    background: transparent;
     display: inline-flex;
     align-items: center;
     justify-content: center;

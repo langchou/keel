@@ -6,7 +6,7 @@ import {
   Copy,
   FileCode,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { EngineId } from '../types/ipc';
 import { MarkdownContent } from './MarkdownContent';
 import { CollapseRegion } from './motion/CollapseRegion';
@@ -129,7 +129,7 @@ export const EngineHandoffBanner = React.memo(function EngineHandoffBanner({
               <span className="ehb-logo-chip">
                 <EngineLogo engine={summary.fromEngine} size={13} />
               </span>
-              <ArrowLeftRight size={11} strokeWidth={1.7} className="ehb-arrow" trigger="none" />
+              <ArrowLeftRight size={11} strokeWidth={1.7} className="ehb-arrow" />
               <span className="ehb-logo-chip">
                 <EngineLogo engine={summary.toEngine} size={13} />
               </span>
@@ -154,7 +154,6 @@ export const EngineHandoffBanner = React.memo(function EngineHandoffBanner({
                 size={12.5}
                 strokeWidth={1.75}
                 className={`ehb-chev ${expanded ? 'open' : ''}`}
-                trigger="none"
               />
             </span>
           </button>
@@ -167,7 +166,7 @@ export const EngineHandoffBanner = React.memo(function EngineHandoffBanner({
               title="隐藏"
               onClick={onDismiss}
             >
-              <X size={12.5} strokeWidth={1.7} trigger="none" />
+              <X size={12.5} strokeWidth={1.7} />
             </button>
           )}
         </div>
@@ -188,12 +187,12 @@ export const EngineHandoffBanner = React.memo(function EngineHandoffBanner({
               >
                 {copied ? (
                   <>
-                    <Check size={11.5} strokeWidth={1.85} trigger="none" />
+                    <Check size={11.5} strokeWidth={1.85} />
                     <span>已复制</span>
                   </>
                 ) : (
                   <>
-                    <Copy size={11.5} strokeWidth={1.7} trigger="none" />
+                    <Copy size={11.5} strokeWidth={1.7} />
                     <span>复制摘要</span>
                   </>
                 )}
@@ -216,12 +215,12 @@ export const EngineHandoffBanner = React.memo(function EngineHandoffBanner({
                         title={filePath}
                         onClick={() => onOpenFile(filePath)}
                       >
-                        <FileCode size={11.5} strokeWidth={1.65} trigger="none" />
+                        <FileCode size={11.5} strokeWidth={1.65} />
                         <span>{getFileDisplayName(filePath)}</span>
                       </button>
                     ) : (
                       <span key={filePath} className="ehb-file-chip mono" title={filePath}>
-                        <FileCode size={11.5} strokeWidth={1.65} trigger="none" />
+                        <FileCode size={11.5} strokeWidth={1.65} />
                         <span>{getFileDisplayName(filePath)}</span>
                       </span>
                     ),

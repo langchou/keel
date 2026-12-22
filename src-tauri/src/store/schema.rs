@@ -368,32 +368,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_shared_bots_handle ON shared_bots(handle);
         CREATE INDEX IF NOT EXISTS idx_shared_bots_host ON shared_bots(host_node_id);
-
-        -- Native Pixel Mascot 「Keel (@keel)」 AI Insight Cache & Adaptation Undo Ledger
-        CREATE TABLE IF NOT EXISTS mascot_insight_cache (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            generated_at TEXT NOT NULL,
-            turn_count_at_gen INTEGER NOT NULL DEFAULT 0,
-            engine TEXT NOT NULL,
-            model TEXT,
-            summary TEXT NOT NULL,
-            suggestions_json TEXT NOT NULL DEFAULT '[]'
-        );
-
-        CREATE TABLE IF NOT EXISTS mascot_adaptation_history (
-            id TEXT PRIMARY KEY,
-            suggestion_id TEXT,
-            title TEXT NOT NULL,
-            action_kind TEXT NOT NULL,
-            applied_payload_json TEXT NOT NULL DEFAULT '{}',
-            prev_snapshot_json TEXT NOT NULL DEFAULT '{}',
-            summary TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            undone INTEGER NOT NULL DEFAULT 0,
-            undone_at TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_mascot_adaptation_created
-            ON mascot_adaptation_history(created_at DESC);
         "#,
     )?;
 
@@ -692,22 +666,6 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
             created_at TEXT NOT NULL
         );
         "#,
-    )?;
-
-    // Migrate legacy default mascot name ("小龙骨") -> "Keel" in cached insights and bot chat thread titles
-    conn.execute(
-        "UPDATE mascot_insight_cache
-         SET summary = REPLACE(summary, '小龙骨', 'Keel'),
-             suggestions_json = REPLACE(suggestions_json, '小龙骨', 'Keel')
-         WHERE summary LIKE '%小龙骨%' OR suggestions_json LIKE '%小龙骨%'",
-        [],
-    )?;
-    conn.execute(
-        "UPDATE threads
-         SET slug = REPLACE(slug, '小龙骨', 'Keel')
-         WHERE (slug = '小龙骨 (@keel)' OR slug = '小龙骨 · 新对话')
-           AND (thread_source = 'bot' OR LOWER(COALESCE(delegated_agent_handle, '')) = '@keel')",
-        [],
     )?;
 
     // Clean legacy `project_state = 'decision'` left behind on settled failed/completed/cancelled

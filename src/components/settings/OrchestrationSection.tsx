@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, ShieldCheck } from 'kubai-icons-react/line';
+import { ChevronDown, ShieldCheck } from 'lucide-react';
 import {
   matchesSearchQuery,
   useExtSettings,
@@ -136,7 +136,7 @@ export function OrchestrationSection({ searchQuery = '', onNotify }: Orchestrati
                 <option value="main_agent">允许主 Agent 自主选择其他可用模型</option>
               </select>
               <span className="ks-native-select-chev" aria-hidden="true">
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               </span>
             </div>
           </div>
@@ -283,7 +283,7 @@ export function OrchestrationSection({ searchQuery = '', onNotify }: Orchestrati
           <div className="ks-row">
             <div className="ks-row-copy">
               <div className="ks-row-title-line">
-                <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" trigger="none" />
+                <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" />
                 <span className="ks-row-label">高危编排动作二次确认</span>
               </div>
               <span className="ks-row-desc">

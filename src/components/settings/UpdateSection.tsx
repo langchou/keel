@@ -16,7 +16,7 @@ import {
   Package,
   RotateCw,
   ShieldCheck,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { APP_BUILD_VERSION } from '../../lib/appVersion';
 import { useImeGuard } from '../../lib/ime';
 import { openExternalUrl } from '../../lib/ipc';
@@ -309,11 +309,11 @@ export function UpdateSection({
               title={`鉴权来源：${updateInfo.authSource}`}
             >
               {auth.kind === 'git' ? (
-                <KeyRound size={11} strokeWidth={1.6} trigger="none" />
+                <KeyRound size={11} strokeWidth={1.6} />
               ) : auth.kind === 'token' || auth.kind === 'warn' ? (
-                <Lock size={11} strokeWidth={1.6} trigger="none" />
+                <Lock size={11} strokeWidth={1.6} />
               ) : (
-                <Globe size={11} strokeWidth={1.6} trigger="none" />
+                <Globe size={11} strokeWidth={1.6} />
               )}
               <span>{auth.label}</span>
             </span>
@@ -351,7 +351,7 @@ export function UpdateSection({
                   className="btn ghost sm"
                   onClick={onOpenWhatsNew}
                 >
-                  <FileText size={13} strokeWidth={1.6} trigger="none" />
+                  <FileText size={13} strokeWidth={1.6} />
                   <span>查看本次更新日志</span>
                 </button>
               )}
@@ -366,7 +366,6 @@ export function UpdateSection({
                   size={13}
                   strokeWidth={1.6}
                   className={checkingUpdate ? 'run-icon' : undefined}
-                  trigger="none"
                 />
                 <span>{checkingUpdate ? '检查中…' : '立即检查更新'}</span>
               </button>
@@ -379,9 +378,9 @@ export function UpdateSection({
                   onClick={onPromptRestartUpdate}
                 >
                   {relaunchingUpdate ? (
-                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                   ) : (
-                    <RotateCw size={13} strokeWidth={1.6} trigger="none" />
+                    <RotateCw size={13} strokeWidth={1.6} />
                   )}
                   <span>
                     {relaunchingUpdate
@@ -403,10 +402,9 @@ export function UpdateSection({
                       size={13}
                       strokeWidth={1.6}
                       className="run-icon"
-                      trigger="none"
                     />
                   ) : (
-                    <Download size={13} strokeWidth={1.6} trigger="none" />
+                    <Download size={13} strokeWidth={1.6} />
                   )}
                   <span>
                     {installingUpdate
@@ -422,7 +420,7 @@ export function UpdateSection({
             <>
               <div className="setting-divider" />
               <div className="update-banner warn">
-                <CircleAlert size={14} strokeWidth={1.6} trigger="none" />
+                <CircleAlert size={14} strokeWidth={1.6} />
                 <div className="update-banner-copy">
                   <div>{updateInfo.error}</div>
                   {hasAuthError && tokenManageUrl && (
@@ -444,7 +442,7 @@ export function UpdateSection({
                         }}
                       >
                         <span>{tokenManageLabel}</span>
-                        <ArrowUpRight size={11} strokeWidth={1.6} trigger="none" />
+                        <ArrowUpRight size={11} strokeWidth={1.6} />
                       </a>
                     </div>
                   )}
@@ -460,7 +458,7 @@ export function UpdateSection({
                 <div className="update-progress-head">
                   <span className="update-progress-stage">
                     {installingUpdate && (
-                      <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" trigger="none" />
+                      <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" />
                     )}
                     <span>{progressStageLabel(updateProgress.stage)}</span>
                   </span>
@@ -503,7 +501,7 @@ export function UpdateSection({
               <div className="setting-divider" />
               <div className="update-banner ok update-ready-banner">
                 <div className="update-ready-banner-main">
-                  <CircleCheck size={14} strokeWidth={1.7} trigger="none" />
+                  <CircleCheck size={14} strokeWidth={1.7} />
                   <div className="update-banner-copy">
                     <div>
                       已下载 {formatVersionLabel(readyUpdate.version)} 并准备就绪，重启后立即生效
@@ -521,7 +519,7 @@ export function UpdateSection({
                     disabled={relaunchingUpdate || installingUpdate}
                     onClick={onPromptRestartUpdate}
                   >
-                    <RotateCw size={12} strokeWidth={1.7} trigger="none" />
+                    <RotateCw size={12} strokeWidth={1.7} />
                     <span>{relaunchingUpdate ? '重启中…' : '重启更新'}</span>
                   </button>
                 )}
@@ -534,9 +532,9 @@ export function UpdateSection({
               <div className="setting-divider" />
               <div className={`update-banner ${installResult.ok ? 'ok' : 'warn'}`}>
                 {installResult.ok ? (
-                  <CircleCheck size={14} strokeWidth={1.7} trigger="none" />
+                  <CircleCheck size={14} strokeWidth={1.7} />
                 ) : (
-                  <CircleAlert size={14} strokeWidth={1.6} trigger="none" />
+                  <CircleAlert size={14} strokeWidth={1.6} />
                 )}
                 <div className="update-banner-copy">
                   <div>{installResult.message}</div>
@@ -561,20 +559,20 @@ export function UpdateSection({
               <div className="update-meta-strip mono">
                 {updateInfo.matchedAsset ? (
                   <span className="update-meta-item" title={updateInfo.matchedAsset.downloadUrl}>
-                    <Package size={12} strokeWidth={1.6} trigger="none" />
+                    <Package size={12} strokeWidth={1.6} />
                     <span>
                       {updateInfo.matchedAsset.name} ({formatBytes(updateInfo.matchedAsset.sizeBytes)})
                     </span>
                   </span>
                 ) : (
                   <span className="update-meta-item">
-                    <CloudDownload size={12} strokeWidth={1.6} trigger="none" />
+                    <CloudDownload size={12} strokeWidth={1.6} />
                     <span>当前平台暂无匹配构建包</span>
                   </span>
                 )}
                 {updateInfo.matchedAsset?.sha256 && (
                   <span className="update-meta-item" title={updateInfo.matchedAsset.sha256}>
-                    <ShieldCheck size={12} strokeWidth={1.6} trigger="none" />
+                    <ShieldCheck size={12} strokeWidth={1.6} />
                     <span>SHA256 {updateInfo.matchedAsset.sha256.slice(0, 12)}…</span>
                   </span>
                 )}
@@ -615,7 +613,7 @@ export function UpdateSection({
                   }}
                 >
                   <span>查看 Release</span>
-                  <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+                  <ArrowUpRight size={12} strokeWidth={1.6} />
                 </a>
               )}
             </div>
@@ -624,7 +622,7 @@ export function UpdateSection({
           <div className="studio-card update-notes-card">
             {updateInfo.releaseName && (
               <div className="update-notes-title">
-                <FileText size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <FileText size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                 <span>{updateInfo.releaseName}</span>
               </div>
             )}
@@ -804,9 +802,9 @@ export function UpdateSection({
                   onClick={() => setShowToken((v) => !v)}
                 >
                   {showToken ? (
-                    <EyeOff size={13} strokeWidth={1.6} trigger="none" />
+                    <EyeOff size={13} strokeWidth={1.6} />
                   ) : (
-                    <Eye size={13} strokeWidth={1.6} trigger="none" />
+                    <Eye size={13} strokeWidth={1.6} />
                   )}
                 </button>
               </div>
@@ -834,9 +832,9 @@ export function UpdateSection({
                 disabled={savingSource || !sourceDirty}
               >
                 {savingSource ? (
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                 ) : (
-                  <Check size={13} strokeWidth={1.7} trigger="none" />
+                  <Check size={13} strokeWidth={1.7} />
                 )}
                 <span>{savingSource ? '保存中…' : '保存更新源配置'}</span>
               </button>

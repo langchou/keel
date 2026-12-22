@@ -20,8 +20,9 @@ import {
   Terminal,
   Waypoints,
   Wrench,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { StreamItem } from '../types/ipc';
+import { isLegacyEmptyTurnPlaceholder } from '../lib/assistantSanitize';
 import {
   computePrefixOffsets,
   computeScrollAnchorDelta,
@@ -121,11 +122,14 @@ function defaultEstimateItemHeight<T extends { id: string }>(
       return Math.min(360, 56 + lines * 22);
     }
     case 'assistant': {
-      const textLen = maybeStream.text?.length ?? 0;
-      const thoughtBonus = maybeStream.thought ? 34 : 0;
+      const rawText = maybeStream.text ?? '';
+      const textLen =
+        !rawText || isLegacyEmptyTurnPlaceholder(rawText) ? 0 : rawText.length;
+      const thoughtBonus = maybeStream.thought?.trim() ? 34 : 0;
       const toolsBonus = maybeStream.toolCalls?.length ? 32 : 0;
-      const lines = Math.max(2, Math.ceil(textLen / 70));
-      return Math.min(720, 82 + thoughtBonus + toolsBonus + lines * 22);
+      const lines = textLen > 0 ? Math.max(1, Math.ceil(textLen / 70)) : 0;
+      const baseHeight = textLen > 0 ? 82 : 64;
+      return Math.min(720, baseHeight + thoughtBonus + toolsBonus + lines * 22);
     }
     case 'delegation_card':
       return 36;
@@ -775,9 +779,9 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
             onClick={handleLoadOlderClick}
           >
             {loadingOlder ? (
-              <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+              <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
             ) : (
-              <ChevronUp size={13} strokeWidth={1.7} trigger="none" />
+              <ChevronUp size={13} strokeWidth={1.7} />
             )}
             <span>{loadingOlder ? '正在加载更早消息…' : olderLabel}</span>
           </button>
@@ -859,18 +863,18 @@ export interface CollapsibleToolLogListProps<
 function ToolLogGlyph({ toolName }: { toolName: string }) {
   const n = toolName.toLowerCase();
   if (/shell|bash|exec|run_command|terminal|cargo|pnpm|xcode/.test(n)) {
-    return <Terminal size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Terminal size={12.5} strokeWidth={1.65} />;
   }
   if (/read|write|edit|file|patch|diff/.test(n)) {
-    return <FileCode size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <FileCode size={12.5} strokeWidth={1.65} />;
   }
   if (/search|grep|find|glob|query|web/.test(n)) {
-    return <Search size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Search size={12.5} strokeWidth={1.65} />;
   }
   if (/mesh|tunnel|remote|node|bot/.test(n)) {
-    return <Waypoints size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Waypoints size={12.5} strokeWidth={1.65} />;
   }
-  return <Wrench size={12.5} strokeWidth={1.65} trigger="none" />;
+  return <Wrench size={12.5} strokeWidth={1.65} />;
 }
 
 function formatDurationMs(ms: number): string {
@@ -922,15 +926,14 @@ const DefaultToolLogRow = React.memo(function DefaultToolLogRow({
               size={12}
               strokeWidth={1.7}
               className="ctl-state running vsl-spin"
-              trigger="none"
             />
           ) : status === 'error' ? (
-            <CircleAlert size={12} strokeWidth={1.7} className="ctl-state error" trigger="none" />
+            <CircleAlert size={12} strokeWidth={1.7} className="ctl-state error" />
           ) : (
-            <Check size={12} strokeWidth={1.8} className="ctl-state done" trigger="none" />
+            <Check size={12} strokeWidth={1.8} className="ctl-state done" />
           )}
           {hasDetail && (
-            <ChevronRight size={11} strokeWidth={1.6} className="ctl-chev" trigger="none" />
+            <ChevronRight size={11} strokeWidth={1.6} className="ctl-chev" />
           )}
         </span>
       </button>
@@ -979,9 +982,9 @@ function CollapsibleToolLogListInner<T extends ToolLogEntryLike = ToolLogEntryLi
           onClick={() => setExpanded((prev) => !prev)}
         >
           {expanded ? (
-            <ChevronUp size={12} strokeWidth={1.7} trigger="none" />
+            <ChevronUp size={12} strokeWidth={1.7} />
           ) : (
-            <ChevronDown size={12} strokeWidth={1.7} trigger="none" />
+            <ChevronDown size={12} strokeWidth={1.7} />
           )}
           <span>
             {safeVisible === 0

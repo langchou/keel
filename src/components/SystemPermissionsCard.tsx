@@ -9,7 +9,7 @@ import {
   RotateCw,
   Shield,
   ShieldCheck,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../lib/ipc';
 import type { SystemPermissionItem, SystemSetupSnapshot } from '../types/ipc';
 
@@ -23,15 +23,15 @@ export interface SystemPermissionsCardProps {
 function renderPermissionIcon(id: string) {
   switch (id) {
     case 'full_disk_access':
-      return <HardDrive size={15} strokeWidth={1.6} trigger="none" />;
+      return <HardDrive size={15} strokeWidth={1.6} />;
     case 'notifications':
-      return <Bell size={15} strokeWidth={1.6} trigger="none" />;
+      return <Bell size={15} strokeWidth={1.6} />;
     case 'screen_recording':
-      return <Monitor size={15} strokeWidth={1.6} trigger="none" />;
+      return <Monitor size={15} strokeWidth={1.6} />;
     case 'accessibility':
-      return <ShieldCheck size={15} strokeWidth={1.6} trigger="none" />;
+      return <ShieldCheck size={15} strokeWidth={1.6} />;
     default:
-      return <Shield size={15} strokeWidth={1.6} trigger="none" />;
+      return <Shield size={15} strokeWidth={1.6} />;
   }
 }
 
@@ -190,7 +190,7 @@ export function SystemPermissionsCard({
       <div className="spc-proxy-bar">
         <div className="spc-proxy-left">
           <span className={`spc-icon-box ${snapshot?.proxy.enabled ? 'ok' : ''}`}>
-            <Globe size={14} strokeWidth={1.6} trigger="none" />
+            <Globe size={14} strokeWidth={1.6} />
           </span>
           <div className="spc-proxy-copy">
             <div className="spc-row-title-line">
@@ -219,7 +219,6 @@ export function SystemPermissionsCard({
             size={12.5}
             strokeWidth={1.7}
             className={loading ? 'vsl-spin' : undefined}
-            trigger="none"
           />
           <span>{loading ? '检测中' : '重新检测'}</span>
         </button>
@@ -238,7 +237,7 @@ export function SystemPermissionsCard({
             >
               <span className={`spc-icon-box ${isGranted ? 'ok' : ''}`}>
                 {isGranted ? (
-                  <CircleCheck size={15} strokeWidth={1.7} trigger="none" />
+                  <CircleCheck size={15} strokeWidth={1.7} />
                 ) : (
                   renderPermissionIcon(item.id)
                 )}
@@ -281,7 +280,7 @@ export function SystemPermissionsCard({
                     ) : (
                       <>
                         <span>{openingId === item.id ? '打开中…' : '前往设置'}</span>
-                        <ExternalLink size={11.5} strokeWidth={1.7} trigger="none" />
+                        <ExternalLink size={11.5} strokeWidth={1.7} />
                       </>
                     )}
                   </button>

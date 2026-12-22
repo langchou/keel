@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { CircleAlert, Mic, MicOff } from 'kubai-icons-react/line';
+import { CircleAlert, Mic, MicOff } from 'lucide-react';
 import { FAST_EXIT, SPRING_POPOVER } from '../lib/motion';
 import '../styles/composer-chat-orca.css';
 
@@ -427,9 +427,9 @@ export function VoiceDictationButton({
         onClick={handleClick}
       >
         {supported ? (
-          <Mic size={15} strokeWidth={1.65} trigger="none" />
+          <Mic size={15} strokeWidth={1.65} />
         ) : (
-          <MicOff size={15} strokeWidth={1.65} trigger="none" />
+          <MicOff size={15} strokeWidth={1.65} />
         )}
       </button>
 
@@ -473,7 +473,7 @@ export function VoiceDictationButton({
             exit={{ opacity: 0, y: 4, scale: 0.96, transition: FAST_EXIT }}
           >
             <span className="voice-toast-icon" aria-hidden="true">
-              <CircleAlert size={14} strokeWidth={1.7} trigger="none" />
+              <CircleAlert size={14} strokeWidth={1.7} />
             </span>
             <span>{localToast}</span>
           </m.div>

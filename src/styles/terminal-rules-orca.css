@@ -1815,16 +1815,7 @@
   }
 
   .prm-spin {
-    animation: prm-rotate 900ms linear infinite;
-  }
-
-  @keyframes prm-rotate {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
+    animation: keel-spin 900ms linear infinite;
   }
 
   @container perm-rules (max-width: 560px) {

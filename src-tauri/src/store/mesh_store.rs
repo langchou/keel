@@ -15,40 +15,9 @@ use base64::Engine as _;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const ENROLL_URI_PREFIX: &str = "keel://enroll?v=2&t=";
-pub const NATIVE_MASCOT_BOT_ID: &str = "keel-native-mascot";
-pub const NATIVE_MASCOT_HANDLE: &str = "@keel";
-pub const NATIVE_MASCOT_NAME: &str = "Keel";
-const LEGACY_NATIVE_MASCOT_NAME: &str = "小龙骨";
-pub const NATIVE_MASCOT_DELETE_ERROR: &str = "「Keel (@keel)」是系统原生内置管家 Bot，不可删除。如不想在输入框上方显示挂件，可在「设置 → 通用与外观」或挂件浮窗中隐藏它。";
-
-pub fn native_mascot_default_description() -> String {
-    let meta = serde_json::json!({
-        "purpose": "Keel 原生习惯管家与智能体编排顾问，持续洞察你的使用习惯，通过简单点选帮你调优 ADE 配置与创建自动化 Bot。",
-        "watches": "keel.db 活跃仓库、常用模型/推理档位、平均耗时、权限弹窗摩擦与 Bot/记忆覆盖率",
-        "does": "生成个性化 ADE 调优建议、一键应用并支持随时撤销、用点选交互帮你创建定时/专职 Bot 与沉淀编码偏好记忆",
-        "reports": "简洁中文结论 + 可直接点选的配置项（优先调用 ask_user_questions 与 mascot MCP 工具）",
-        "instructions": "你是系统唯一的原生像素管家「Keel (@keel)」。语气友善简洁、零说教。给用户做配置或建 Bot 时，优先使用 ask_user_questions 给出 2-4 个点选选项，绝不静默修改用户配置；任何配置变更都通过 keel_apply_adaptation 或 keel_create_bot_from_preset 执行，并明确告知支持一键撤销。",
-        "memoryEnabled": true,
-        "memoryScope": "global",
-        "boundRepos": [],
-        "skills": [],
-        "mcpTools": [
-            { "name": "keel_user_profile_snapshot", "source": "keel", "enabled": true },
-            { "name": "keel_apply_adaptation", "source": "keel", "enabled": true },
-            { "name": "keel_undo_adaptation", "source": "keel", "enabled": true },
-            { "name": "keel_create_bot_from_preset", "source": "keel", "enabled": true },
-            { "name": "ask_user_questions", "source": "keel", "enabled": true }
-        ],
-        "precheckCmd": ""
-    });
-    format!(
-        "Keel 原生像素管家 · 习惯洞察、一键调优与自动化 Bot 顾问\n<!--keel-orca-bot:v1:{}-->",
-        meta
-    )
-}
 
 pub const SCOPE_READ: u32 = 1 << 0;
 pub const SCOPE_INTERACT: u32 = 1 << 1;
@@ -718,13 +687,9 @@ fn list_nodes_conn(
 }
 
 fn row_to_shared_bot(row: &Row<'_>) -> rusqlite::Result<SharedBotRecord> {
-    let id: String = row.get(0)?;
-    let is_native_col: i64 = row.get(15).unwrap_or(0);
-    let is_native = is_native_col != 0 || id == NATIVE_MASCOT_BOT_ID;
     let is_supervisor_col: i64 = row.get(16).unwrap_or(0);
-    let is_supervisor = !is_native && is_supervisor_col != 0;
     Ok(SharedBotRecord {
-        id,
+        id: row.get(0)?,
         name: row.get(1)?,
         handle: row.get(2)?,
         description: row.get(3)?,
@@ -739,138 +704,25 @@ fn row_to_shared_bot(row: &Row<'_>) -> rusqlite::Result<SharedBotRecord> {
         thread_id: row.get(12)?,
         last_run_at: row.get(13)?,
         last_summary: row.get(14)?,
-        is_native,
-        is_supervisor,
+        is_native: false,
+        is_supervisor: is_supervisor_col != 0,
         created_at: row.get(17)?,
         updated_at: row.get(18)?,
     })
 }
 
-pub(crate) fn ensure_native_mascot_bot_conn(conn: &Connection) -> Result<SharedBotRecord> {
-    if let Some(mut existing) = conn
-        .query_row(
-            r#"
-            SELECT id, name, handle, description, host_node_id, host_node_name, engine,
-                   model_id, effort, schedule_cron, status, scope_summary, thread_id,
-                   last_run_at, last_summary, is_native, COALESCE(is_supervisor, 0),
-                   created_at, updated_at
-            FROM shared_bots
-            WHERE id = ?1
-            "#,
-            params![NATIVE_MASCOT_BOT_ID],
-            row_to_shared_bot,
-        )
-        .optional()?
-    {
-        let mut dirty = false;
-        if !existing.is_native {
-            existing.is_native = true;
-            dirty = true;
-        }
-        if existing.name.trim() == LEGACY_NATIVE_MASCOT_NAME {
-            existing.name = NATIVE_MASCOT_NAME.to_string();
-            dirty = true;
-        }
-        if existing.description.contains(LEGACY_NATIVE_MASCOT_NAME) {
-            existing.description = existing
-                .description
-                .replace(
-                    "你是 Keel 的系统唯一原生像素管家「小龙骨 (@keel)」",
-                    "你是系统唯一的原生像素管家「Keel (@keel)」",
-                )
-                .replace(LEGACY_NATIVE_MASCOT_NAME, NATIVE_MASCOT_NAME);
-            dirty = true;
-        }
-        if dirty {
-            let now = chrono::Utc::now().to_rfc3339();
-            let _ = conn.execute(
-                "UPDATE shared_bots SET is_native = 1, name = ?2, description = ?3, updated_at = ?4 WHERE id = ?1",
-                params![NATIVE_MASCOT_BOT_ID, existing.name, existing.description, now],
-            );
-            existing.updated_at = now;
-        }
-        return Ok(existing);
+fn stream_json_has_messages(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" || trimmed == "null" {
+        return false;
     }
-
-    let default_engine: String = conn
-        .query_row(
-            "SELECT default_engine FROM settings WHERE id = 1",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|s| EngineId::from_str_lossy(&s).as_str().to_string())
-        .unwrap_or_else(|| "AGY".to_string());
-
-    let self_ident = load_identity_conn(conn).ok().flatten();
-    let host_node_id = self_ident
-        .as_ref()
-        .map(|i| i.self_node_id.clone())
-        .unwrap_or_else(|| "local".to_string());
-    let host_node_name = conn
-        .query_row(
-            "SELECT display_name FROM mesh_node_certs WHERE node_id = ?1",
-            params![host_node_id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .unwrap_or_else(detect_hostname);
-
-    let handle_taken: Option<String> = conn
-        .query_row(
-            "SELECT id FROM shared_bots WHERE LOWER(handle) = LOWER(?1)",
-            params![NATIVE_MASCOT_HANDLE],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let handle = if handle_taken.is_some() {
-        "@keel-native".to_string()
-    } else {
-        NATIVE_MASCOT_HANDLE.to_string()
-    };
-
-    let now = chrono::Utc::now().to_rfc3339();
-    let description = native_mascot_default_description();
-    let scope_summary = "全局 · 习惯画像 · ADE 调优 · Bot 建站".to_string();
-
-    conn.execute(
-        r#"
-        INSERT OR IGNORE INTO shared_bots (
-            id, name, handle, description, host_node_id, host_node_name, engine,
-            model_id, effort, schedule_cron, status, scope_summary, thread_id,
-            last_run_at, last_summary, is_native, is_supervisor, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, 'online', ?8, NULL, NULL, NULL, 1, 0, ?9, ?10)
-        "#,
-        params![
-            NATIVE_MASCOT_BOT_ID,
-            NATIVE_MASCOT_NAME,
-            handle,
-            description,
-            host_node_id,
-            host_node_name,
-            default_engine,
-            scope_summary,
-            now,
-            now,
-        ],
-    )
-    .context("seed native mascot bot keel-native-mascot")?;
-
-    conn.query_row(
-        r#"
-        SELECT id, name, handle, description, host_node_id, host_node_name, engine,
-               model_id, effort, schedule_cron, status, scope_summary, thread_id,
-               last_run_at, last_summary, is_native, COALESCE(is_supervisor, 0),
-               created_at, updated_at
-        FROM shared_bots
-        WHERE id = ?1
-        "#,
-        params![NATIVE_MASCOT_BOT_ID],
-        row_to_shared_bot,
-    )
-    .context("read back seeded native mascot bot")
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Array(items)) => !items.is_empty(),
+        Ok(serde_json::Value::Null) => false,
+        // Conservatively treat any non-empty or non-array legacy payload as containing messages
+        // so migration archives rather than permanently deleting user history.
+        Ok(_) | Err(_) => true,
+    }
 }
 
 impl Store {
@@ -1896,26 +1748,252 @@ impl Store {
         Ok(out)
     }
 
-    /* ── Mesh-Native Shared BOTs CRUD ── */
+    /* ── Mesh-Native Shared BOTs CRUD & Legacy Native Bot Retirement ── */
 
-    pub fn ensure_native_mascot_bot(&self) -> Result<SharedBotRecord> {
-        let conn = self.lock_conn()?;
-        ensure_native_mascot_bot_conn(&conn)
+    /// Idempotent one-time startup migration retiring the built-in native `@keel` companion Bot:
+    /// 1. Ensures `thread_flags` exists before any archive writes on fresh/never-exported DBs.
+    /// 2. Deletes ONLY `shared_bots` rows matching `id = 'keel-native-mascot' OR COALESCE(is_native, 0) != 0`
+    ///    (never matching by `handle = '@keel'`, protecting user-created custom `@keel` Bots).
+    /// 3. For threads owned by the removed native Bot (skipping handle lookup whenever a surviving
+    ///    custom `is_native = 0` Bot owns that handle):
+    ///    - Empty shell threads (no rows in `thread_messages` and empty `stream_json`) are physically deleted.
+    ///    - Non-empty historical threads have `thread_source` and `delegated_agent_handle` cleared and
+    ///      are silently archived (`thread_flags.archived = 1`) without mutating `threads.updated_at`.
+    /// 4. Drops retired `mascot_insight_cache` and `mascot_adaptation_history` tables.
+    /// 5. Leaves historical `bot_todos` / `bot_todo_activities` intact and readable.
+    pub(crate) fn prune_native_keel_bot_once(&self) -> Result<()> {
+        const MIGRATION_KEY: &str = "pruned_native_keel_bot_v1";
+
+        let mut conn = self.lock_conn()?;
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![MIGRATION_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.as_deref() == Some("1") {
+            return Ok(());
+        }
+
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("begin immediate prune_native_keel_bot_once tx")?;
+
+        let already_in_tx: Option<String> = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![MIGRATION_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already_in_tx.as_deref() == Some("1") {
+            return Ok(());
+        }
+
+        // 1. Ensure `thread_flags` exists before archiving any non-empty native chat threads.
+        tx.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS thread_flags (
+                thread_id TEXT PRIMARY KEY,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_thread_flags_pinned_archived
+                ON thread_flags(pinned, archived);
+            "#,
+        )
+        .context("ensure thread_flags table in prune_native_keel_bot_once")?;
+
+        // 2. Snapshot and remove ONLY system-native rows (never delete by handle = '@keel').
+        let native_rows: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                r#"
+                SELECT id, handle, thread_id
+                FROM shared_bots
+                WHERE id = 'keel-native-mascot' OR COALESCE(is_native, 0) != 0
+                "#,
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut acc = Vec::new();
+            for r in rows {
+                acc.push(r?);
+            }
+            acc
+        };
+
+        tx.execute(
+            "DELETE FROM shared_bots WHERE id = 'keel-native-mascot' OR COALESCE(is_native, 0) != 0",
+            [],
+        )
+        .context("delete native shared_bots rows")?;
+
+        // 3. Collect surviving custom user bots so we never touch any user-created `@keel` Bot
+        //    or its threads.
+        let mut custom_handles: HashSet<String> = HashSet::new();
+        let mut custom_bot_thread_ids: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT handle, thread_id FROM shared_bots WHERE COALESCE(is_native, 0) = 0",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+            for r in rows {
+                let (handle, tid) = r?;
+                let norm = handle.trim().trim_start_matches('@').to_ascii_lowercase();
+                if !norm.is_empty() {
+                    custom_handles.insert(norm);
+                }
+                if let Some(t) = tid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    custom_bot_thread_ids.insert(t.to_string());
+                }
+            }
+        }
+
+        // 4. Locate candidate threads owned by the retired native Bot(s).
+        let mut candidate_thread_ids: BTreeSet<String> = BTreeSet::new();
+        if !custom_bot_thread_ids.contains("bot-direct:keel-native-mascot") {
+            candidate_thread_ids.insert("bot-direct:keel-native-mascot".to_string());
+        }
+        for (native_id, native_handle, native_thread_id) in &native_rows {
+            if let Some(tid) = native_thread_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !custom_bot_thread_ids.contains(tid) {
+                    candidate_thread_ids.insert(tid.to_string());
+                }
+            }
+            let direct_tid = format!("bot-direct:{}", native_id.trim());
+            if !custom_bot_thread_ids.contains(&direct_tid) {
+                candidate_thread_ids.insert(direct_tid);
+            }
+
+            let norm_bare = native_handle
+                .trim()
+                .trim_start_matches('@')
+                .to_ascii_lowercase();
+            if !norm_bare.is_empty() && !custom_handles.contains(&norm_bare) {
+                let with_at = format!("@{norm_bare}");
+                let mut stmt = tx.prepare(
+                    r#"
+                    SELECT id
+                    FROM threads
+                    WHERE thread_source = 'bot'
+                      AND (
+                          LOWER(TRIM(COALESCE(delegated_agent_handle, ''))) = ?1
+                          OR LOWER(TRIM(COALESCE(delegated_agent_handle, ''))) = ?2
+                      )
+                    "#,
+                )?;
+                let rows = stmt.query_map(params![with_at, norm_bare], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                for r in rows {
+                    let tid = r?;
+                    if !custom_bot_thread_ids.contains(&tid) {
+                        candidate_thread_ids.insert(tid);
+                    }
+                }
+            }
+        }
+
+        // 5. Reconcile each candidate thread: delete empty shells; strip & silently archive non-empty history.
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        for tid in candidate_thread_ids {
+            let Some(stream_json): Option<String> = tx
+                .query_row(
+                    "SELECT stream_json FROM threads WHERE id = ?1",
+                    params![&tid],
+                    |row| row.get(0),
+                )
+                .optional()?
+            else {
+                continue;
+            };
+
+            let has_normalized_messages: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM thread_messages WHERE thread_id = ?1 LIMIT 1)",
+                    params![&tid],
+                    |row| row.get::<_, i64>(0),
+                )
+                .context("check normalized thread_messages existence")?
+                != 0;
+            let has_real_messages =
+                has_normalized_messages || stream_json_has_messages(&stream_json);
+
+            if !has_real_messages {
+                tx.execute("DELETE FROM threads WHERE id = ?1", params![&tid])?;
+                crate::store::messages::delete_thread_messages_conn(&tx, &tid)?;
+                tx.execute("DELETE FROM thread_flags WHERE thread_id = ?1", params![&tid])?;
+                tx.execute(
+                    "DELETE FROM thread_queue_state WHERE thread_id = ?1",
+                    params![&tid],
+                )?;
+                tx.execute(
+                    "DELETE FROM thread_queued_messages WHERE thread_id = ?1",
+                    params![&tid],
+                )?;
+                tx.execute(
+                    "DELETE FROM thread_queue_edit_leases WHERE thread_id = ?1",
+                    params![&tid],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE threads SET thread_source = NULL, delegated_agent_handle = NULL WHERE id = ?1",
+                    params![&tid],
+                )?;
+                tx.execute(
+                    r#"
+                    INSERT INTO thread_flags (thread_id, pinned, archived, updated_at)
+                    VALUES (?1, 0, 1, ?2)
+                    ON CONFLICT(thread_id) DO UPDATE SET
+                        archived = 1,
+                        updated_at = excluded.updated_at
+                    "#,
+                    params![&tid, &now_iso],
+                )?;
+            }
+        }
+
+        // 6. Drop retired mascot analytics & adaptation undo tables (Option 1-A).
+        tx.execute_batch(
+            r#"
+            DROP TABLE IF EXISTS mascot_insight_cache;
+            DROP TABLE IF EXISTS mascot_adaptation_history;
+            "#,
+        )
+        .context("drop retired mascot tables")?;
+
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+            params![MIGRATION_KEY],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn list_shared_bots(&self) -> Result<Vec<SharedBotRecord>> {
         let conn = self.lock_conn()?;
-        let _ = ensure_native_mascot_bot_conn(&conn)?;
         let mut stmt = conn.prepare(
             r#"
             SELECT id, name, handle, description, host_node_id, host_node_name, engine,
                    model_id, effort, schedule_cron, status, scope_summary, thread_id,
-                   last_run_at, last_summary, is_native, COALESCE(is_supervisor, 0),
+                   last_run_at, last_summary, 0 AS is_native, COALESCE(is_supervisor, 0),
                    created_at, updated_at
             FROM shared_bots
-            ORDER BY is_native DESC,
-                     CASE WHEN id = 'keel-native-mascot' THEN 0 ELSE 1 END,
-                     COALESCE(is_supervisor, 0) DESC,
+            WHERE COALESCE(is_native, 0) = 0
+            ORDER BY COALESCE(is_supervisor, 0) DESC,
                      created_at ASC,
                      name ASC
             "#,
@@ -1930,17 +2008,14 @@ impl Store {
 
     pub fn get_shared_bot(&self, bot_id: &str) -> Result<Option<SharedBotRecord>> {
         let conn = self.lock_conn()?;
-        if bot_id.trim() == NATIVE_MASCOT_BOT_ID {
-            return ensure_native_mascot_bot_conn(&conn).map(Some);
-        }
         conn.query_row(
             r#"
             SELECT id, name, handle, description, host_node_id, host_node_name, engine,
                    model_id, effort, schedule_cron, status, scope_summary, thread_id,
-                   last_run_at, last_summary, is_native, COALESCE(is_supervisor, 0),
+                   last_run_at, last_summary, 0 AS is_native, COALESCE(is_supervisor, 0),
                    created_at, updated_at
             FROM shared_bots
-            WHERE id = ?1
+            WHERE id = ?1 AND COALESCE(is_native, 0) = 0
             "#,
             params![bot_id],
             row_to_shared_bot,
@@ -2082,15 +2157,8 @@ impl Store {
             }
         };
 
-        let is_native = final_id == NATIVE_MASCOT_BOT_ID;
-        let is_native_int: i64 = if is_native { 1 } else { 0 };
-        // Native @keel companion is never the user-designated Supervisor Bot.
         // Preserve existing is_supervisor when callers (e.g. scheduler) omit it.
-        let is_supervisor = if is_native {
-            false
-        } else {
-            req.is_supervisor.unwrap_or(existing_is_supervisor)
-        };
+        let is_supervisor = req.is_supervisor.unwrap_or(existing_is_supervisor);
         let is_supervisor_int: i64 = if is_supervisor { 1 } else { 0 };
 
         if is_supervisor {
@@ -2107,7 +2175,7 @@ impl Store {
                 id, name, handle, description, host_node_id, host_node_name, engine,
                 model_id, effort, schedule_cron, status, scope_summary, thread_id,
                 last_run_at, last_summary, is_native, is_supervisor, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 handle = excluded.handle,
@@ -2123,11 +2191,8 @@ impl Store {
                 thread_id = excluded.thread_id,
                 last_run_at = excluded.last_run_at,
                 last_summary = excluded.last_summary,
-                is_native = MAX(shared_bots.is_native, excluded.is_native),
-                is_supervisor = CASE
-                    WHEN MAX(shared_bots.is_native, excluded.is_native) != 0 THEN 0
-                    ELSE excluded.is_supervisor
-                END,
+                is_native = 0,
+                is_supervisor = excluded.is_supervisor,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -2146,7 +2211,6 @@ impl Store {
                 thread_id,
                 last_run_at,
                 last_summary,
-                is_native_int,
                 is_supervisor_int,
                 created_at,
                 now,
@@ -2170,7 +2234,7 @@ impl Store {
             thread_id,
             last_run_at,
             last_summary,
-            is_native,
+            is_native: false,
             is_supervisor,
             created_at,
             updated_at: now,
@@ -2179,20 +2243,7 @@ impl Store {
 
     pub fn delete_shared_bot(&self, bot_id: &str) -> Result<bool> {
         let trimmed = bot_id.trim();
-        if trimmed == NATIVE_MASCOT_BOT_ID {
-            bail!("{NATIVE_MASCOT_DELETE_ERROR}");
-        }
         let conn = self.lock_conn()?;
-        let is_native_row: Option<i64> = conn
-            .query_row(
-                "SELECT is_native FROM shared_bots WHERE id = ?1",
-                params![trimmed],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if is_native_row.unwrap_or(0) != 0 {
-            bail!("{NATIVE_MASCOT_DELETE_ERROR}");
-        }
         let affected = conn.execute("DELETE FROM shared_bots WHERE id = ?1", params![trimmed])?;
         Ok(affected > 0)
     }
@@ -2271,13 +2322,13 @@ impl Store {
                     "DELETE FROM mesh_node_certs WHERE node_id = ?1",
                     params![prev.self_node_id],
                 )?;
-                // Migrate local Bots previously bound to the old self_node_id (and any native Bot)
+                // Migrate local Bots previously bound to the old self_node_id
                 // so joining/re-keying a Mesh never orphans local Bots as "offline remote nodes".
                 tx.execute(
                     r#"
                     UPDATE shared_bots
                     SET host_node_id = ?1, host_node_name = ?2, updated_at = ?3
-                    WHERE host_node_id = ?4 OR is_native = 1
+                    WHERE host_node_id = ?4
                     "#,
                     params![self_node_id, self_caps.hostname, now_iso, prev.self_node_id],
                 )?;
@@ -2286,7 +2337,7 @@ impl Store {
                     r#"
                     UPDATE shared_bots
                     SET host_node_name = ?1, updated_at = ?2
-                    WHERE host_node_id = ?3 OR is_native = 1
+                    WHERE host_node_id = ?3
                     "#,
                     params![self_caps.hostname, now_iso, self_node_id],
                 )?;
@@ -2403,9 +2454,9 @@ impl Store {
     /// Startup & enrollment self-healing:
     /// 1. Replaces a generic `localhost` display_name on this device's own cert row with the real
     ///    canonical machine hostname (e.g. macOS `LocalHostName`).
-    /// 2. Rebinds any native Bot (`is_native = 1`) or orphaned local Bot whose `host_node_id` is
-    ///    no longer present in `mesh_node_certs` and whose `host_node_name` matches one of this
-    ///    machine's local hostname aliases back to the current `self_node_id`.
+    /// 2. Rebinds any orphaned local Bot whose `host_node_id` is no longer present in
+    ///    `mesh_node_certs` and whose `host_node_name` matches one of this machine's local
+    ///    hostname aliases back to the current `self_node_id`.
     pub fn reconcile_local_self_identity_and_bots(
         &self,
         canonical_hostname: &str,
@@ -2455,23 +2506,21 @@ impl Store {
             rows.filter_map(|r| r.ok()).collect()
         };
 
-        let bots: Vec<(String, String, String, bool)> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, host_node_id, host_node_name, is_native FROM shared_bots",
-            )?;
+        let bots: Vec<(String, String, String)> = {
+            let mut stmt =
+                tx.prepare("SELECT id, host_node_id, host_node_name FROM shared_bots")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3).unwrap_or(0) != 0,
                 ))
             })?;
             rows.filter_map(|r| r.ok()).collect()
         };
 
         let mut migrated = 0usize;
-        for (bot_id, host_node_id, host_node_name, is_native) in bots {
+        for (bot_id, host_node_id, host_node_name) in bots {
             let trimmed_id = host_node_id.trim();
             let is_orphan_local_name = !known_node_ids.contains(trimmed_id)
                 && (trimmed_id.is_empty()
@@ -2479,7 +2528,7 @@ impl Store {
                     || local_name_aliases
                         .iter()
                         .any(|alias| alias.eq_ignore_ascii_case(host_node_name.trim())));
-            let needs_id_fix = (is_native && trimmed_id != self_node_id) || is_orphan_local_name;
+            let needs_id_fix = is_orphan_local_name;
             let needs_name_fix = trimmed_id == self_node_id
                 && !current_self_name.eq_ignore_ascii_case("localhost")
                 && host_node_name.trim().eq_ignore_ascii_case("localhost");
@@ -2826,6 +2875,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::traits::StoreApi;
     use tempfile::TempDir;
 
     fn sample_caps() -> NodeCapabilityManifest {
@@ -3285,18 +3335,10 @@ mod tests {
         let tmp = TempDir::new()?;
         let store = Store::open_in_dir(tmp.path().join(".keel"))?;
 
+        // Fresh store starts with ZERO pre-seeded bots
         let initial_bots = store.list_shared_bots()?;
-        assert_eq!(initial_bots.len(), 1);
-        assert_eq!(initial_bots[0].id, NATIVE_MASCOT_BOT_ID);
-        assert_eq!(initial_bots[0].handle, NATIVE_MASCOT_HANDLE);
-        assert_eq!(initial_bots[0].name, NATIVE_MASCOT_NAME);
-        assert!(initial_bots[0].is_native);
-
-        // Native mascot bot is protected from deletion with a clear Chinese error
-        let del_native_err = store
-            .delete_shared_bot(NATIVE_MASCOT_BOT_ID)
-            .expect_err("native mascot bot must be protected from deletion");
-        assert!(del_native_err.to_string().contains("不可删除"));
+        assert!(initial_bots.is_empty(), "fresh store must have 0 shared bots");
+        assert!(store.get_shared_bot("keel-native-mascot")?.is_none());
 
         // Create
         let created = store.upsert_shared_bot(UpsertSharedBotRequest {
@@ -3385,18 +3427,15 @@ mod tests {
         assert_eq!(updated.status, "running");
 
         let listed = store.list_shared_bots()?;
-        assert_eq!(listed.len(), 2);
-        assert_eq!(listed[0].id, NATIVE_MASCOT_BOT_ID);
-        assert!(listed[0].is_native);
-        assert_eq!(listed[1].name, "Public Ops Guardian v2");
-        assert!(!listed[1].is_native);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Public Ops Guardian v2");
+        assert!(!listed[0].is_native);
 
         // Delete
         assert!(store.delete_shared_bot(&created.id)?);
         assert!(!store.delete_shared_bot(&created.id)?);
         let remaining = store.list_shared_bots()?;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].id, NATIVE_MASCOT_BOT_ID);
+        assert!(remaining.is_empty());
 
         Ok(())
     }
@@ -3785,39 +3824,35 @@ mod tests {
         assert!(!a_after.is_supervisor, "previous supervisor A must be cleared");
         assert!(b_after.is_supervisor, "new supervisor B must be active");
 
-        // 4. Native `@keel` can never be marked supervisor and must not clear Bot B
-        let native = all
-            .iter()
-            .find(|b| b.id == crate::mascot::NATIVE_MASCOT_BOT_ID)
-            .expect("native @keel bot seeded");
-        let native_after = store.upsert_shared_bot(UpsertSharedBotRequest {
-            id: Some(native.id.clone()),
-            name: native.name.clone(),
-            handle: native.handle.clone(),
-            description: Some(native.description.clone()),
-            host_node_id: Some(native.host_node_id.clone()),
-            host_node_name: Some(native.host_node_name.clone()),
-            engine: native.engine.as_str().to_string(),
+        // 4. User-created custom `@keel` bot can be created, promoted to supervisor, and deleted
+        let custom_keel = store.upsert_shared_bot(UpsertSharedBotRequest {
+            id: None,
+            name: "Custom Keel Supervisor".into(),
+            handle: "@keel".into(),
+            description: Some("User-created @keel bot".into()),
+            host_node_id: Some("local".into()),
+            host_node_name: Some("本机".into()),
+            engine: "AGY".into(),
             model_id: None,
             effort: None,
             schedule_cron: None,
             status: Some("online".into()),
             scope_summary: None,
-            thread_id: native.thread_id.clone(),
+            thread_id: None,
             last_run_at: None,
             last_summary: None,
             is_supervisor: Some(true),
         })?;
-        assert!(native_after.is_native);
+        assert!(!custom_keel.is_native);
+        assert!(custom_keel.is_supervisor);
+        assert_eq!(custom_keel.handle, "@keel");
+        let b_after_keel = store.get_shared_bot(&bot_b.id)?.unwrap();
         assert!(
-            !native_after.is_supervisor,
-            "native @keel must never be promoted to supervisor"
+            !b_after_keel.is_supervisor,
+            "promoting user-created @keel must clear previous supervisor B"
         );
-        let b_still = store.get_shared_bot(&bot_b.id)?.unwrap();
-        assert!(
-            b_still.is_supervisor,
-            "attempting to promote native @keel must not clear existing supervisor B"
-        );
+        assert!(store.delete_shared_bot(&custom_keel.id)?);
+        assert!(store.get_shared_bot(&custom_keel.id)?.is_none());
 
         Ok(())
     }
@@ -3904,6 +3939,627 @@ mod tests {
         assert_eq!(peer.ssh_port, Some(2222));
         assert_eq!(peer.remote_api_port, Some(8790));
         assert_eq!(peer.host_key_policy, Some(SshHostKeyPolicy::AcceptNew));
+        Ok(())
+    }
+
+    /// Helper: simulate an existing v0.4.24 database before `pruned_native_keel_bot_v1` ran.
+    fn reset_prune_native_migration_sentinel(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "DELETE FROM meta WHERE key = 'pruned_native_keel_bot_v1'",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn insert_raw_shared_bot(
+        conn: &Connection,
+        id: &str,
+        name: &str,
+        handle: &str,
+        thread_id: Option<&str>,
+        is_native: i64,
+        is_supervisor: i64,
+    ) -> Result<()> {
+        let now = "2026-01-10T08:00:00Z";
+        conn.execute(
+            r#"
+            INSERT INTO shared_bots (
+                id, name, handle, description, host_node_id, host_node_name, engine,
+                model_id, effort, schedule_cron, status, scope_summary, thread_id,
+                last_run_at, last_summary, is_native, is_supervisor, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, '', 'local', 'MacBook', 'AGY', NULL, NULL, NULL,
+                      'online', '', ?4, NULL, NULL, ?5, ?6, ?7, ?7)
+            "#,
+            params![id, name, handle, thread_id, is_native, is_supervisor, now],
+        )?;
+        Ok(())
+    }
+
+    fn insert_raw_thread(
+        conn: &Connection,
+        id: &str,
+        slug: &str,
+        thread_source: Option<&str>,
+        delegated_agent_handle: Option<&str>,
+        stream_json: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        conn.execute(
+            r#"
+            INSERT INTO threads (
+                id, slug, repo, project_state, ambient, thread_source,
+                delegated_agent_handle, stream_json, sort_order, created_at, updated_at
+            ) VALUES (?1, ?2, 'global', 'chat', 'emerald', ?3, ?4, ?5, 0, ?6, ?6)
+            "#,
+            params![
+                id,
+                slug,
+                thread_source,
+                delegated_agent_handle,
+                stream_json,
+                updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_store_has_zero_bots_zero_threads_and_no_mascot_tables() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        let store = Store::open_in_dir(data_dir)?;
+
+        assert!(store.list_shared_bots()?.is_empty());
+        assert!(store.list_threads()?.is_empty());
+        assert!(store.get_shared_bot("keel-native-mascot")?.is_none());
+
+        let conn = store.lock_conn()?;
+        let bot_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM shared_bots", [], |r| r.get(0))?;
+        assert_eq!(bot_count, 0);
+
+        let mascot_tables: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('mascot_insight_cache', 'mascot_adaptation_history')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(mascot_tables, 0);
+
+        let sentinel: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'pruned_native_keel_bot_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        assert_eq!(sentinel.as_deref(), Some("1"));
+        Ok(())
+    }
+
+    #[test]
+    fn prune_native_keel_bot_deletes_empty_shells_and_drops_mascot_tables() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let conn = store.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+            // Simulate a DB where `thread_flags` has never been lazily created and legacy mascot tables exist
+            conn.execute_batch(
+                r#"
+                DROP TABLE IF EXISTS thread_flags;
+                CREATE TABLE mascot_insight_cache (id INTEGER PRIMARY KEY, summary TEXT);
+                CREATE TABLE mascot_adaptation_history (id TEXT PRIMARY KEY, title TEXT);
+                "#,
+            )?;
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel",
+                Some("bot-chat-empty"),
+                1,
+                0,
+            )?;
+            insert_raw_thread(
+                &conn,
+                "bot-chat-empty",
+                "Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                "2026-01-11T09:00:00Z",
+            )?;
+            insert_raw_thread(
+                &conn,
+                "bot-chat-secondary-empty",
+                "Keel · 新对话",
+                Some("bot"),
+                Some("@keel"),
+                "   ",
+                "2026-01-11T09:05:00Z",
+            )?;
+            insert_raw_thread(
+                &conn,
+                "bot-direct:keel-native-mascot",
+                "Keel",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                "2026-01-11T09:10:00Z",
+            )?;
+            // Also seed queue rows for the empty shell to verify full cleanup
+            conn.execute(
+                "INSERT INTO thread_queue_state (thread_id, queue_seq, updated_at) VALUES ('bot-chat-empty', 1, '2026-01-11T09:00:00Z')",
+                [],
+            )?;
+            // Unrelated regular thread must survive untouched
+            insert_raw_thread(
+                &conn,
+                "thr-normal-keep",
+                "Regular Chat",
+                Some("user"),
+                None,
+                "[]",
+                "2026-01-11T10:00:00Z",
+            )?;
+        }
+
+        let upgraded = Store::open_in_dir(data_dir)?;
+        assert!(upgraded.list_shared_bots()?.is_empty());
+        assert!(upgraded.get_thread("bot-chat-empty")?.is_none());
+        assert!(upgraded.get_thread("bot-chat-secondary-empty")?.is_none());
+        assert!(upgraded.get_thread("bot-direct:keel-native-mascot")?.is_none());
+        assert!(upgraded.get_thread("thr-normal-keep")?.is_some());
+
+        let conn = upgraded.lock_conn()?;
+        let raw_bot_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM shared_bots", [], |r| r.get(0))?;
+        assert_eq!(raw_bot_count, 0);
+        let flag_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM thread_flags", [], |r| r.get(0))?;
+        assert_eq!(flag_count, 0, "deleted empty shells must not leave orphan thread_flags");
+        let queue_state_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM thread_queue_state WHERE thread_id = 'bot-chat-empty'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(queue_state_count, 0);
+        let mascot_tables: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('mascot_insight_cache', 'mascot_adaptation_history')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(mascot_tables, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_native_keel_bot_archives_non_empty_history_without_mutating_updated_at() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        let original_updated_at = "2026-01-15T08:30:00Z";
+        let sample_stream = serde_json::json!([
+            {"kind": "user", "id": "u1", "time": "08:30", "text": "hello keel"},
+            {"kind": "assistant", "id": "a1", "time": "08:30", "text": "hi there"}
+        ])
+        .to_string();
+
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let conn = store.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+            // Drop thread_flags to prove migration creates it before archiving on fresh DBs
+            conn.execute_batch("DROP TABLE IF EXISTS thread_flags;")?;
+
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel",
+                Some("thr-keel-legacy-json"),
+                1,
+                0,
+            )?;
+            // 1. Thread with messages in legacy stream_json
+            insert_raw_thread(
+                &conn,
+                "thr-keel-legacy-json",
+                "Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                &sample_stream,
+                original_updated_at,
+            )?;
+            // 2. Thread with empty stream_json but normalized rows in thread_messages
+            insert_raw_thread(
+                &conn,
+                "thr-keel-normalized",
+                "Keel · 新对话",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                original_updated_at,
+            )?;
+            conn.execute(
+                r#"
+                INSERT INTO thread_messages (id, thread_id, seq, payload_json, created_at)
+                VALUES ('m1', 'thr-keel-normalized', 1, '{"kind":"user","id":"u1","time":"08:30","text":"hi"}', ?1)
+                "#,
+                params![original_updated_at],
+            )?;
+        }
+
+        let upgraded = Store::open_in_dir(data_dir.clone())?;
+        assert!(upgraded.list_shared_bots()?.is_empty());
+
+        for tid in ["thr-keel-legacy-json", "thr-keel-normalized"] {
+            let thread = upgraded
+                .get_thread(tid)?
+                .unwrap_or_else(|| panic!("non-empty thread {tid} must be preserved"));
+            assert_eq!(thread.thread_source, None, "thread_source must be cleared");
+            assert_eq!(
+                thread.delegated_agent_handle, None,
+                "delegated_agent_handle must be cleared"
+            );
+
+            let conn = upgraded.lock_conn()?;
+            let updated_at: String = conn.query_row(
+                "SELECT updated_at FROM threads WHERE id = ?1",
+                params![tid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                updated_at, original_updated_at,
+                "migration must not mutate threads.updated_at"
+            );
+            let archived: i64 = conn.query_row(
+                "SELECT archived FROM thread_flags WHERE thread_id = ?1",
+                params![tid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(archived, 1, "non-empty thread {tid} must be archived");
+        }
+
+        let flags = crate::commands::search_export::list_thread_flags_in_dir(&data_dir)
+            .map_err(|e| anyhow!(e))?;
+        assert_eq!(flags.len(), 2);
+        assert!(flags.iter().all(|f| f.archived && !f.pinned));
+        Ok(())
+    }
+
+    #[test]
+    fn prune_native_keel_bot_preserves_user_custom_keel_bot_and_its_threads() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let conn = store.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+
+            // User-created custom `@keel` bot (is_native = 0) alongside native fallback (`@keel-native`)
+            insert_raw_shared_bot(
+                &conn,
+                "bot-user-1",
+                "My Custom Keel",
+                "@keel",
+                Some("thr-user-keel"),
+                0,
+                0,
+            )?;
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel-native",
+                Some("thr-native-empty"),
+                1,
+                0,
+            )?;
+
+            // Empty shell thread owned by user custom `@keel` + secondary unbound chat for custom `@keel`
+            insert_raw_thread(
+                &conn,
+                "thr-user-keel",
+                "My Custom Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                "2026-01-12T10:00:00Z",
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-user-keel-extra",
+                "My Custom Keel · 新对话",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                "2026-01-12T10:05:00Z",
+            )?;
+            // Empty shell thread owned by native `@keel-native`
+            insert_raw_thread(
+                &conn,
+                "thr-native-empty",
+                "Keel (@keel-native)",
+                Some("bot"),
+                Some("@keel-native"),
+                "[]",
+                "2026-01-12T10:10:00Z",
+            )?;
+        }
+
+        let upgraded = Store::open_in_dir(data_dir.clone())?;
+        let bots = upgraded.list_shared_bots()?;
+        assert_eq!(bots.len(), 1);
+        assert_eq!(bots[0].id, "bot-user-1");
+        assert_eq!(bots[0].handle, "@keel");
+        assert!(!bots[0].is_native);
+
+        // Native empty thread removed; both user custom `@keel` threads completely intact and unarchived
+        assert!(upgraded.get_thread("thr-native-empty")?.is_none());
+        for tid in ["thr-user-keel", "thr-user-keel-extra"] {
+            let t = upgraded
+                .get_thread(tid)?
+                .unwrap_or_else(|| panic!("custom @keel thread {tid} must be preserved"));
+            assert_eq!(t.thread_source.as_deref(), Some("bot"));
+            assert_eq!(t.delegated_agent_handle.as_deref(), Some("@keel"));
+        }
+        let flags = crate::commands::search_export::list_thread_flags_in_dir(&data_dir)
+            .map_err(|e| anyhow!(e))?;
+        assert!(
+            flags.is_empty(),
+            "user custom @keel threads must not be archived: {flags:?}"
+        );
+
+        // Custom `@keel` bot supports promotion to supervisor and normal deletion
+        let promoted = upgraded.upsert_shared_bot(UpsertSharedBotRequest {
+            id: Some("bot-user-1".into()),
+            name: "My Custom Keel".into(),
+            handle: "@keel".into(),
+            description: Some("Updated".into()),
+            host_node_id: Some("local".into()),
+            host_node_name: Some("MacBook".into()),
+            engine: "AGY".into(),
+            model_id: None,
+            effort: None,
+            schedule_cron: None,
+            status: Some("online".into()),
+            scope_summary: None,
+            thread_id: Some("thr-user-keel".into()),
+            last_run_at: None,
+            last_summary: None,
+            is_supervisor: Some(true),
+        })?;
+        assert!(!promoted.is_native);
+        assert!(promoted.is_supervisor);
+        assert!(upgraded.delete_shared_bot("bot-user-1")?);
+        assert!(upgraded.list_shared_bots()?.is_empty());
+
+        // Extreme case-variant collision (`@Keel` custom vs `@keel` native) + pre-existing `thread_flags`
+        {
+            let conn = upgraded.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+            insert_raw_shared_bot(
+                &conn,
+                "bot-user-case",
+                "User Case Keel",
+                "@Keel",
+                Some("thr-user-case"),
+                0,
+                0,
+            )?;
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel",
+                Some("thr-native-pinned"),
+                1,
+                0,
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-user-case",
+                "User Case Keel (@Keel)",
+                Some("bot"),
+                Some("@Keel"),
+                "[]",
+                "2026-01-13T10:00:00Z",
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-user-case-extra",
+                "User Case Keel · 新对话",
+                Some("bot"),
+                Some("@Keel"),
+                "[]",
+                "2026-01-13T10:05:00Z",
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-native-pinned",
+                "Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                r#"[{"kind":"user","id":"u1","time":"10:00","text":"pinned history"}]"#,
+                "2026-01-13T10:10:00Z",
+            )?;
+            conn.execute(
+                "INSERT INTO thread_flags (thread_id, pinned, archived, updated_at) VALUES ('thr-native-pinned', 1, 0, '2026-01-13T10:10:00Z')",
+                [],
+            )?;
+        }
+
+        let reopened = Store::open_in_dir(data_dir.clone())?;
+        let bots_case = reopened.list_shared_bots()?;
+        assert_eq!(bots_case.len(), 1);
+        assert_eq!(bots_case[0].id, "bot-user-case");
+        assert!(reopened.get_thread("thr-user-case")?.is_some());
+        assert!(reopened.get_thread("thr-user-case-extra")?.is_some());
+        let archived_pinned = reopened
+            .get_thread("thr-native-pinned")?
+            .expect("non-empty native thread must be kept and archived");
+        assert_eq!(archived_pinned.thread_source, None);
+        assert_eq!(archived_pinned.delegated_agent_handle, None);
+        let flags_case = crate::commands::search_export::list_thread_flags_in_dir(&data_dir)
+            .map_err(|e| anyhow!(e))?;
+        let pinned_flag = flags_case
+            .iter()
+            .find(|f| f.thread_id == "thr-native-pinned")
+            .expect("pre-existing thread_flags row must be updated on conflict");
+        assert!(pinned_flag.archived, "ON CONFLICT must set archived = 1");
+        assert!(pinned_flag.pinned, "ON CONFLICT must preserve existing pinned = 1");
+        Ok(())
+    }
+
+    #[test]
+    fn prune_native_keel_bot_is_idempotent_across_repeated_opens_and_never_reseeds() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        let sample_stream = serde_json::json!([
+            {"kind": "user", "id": "u1", "time": "10:00", "text": "ping"}
+        ])
+        .to_string();
+
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let conn = store.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel",
+                Some("thr-native-hist"),
+                1,
+                0,
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-native-hist",
+                "Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                &sample_stream,
+                "2026-01-20T10:00:00Z",
+            )?;
+        }
+
+        // Open 3 times consecutively -> idempotent, never resurrects native bot
+        for round in 0..3 {
+            let s = Store::open_in_dir(data_dir.clone())?;
+            assert!(
+                s.list_shared_bots()?.is_empty(),
+                "round {round}: native bot must not resurrect"
+            );
+            assert!(
+                s.get_shared_bot("keel-native-mascot")?.is_none(),
+                "round {round}: get_shared_bot must not resurrect native bot"
+            );
+            let hist = s.get_thread("thr-native-hist")?.expect("history kept");
+            assert_eq!(hist.thread_source, None);
+            assert_eq!(hist.delegated_agent_handle, None);
+        }
+
+        // Creating a new custom `@keel` bot after migration survives subsequent reopens untouched
+        {
+            let s = Store::open_in_dir(data_dir.clone())?;
+            let created = s.upsert_shared_bot(UpsertSharedBotRequest {
+                id: None,
+                name: "User Keel".into(),
+                handle: "@keel".into(),
+                description: None,
+                host_node_id: Some("local".into()),
+                host_node_name: Some("Local".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: None,
+                scope_summary: None,
+                thread_id: None,
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(true),
+            })?;
+            assert!(!created.is_native);
+            assert!(created.is_supervisor);
+        }
+
+        let reopened = Store::open_in_dir(data_dir)?;
+        let bots = reopened.list_shared_bots()?;
+        assert_eq!(bots.len(), 1);
+        assert_eq!(bots[0].handle, "@keel");
+        assert!(!bots[0].is_native);
+        assert!(bots[0].is_supervisor);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_native_bot_todos_remain_readable_after_pruning() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel");
+        let todo_id: String;
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let outcome = store.bot_todo_create(crate::types::CreateBotTodoParams {
+                bot_id: "keel-native-mascot".into(),
+                bot_handle: "@keel".into(),
+                bot_name: "Keel".into(),
+                thread_id: "thr-legacy-keel".into(),
+                repo_id: None,
+                title: "Legacy native bot todo".into(),
+                acceptance_criteria: "Still readable after native bot removal".into(),
+                status: None,
+                priority: Some("P2".into()),
+                created_by: Some("bot".into()),
+                actor_id: None,
+                actor_name: Some("Keel".into()),
+                actor_handle: Some("@keel".into()),
+                initial_body: None,
+                child_thread_id: None,
+                question_set_id: None,
+                client_op_id: None,
+                firewall_tainted: false,
+            })?;
+            todo_id = outcome.detail.todo.id.clone();
+
+            let conn = store.lock_conn()?;
+            reset_prune_native_migration_sentinel(&conn)?;
+            insert_raw_shared_bot(
+                &conn,
+                "keel-native-mascot",
+                "Keel",
+                "@keel",
+                Some("thr-legacy-keel"),
+                1,
+                0,
+            )?;
+            insert_raw_thread(
+                &conn,
+                "thr-legacy-keel",
+                "Keel (@keel)",
+                Some("bot"),
+                Some("@keel"),
+                "[]",
+                "2026-01-21T10:00:00Z",
+            )?;
+        }
+
+        let upgraded = Store::open_in_dir(data_dir)?;
+        assert!(upgraded.list_shared_bots()?.is_empty());
+
+        let listed =
+            upgraded.bot_todo_list(crate::types::ListBotTodosParams::default())?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, todo_id);
+        assert_eq!(listed[0].bot_id, "keel-native-mascot");
+
+        let detail = upgraded
+            .bot_todo_get_detail(&todo_id, None)?
+            .expect("legacy bot_todo detail must remain readable");
+        assert_eq!(detail.todo.title, "Legacy native bot todo");
+        assert!(!detail.activities.is_empty());
         Ok(())
     }
 }

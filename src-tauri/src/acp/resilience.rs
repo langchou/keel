@@ -2172,8 +2172,33 @@ pub fn build_engine_handoff_context(
                 author,
                 text,
                 badge,
+                tool_calls,
                 ..
             } => {
+                let clean = crate::acp::sanitize::sanitize_assistant_text(text);
+                let trimmed = clean.trim();
+                let tool_outputs: Vec<keel_sync::ToolOutputItem> = tool_calls
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|tc| {
+                        let output = match (tc.target.as_deref(), tc.summary.as_deref()) {
+                            (Some(t), Some(s)) => format!("{t} -> {s}"),
+                            (Some(t), None) => t.to_string(),
+                            (None, Some(s)) => s.to_string(),
+                            (None, None) => String::new(),
+                        };
+                        keel_sync::ToolOutputItem {
+                            call_id: tc.id.clone(),
+                            tool_name: tc.tool_name.clone(),
+                            status: tc.status.clone(),
+                            output,
+                        }
+                    })
+                    .collect();
+                if trimmed.is_empty() && tool_outputs.is_empty() {
+                    continue;
+                }
                 assistant_turns += 1;
                 turn_seq += 1;
                 let role = match author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -2181,14 +2206,15 @@ pub fn build_engine_handoff_context(
                     None => format!("assistant:{}", engine.as_str()),
                 };
                 let content = match badge.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(b) => format!("[{b}]\n{}", text.trim()),
-                    None => text.trim().to_string(),
+                    Some(b) if !trimmed.is_empty() => format!("[{b}]\n{trimmed}"),
+                    Some(b) => format!("[{b}]"),
+                    None => trimmed.to_string(),
                 };
                 all_turns.push(VerbatimTurn {
                     turn_index: turn_seq,
                     role,
                     content,
-                    tool_outputs: Vec::new(),
+                    tool_outputs,
                 });
             }
             StreamItem::PlanProposal {
@@ -2474,6 +2500,7 @@ pub fn build_interrupted_stream_item_for_engine(
         text: body,
         thought: cleaned_thought,
         thought_sec: None,
+        tool_calls: None,
         artifact_id: None,
         artifact_ids: None,
         memory_refs: None,
@@ -2608,6 +2635,7 @@ mod tests {
                     text: "Drafted AcpTurnError classifier and auth prober.".to_string(),
                     thought: None,
                     thought_sec: None,
+                    tool_calls: None,
                     artifact_id: None,
                     artifact_ids: None,
                     memory_refs: None,
@@ -2989,6 +3017,7 @@ mod tests {
                 text: format!("Reply {i}: {big_payload}"),
                 thought: None,
                 thought_sec: None,
+                tool_calls: None,
                 artifact_id: None,
                 artifact_ids: None,
                 memory_refs: None,

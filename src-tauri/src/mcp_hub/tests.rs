@@ -522,7 +522,7 @@ async fn test_mcp_hub_http_health_list_and_all_eight_tools() {
     let info = hub.start().await.unwrap();
     assert!(info.running);
     assert!(info.port > 0);
-    assert_eq!(info.tools.len(), 35);
+    assert_eq!(info.tools.len(), 31);
     let port = info.port;
 
     // GET /health
@@ -531,7 +531,7 @@ async fn test_mcp_hub_http_health_list_and_all_eight_tools() {
     let health_json: Value = serde_json::from_str(&health_body).unwrap();
     assert_eq!(health_json["status"], "ok");
     assert_eq!(health_json["service"], "keel-orchestrator-mcp");
-    assert_eq!(health_json["tools"].as_array().unwrap().len(), 35);
+    assert_eq!(health_json["tools"].as_array().unwrap().len(), 31);
 
     // MCP server/discover (used by real `agy acp` HTTP MCP probing)
     let (status, disc_resp) = rpc_call(
@@ -623,10 +623,6 @@ async fn test_mcp_hub_http_health_list_and_all_eight_tools() {
             "keel_mesh_open_tunnel",
             "keel_mesh_create_enroll_ticket",
             "ask_user_questions",
-            "keel_user_profile_snapshot",
-            "keel_apply_adaptation",
-            "keel_undo_adaptation",
-            "keel_create_bot_from_preset",
             "list_workspaces",
             "list_bots",
             "list_active_tasks",
@@ -3867,28 +3863,11 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
     swarm_thread.swarm_goal = Some("Parallel refactor".to_string());
     store.save_thread(&swarm_thread).unwrap();
 
-    // Ensure native `@keel` mascot bot is seeded and bound to its own chat thread
-    let bots = store.list_shared_bots().unwrap();
-    let mascot_bot = bots
-        .iter()
-        .find(|b| b.id == crate::mascot::NATIVE_MASCOT_BOT_ID)
-        .expect("native @keel mascot bot must be seeded");
-    let mascot_tid = mascot_bot
-        .thread_id
-        .clone()
-        .unwrap_or_else(|| "thr-keel-mascot-explicit".to_string());
-    if mascot_bot.thread_id.is_none() {
-        let mut t = store
-            .create_thread(crate::types::CreateThreadRequest {
-                id: Some(mascot_tid.clone()),
-                slug: "keel-mascot".to_string(),
-                repo: "global".to_string(),
-                ..Default::default()
-            })
-            .unwrap();
-        t.delegated_agent_handle = Some("@keel".to_string());
-        store.save_thread(&t).unwrap();
-    }
+    // Fresh store must have zero pre-seeded bots
+    assert!(
+        store.list_shared_bots().unwrap().is_empty(),
+        "fresh store must not seed native @keel bot"
+    );
 
     let sink = Arc::new(RecordingSink::new());
     let acp = Arc::new(AcpRouter::new(store_api.clone(), sink.clone()));
@@ -3915,10 +3894,10 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
         (tools_val, names, bytes)
     }
 
-    // 1. `thread_id == None` preserves ALL 35 tools (5 removed browser_* tools excluded)
+    // 1. `thread_id == None` preserves ALL 31 tools (4 retired mascot tools & 5 browser_* tools excluded)
     let (_, all_names, all_bytes) = fetch_tools(port, None).await;
     assert_eq!(all_names.len(), TOOL_NAMES.len());
-    assert_eq!(all_names.len(), 35);
+    assert_eq!(all_names.len(), 31);
 
     // 2. Normal single-agent chat -> lean 6-tool core (~80% payload reduction, single roster, no volatile models brief)
     let (normal_val, normal_names, normal_bytes) = fetch_tools(port, Some(&normal_thread.id)).await;
@@ -3949,23 +3928,7 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
         "volatile cached_models_brief must not be embedded in tool schemas"
     );
 
-    // 3. `@keel` mascot thread -> 8 tools (4 core + 4 mascot)
-    let (_, mascot_names, _) = fetch_tools(port, Some(&mascot_tid)).await;
-    assert_eq!(
-        mascot_names,
-        vec![
-            "artifact_publish",
-            "memory_query",
-            "memory_remember",
-            "ask_user_questions",
-            "keel_user_profile_snapshot",
-            "keel_apply_adaptation",
-            "keel_undo_adaptation",
-            "keel_create_bot_from_preset",
-        ]
-    );
-
-    // 4. Delegated subagent -> 5 tools (4 core + ask_parent)
+    // 3. Delegated subagent -> 5 tools (4 core + ask_parent)
     let (_, sub_names, _) = fetch_tools(port, Some(&subagent_thread.id)).await;
     assert_eq!(
         sub_names,
@@ -3978,7 +3941,7 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
         ]
     );
 
-    // 5. Swarm thread -> 12 tools (4 core + 6 swarm DAG + agent_search + request_human_decision), single roster
+    // 4. Swarm thread -> 12 tools (4 core + 6 swarm DAG + agent_search + request_human_decision), single roster
     let (swarm_val, swarm_names, _) = fetch_tools(port, Some(&swarm_thread.id)).await;
     assert_eq!(swarm_names.len(), 12);
     assert!(swarm_names.contains(&"dispatch_task".to_string()));
@@ -3992,9 +3955,7 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
         "compact roster must appear exactly ONCE in swarm tools/list"
     );
 
-    // 6. Ephemeral utility threads -> 0 tools
-    let (_, eph_mascot_names, _) = fetch_tools(port, Some("mascot::analyze::123")).await;
-    assert!(eph_mascot_names.is_empty());
+    // 5. Ephemeral utility threads -> 0 tools
     let (_, eph_title_names, _) = fetch_tools(port, Some("titlegen::abc")).await;
     assert!(eph_title_names.is_empty());
 
@@ -4038,17 +3999,82 @@ async fn test_scoped_tools_list_by_thread_context_and_unrestricted_execute() {
     assert_eq!(call_status, 200);
     assert_eq!(call_resp["result"]["structuredContent"]["count"], 1);
 
-    // 9. Removed embedded-browser `browser_*` tools must never appear in tools/list or execute
+    // 9. Removed embedded-browser `browser_*` and retired `keel_*` mascot tools must never appear in tools/list or execute
     for removed in [
         "browser_navigate",
         "browser_snapshot_dom",
         "browser_console_logs",
         "browser_network_errors",
         "browser_click_or_type",
+        "keel_user_profile_snapshot",
+        "keel_apply_adaptation",
+        "keel_undo_adaptation",
+        "keel_create_bot_from_preset",
     ] {
         assert!(!all_names.iter().any(|n| n == removed));
         assert!(!normal_names.iter().any(|n| n == removed));
     }
+    let (removed_mascot_status, removed_mascot_resp) = rpc_call(
+        port,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "keel_user_profile_snapshot",
+                "arguments": {}
+            }
+        }),
+        Some(&normal_thread.id),
+    )
+    .await;
+    assert_eq!(removed_mascot_status, 200);
+    assert!(removed_mascot_resp["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("unknown MCP tool"));
+
+    // 10. User-created custom `@keel` bot gets normal specialist tools (including `bot_todo`), NOT retired mascot tools
+    let custom_keel_thread = store
+        .create_thread(crate::types::CreateThreadRequest {
+            id: Some("thr-custom-keel-bot".to_string()),
+            slug: "Custom Keel".to_string(),
+            repo: "global".to_string(),
+            thread_source: Some("bot".to_string()),
+            delegated_agent_handle: Some("@keel".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .upsert_shared_bot(crate::types::UpsertSharedBotRequest {
+            id: None,
+            name: "Custom Keel Specialist".into(),
+            handle: "@keel".into(),
+            description: Some("User-created specialist using @keel handle".into()),
+            host_node_id: Some("local".into()),
+            host_node_name: Some("Local".into()),
+            engine: "AGY".into(),
+            model_id: None,
+            effort: None,
+            schedule_cron: None,
+            status: Some("online".into()),
+            scope_summary: None,
+            thread_id: Some(custom_keel_thread.id.clone()),
+            last_run_at: None,
+            last_summary: None,
+            is_supervisor: Some(false),
+        })
+        .unwrap();
+    let (_, custom_keel_names, _) = fetch_tools(port, Some(&custom_keel_thread.id)).await;
+    assert!(
+        custom_keel_names.contains(&"bot_todo".to_string()),
+        "custom @keel bot must receive bot_todo: {custom_keel_names:?}"
+    );
+    assert!(
+        !custom_keel_names.contains(&"keel_user_profile_snapshot".to_string()),
+        "custom @keel bot must not receive retired mascot tools: {custom_keel_names:?}"
+    );
+
     let (removed_status, removed_resp) = rpc_call(
         port,
         json!({
@@ -4501,7 +4527,7 @@ for line in sys.stdin:
         "list_workspaces must include registered alpha repo: {ws_json}"
     );
 
-    // 3. `list_bots` returns `@reviewer`, excluding native `@keel` and calling supervisor `@chief`
+    // 3. `list_bots` returns `@reviewer`, excluding calling supervisor `@chief` (and no phantom `@keel`)
     let (bots_status, bots_resp) = rpc_call(
         port,
         json!({

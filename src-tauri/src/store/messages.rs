@@ -824,6 +824,7 @@ mod tests {
             text: text.to_string(),
             thought: None,
             thought_sec: None,
+            tool_calls: None,
             artifact_id: None,
             artifact_ids: None,
             memory_refs: None,

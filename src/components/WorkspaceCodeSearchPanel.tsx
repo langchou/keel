@@ -16,7 +16,7 @@ import {
   SearchX,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import '../styles/orca-polish-search.css';
 

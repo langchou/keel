@@ -4,7 +4,7 @@ import {
   ChevronDown,
   GitBranch,
   ShieldCheck,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   matchesSearchQuery,
   useExtSettings,
@@ -67,7 +67,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
           <form className="ks-row column" onSubmit={handleSaveBranch}>
             <div className="ks-row-copy">
               <div className="ks-row-title-line">
-                <GitBranch size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                <GitBranch size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                 <span className="ks-row-label">默认基准分支</span>
               </div>
               <span className="ks-row-desc">
@@ -84,7 +84,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
                 aria-label="默认基准分支"
               />
               <button type="submit" className="btn primary sm">
-                <Check size={13} strokeWidth={1.7} trigger="none" />
+                <Check size={13} strokeWidth={1.7} />
                 <span>保存</span>
               </button>
             </div>
@@ -129,7 +129,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
                 <option value="sibling">同级兄弟目录 (../&lt;repo&gt;-wt)</option>
               </select>
               <span className="ks-native-select-chev" aria-hidden="true">
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               </span>
             </div>
           </div>
@@ -149,7 +149,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
           <div className="ks-row">
             <div className="ks-row-copy">
               <div className="ks-row-title-line">
-                <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" trigger="none" />
+                <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" />
                 <span className="ks-row-label">脏工作树零破坏保护（禁止 git reset --hard）</span>
               </div>
               <span className="ks-row-desc">
@@ -185,7 +185,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
                 aria-label="Shadow WIP 隐藏引用命名空间"
               />
               <button type="submit" className="btn secondary sm">
-                <Check size={13} strokeWidth={1.7} trigger="none" />
+                <Check size={13} strokeWidth={1.7} />
                 <span>保存前缀</span>
               </button>
             </div>
@@ -241,7 +241,7 @@ export function GitWorktreeSection({ searchQuery = '', onNotify }: GitWorktreeSe
                   <option value={30}>30 天</option>
                 </select>
                 <span className="ks-native-select-chev" aria-hidden="true">
-                  <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                  <ChevronDown size={13} strokeWidth={1.6} />
                 </span>
               </div>
             </div>

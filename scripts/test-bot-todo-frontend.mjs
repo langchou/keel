@@ -24,6 +24,7 @@ import {
   resolveRightStageExpandAction,
   resolveSmartRightStageTab,
   resolveTodoActorAvatar,
+  resolveTodoActorMonogram,
   resolveTodoStageTabIndicator,
   shouldClearSelectedTodoOnDecisionExpand,
   shouldHydrateLiveSnapshot,
@@ -327,7 +328,7 @@ test('todo panel polish helpers: lightweight events, long legacy delegation clam
   const bots = [
     { id: 'bot-chief-1', handle: '@chief', name: '研发主管' },
     { id: 'bot-dev-2', handle: '@dev-lead', name: '研发调度官' },
-    { id: 'bot-keel-native', handle: '@keel', name: 'Keel', isNative: true },
+    { id: 'bot-user-keel', handle: '@keel', name: 'Keel' },
   ];
   assert.deepEqual(
     resolveTodoActorAvatar({
@@ -356,7 +357,7 @@ test('todo panel polish helpers: lightweight events, long legacy delegation clam
       actorName: 'Keel',
       bots,
     }),
-    { kind: 'native_bot', seed: 'bot-keel-native' },
+    { kind: 'bot', seed: 'bot-user-keel' },
   );
   assert.deepEqual(
     resolveTodoActorAvatar({
@@ -365,7 +366,17 @@ test('todo panel polish helpers: lightweight events, long legacy delegation clam
       actorHandle: '@keel',
       actorName: 'Keel',
     }),
-    { kind: 'native_bot', seed: 'keel-native-mascot' },
+    { kind: 'bot', seed: 'keel-native-mascot' },
+  );
+  assert.deepEqual(
+    resolveTodoActorAvatar({
+      actorKind: 'bot',
+      actorId: null,
+      actorHandle: '@keel',
+      actorName: 'Keel',
+      bots: [],
+    }),
+    { kind: 'bot', seed: 'keel' },
   );
   assert.deepEqual(
     resolveTodoActorAvatar({ actorKind: 'user', actorName: '你', bots }),
@@ -374,6 +385,70 @@ test('todo panel polish helpers: lightweight events, long legacy delegation clam
   assert.deepEqual(
     resolveTodoActorAvatar({ actorKind: 'system', actorName: '子任务', bots }),
     { kind: 'system', seed: '子任务' },
+  );
+
+  // Monogram resolution preserves deterministic seed while surfacing handle label & supervisor flag
+  const botsWithSupervisor = [
+    { id: 'bot-chief-1', handle: '@chief', name: '研发主管', isSupervisor: true },
+    { id: 'bot-dev-2', handle: '@dev-lead', name: '研发调度官', isSupervisor: false },
+  ];
+  assert.deepEqual(
+    resolveTodoActorMonogram({
+      actorKind: 'bot',
+      actorId: 'bot-chief-1',
+      actorHandle: '@chief',
+      actorName: '研发主管',
+      bots: botsWithSupervisor,
+    }),
+    { kind: 'bot', seed: 'bot-chief-1', label: '@chief', isSupervisor: true },
+  );
+  assert.deepEqual(
+    resolveTodoActorMonogram({
+      actorKind: 'bot',
+      actorId: 'bot-dev-2',
+      actorHandle: '@dev-lead',
+      actorName: '研发调度官',
+      bots: botsWithSupervisor,
+    }),
+    { kind: 'bot', seed: 'bot-dev-2', label: '@dev-lead', isSupervisor: false },
+  );
+  // Fallback bot ID / handle also preserves supervisor status symmetrically when actor has no independent identity
+  assert.deepEqual(
+    resolveTodoActorMonogram({
+      actorKind: 'bot',
+      actorId: null,
+      actorHandle: null,
+      actorName: null,
+      fallbackBotId: 'bot-chief-1',
+      fallbackBotHandle: '@chief',
+      bots: botsWithSupervisor,
+    }),
+    { kind: 'bot', seed: 'bot-chief-1', label: '@chief', isSupervisor: true },
+  );
+  // Retired legacy @keel or unregistered Bot activity under a supervisor Todo must NOT be hijacked by owner fallback
+  assert.deepEqual(
+    resolveTodoActorMonogram({
+      actorKind: 'bot',
+      actorId: 'keel-native-mascot',
+      actorHandle: '@keel',
+      actorName: 'Keel',
+      fallbackBotId: 'bot-chief-1',
+      fallbackBotHandle: '@chief',
+      bots: botsWithSupervisor,
+    }),
+    { kind: 'bot', seed: 'keel-native-mascot', label: '@keel', isSupervisor: false },
+  );
+  assert.deepEqual(
+    resolveTodoActorMonogram({
+      actorKind: 'bot',
+      actorId: null,
+      actorHandle: '@qa-bot',
+      actorName: 'QA 助手',
+      fallbackBotId: 'bot-chief-1',
+      fallbackBotHandle: '@chief',
+      bots: botsWithSupervisor,
+    }),
+    { kind: 'bot', seed: 'qa-bot', label: '@qa-bot', isSupervisor: false },
   );
 
   // RightStage subthread tab auto-surfacing with dismissal & cleanup
@@ -490,8 +565,10 @@ test('todo panel polish helpers: lightweight events, long legacy delegation clam
 test('todo panel UI polish structural invariants (avatars, Markdown AC, heading downgrade, clean placeholder, subthread sync)', () => {
   const panelSrc = fs.readFileSync('src/components/BotTodoStagePanel.tsx', 'utf8');
   assert.ok(
-    panelSrc.includes('KeelDinoAvatar') && panelSrc.includes('TodoActorAvatar'),
-    'BotTodoStagePanel must render Bot/User avatars via TodoActorAvatar & KeelDinoAvatar',
+    panelSrc.includes('EntityMonogram') &&
+      panelSrc.includes('TodoActorAvatar') &&
+      !panelSrc.includes('KeelDinoAvatar'),
+    'BotTodoStagePanel must render Bot/User avatars via TodoActorAvatar & EntityMonogram (zero KeelDinoAvatar)',
   );
   assert.ok(
     panelSrc.includes('className="bt-meta-value bt-meta-ac"') &&
@@ -1026,38 +1103,16 @@ test('structural invariants: pending-decision tab badge, quick filter, collapsed
     todoCss.includes('.bt-stage-decision-pill') &&
       todoCss.includes('.bt-filter-pill-decision.has-pending') &&
       todoCss.includes('.stage-toggle-btn.has-pending-decision') &&
-      todoCss.includes('.stage-panel.stage-closed .bt-stage-decision-dot') &&
-      todoCss.includes('.bt-stage-decision-dot,\n  .bt-filter-decision-dot,\n  .stage-toggle-badge.warn'),
-    'bot-todo-orca.css must style pending-decision pills/badges, pause collapsed animations, and honor prefers-reduced-motion',
+      todoCss.includes('.bt-stage-decision-dot') &&
+      todoCss.includes('.bt-filter-decision-dot') &&
+      todoCss.includes('.stage-toggle-badge.warn'),
+    'bot-todo-orca.css must style static pending-decision pills, dots, and badges',
   );
-  // Zero continuous box-shadow paint churn in new pending-decision keyframes
-  const extractKeyframeBlock = (css, name) => {
-    const start = css.indexOf(`@keyframes ${name}`);
-    assert.ok(start >= 0, `expected @keyframes ${name}`);
-    let depth = 0;
-    let started = false;
-    for (let i = start; i < css.length; i += 1) {
-      if (css[i] === '{') {
-        depth += 1;
-        started = true;
-      } else if (css[i] === '}') {
-        depth -= 1;
-        if (started && depth === 0) {
-          return css.slice(start, i + 1);
-        }
-      }
-    }
-    return css.slice(start);
-  };
+  // Zero idle infinite pulse/breathe animations in bot-todo-orca.css (Wave 1-C)
   assert.equal(
-    extractKeyframeBlock(todoCss, 'bt-decision-pulse').includes('box-shadow'),
+    /bt-decision-pulse|bt-badge-breathe|bt-live-pulse|infinite/.test(todoCss),
     false,
-    'bot-todo-orca.css bt-decision-pulse keyframe must use GPU-composited opacity/transform only',
-  );
-  assert.equal(
-    extractKeyframeBlock(todoCss, 'bt-badge-breathe').includes('box-shadow'),
-    false,
-    'bot-todo-orca.css bt-badge-breathe keyframe must use GPU-composited opacity/transform only',
+    'bot-todo-orca.css must keep pending-decision/live dots strictly static with zero infinite CSS animations',
   );
 
   const sidebarCss = fs.readFileSync('src/styles/sidebar-orca.css', 'utf8');
@@ -1068,8 +1123,8 @@ test('structural invariants: pending-decision tab badge, quick filter, collapsed
     'sidebar-orca.css must style Bot/thread/rail pending-decision indicators',
   );
   assert.equal(
-    extractKeyframeBlock(sidebarCss, 'sb-decision-pulse').includes('box-shadow'),
+    /sb-decision-pulse|sb-bot-live-pulse|sb-bot-halo|infinite/.test(sidebarCss),
     false,
-    'sidebar-orca.css sb-decision-pulse keyframe must use GPU-composited opacity/transform only',
+    'sidebar-orca.css must keep Bot/decision indicators strictly static with zero infinite CSS animations',
   );
 });

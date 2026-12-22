@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Check } from 'kubai-icons-react/line';
+import { Check } from 'lucide-react';
 import type { BotModelChoice } from '../data/botTemplates';
 import type { EngineId } from '../types/ipc';
 import { ModelLogo } from './VendorLogo';
@@ -34,7 +34,7 @@ const BotModelRow = memo(function BotModelRow({
           )}
         </span>
       </span>
-      {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />}
+      {active && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />}
     </button>
   );
 });
@@ -94,7 +94,7 @@ export const BotModelList = memo(function BotModelList({
         >
           <span className="bots-popover-row-title">沿用主机默认模型</span>
           {!normalizedSelected && (
-            <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />
+            <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />
           )}
         </button>
       )}

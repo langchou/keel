@@ -6,7 +6,7 @@ import {
   FileCode,
   Folder,
   Terminal,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { AppSettings, RuntimeDiagnostics } from '../../types/ipc';
 import {
   matchesSearchQuery,
@@ -157,7 +157,7 @@ export function GeneralSection({
                 aria-label="默认工作区根目录"
               />
               <button type="submit" className="btn secondary sm">
-                <Check size={13} strokeWidth={1.7} trigger="none" />
+                <Check size={13} strokeWidth={1.7} />
                 <span>保存目录</span>
               </button>
             </div>
@@ -166,7 +166,7 @@ export function GeneralSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Terminal size={15} strokeWidth={1.6} trigger="none" />
+                <Terminal size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <span className="ks-row-label">内置终端默认 Shell</span>
@@ -191,7 +191,7 @@ export function GeneralSection({
                 <option value="pwsh">PowerShell (pwsh)</option>
               </select>
               <span className="ks-native-select-chev" aria-hidden="true">
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               </span>
             </div>
           </div>
@@ -209,7 +209,7 @@ export function GeneralSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <FileCode size={15} strokeWidth={1.6} trigger="none" />
+                <FileCode size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <span className="ks-row-label">配置文件</span>
@@ -223,7 +223,7 @@ export function GeneralSection({
               className="btn ghost xs"
               onClick={() => copyPath(configPath, '配置文件路径')}
             >
-              <Copy size={12} strokeWidth={1.6} trigger="none" />
+              <Copy size={12} strokeWidth={1.6} />
               <span>复制</span>
             </button>
           </div>
@@ -231,7 +231,7 @@ export function GeneralSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Folder size={15} strokeWidth={1.6} trigger="none" />
+                <Folder size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <span className="ks-row-label">数据目录 (KEEL_DATA_DIR)</span>
@@ -245,7 +245,7 @@ export function GeneralSection({
               className="btn ghost xs"
               onClick={() => copyPath(dataDir, '数据目录路径')}
             >
-              <Copy size={12} strokeWidth={1.6} trigger="none" />
+              <Copy size={12} strokeWidth={1.6} />
               <span>复制</span>
             </button>
           </div>

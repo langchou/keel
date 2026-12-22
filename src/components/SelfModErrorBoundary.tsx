@@ -1,5 +1,5 @@
 import React from 'react';
-import { CircleAlert, Copy, Inspect, RotateCw, Wrench } from 'kubai-icons-react/line';
+import { CircleAlert, Copy, Inspect, RotateCw, Wrench } from 'lucide-react';
 import { pushFrontendError } from '../lib/frontendErrorStore';
 import { ipc } from '../lib/ipc';
 import '../styles/self-debug.css';
@@ -99,7 +99,7 @@ export class SelfModErrorBoundary extends React.Component<
         <div className="selfmod-crash-card">
           <div className="selfmod-crash-head">
             <span className="selfmod-crash-icon">
-              <CircleAlert size={18} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />
+              <CircleAlert size={18} strokeWidth={1.6} color="var(--danger-ink)" />
             </span>
             <div className="selfmod-crash-titles">
               <h1>界面渲染已由安全网拦截</h1>
@@ -120,19 +120,19 @@ export class SelfModErrorBoundary extends React.Component<
 
           <div className="selfmod-crash-actions">
             <button type="button" className="btn primary sm" onClick={this.handleRetry}>
-              <Wrench size={13} strokeWidth={1.6} trigger="none" />
+              <Wrench size={13} strokeWidth={1.6} />
               <span>重试渲染</span>
             </button>
             <button type="button" className="btn secondary sm" onClick={this.handleReload}>
-              <RotateCw size={13} strokeWidth={1.6} trigger="none" />
+              <RotateCw size={13} strokeWidth={1.6} />
               <span>刷新界面</span>
             </button>
             <button type="button" className="btn ghost sm" onClick={this.handleCopy}>
-              <Copy size={13} strokeWidth={1.6} trigger="none" />
+              <Copy size={13} strokeWidth={1.6} />
               <span>{copied ? '已复制报错' : '复制报错给智能体'}</span>
             </button>
             <button type="button" className="btn ghost sm" onClick={this.handleDevtools}>
-              <Inspect size={13} strokeWidth={1.6} trigger="none" />
+              <Inspect size={13} strokeWidth={1.6} />
               <span>DevTools</span>
             </button>
           </div>

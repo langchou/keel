@@ -14,6 +14,13 @@ use std::time::{Duration, Instant};
 /// Hard recursion ceiling: root/supervisor (0) -> worker (1) -> helper (2); depth >= 2 cannot fan out further.
 pub const MAX_DELEGATION_DEPTH: usize = 2;
 
+fn safe_repo_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()
+        && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(trimmed)))
+    .then(|| trimmed.to_string())
+}
+
 #[derive(Debug, Clone)]
 pub enum ChildWakeKind {
     Done,
@@ -358,7 +365,7 @@ impl SwarmRuntime {
                     .as_deref()
                     .is_some_and(|h| h.eq_ignore_ascii_case(&b.handle))
         });
-        let parent_is_supervisor = parent_bot.is_some_and(|b| b.is_supervisor && !b.is_native);
+        let parent_is_supervisor = parent_bot.is_some_and(|b| b.is_supervisor);
 
         // Self-delegation guardrail: never allow a bot/supervisor to delegate recursively to itself
         if let Some(ref target_handle) = delegated_agent_handle {
@@ -541,7 +548,7 @@ impl SwarmRuntime {
             {
                 ("global-space".to_string(), None, None)
             } else if let Some(matched) = find_registered_repo(&registered_repos, raw_repo) {
-                let p = (!matched.path.trim().is_empty()).then(|| matched.path.clone());
+                let p = safe_repo_path(&matched.path);
                 (matched.id.clone(), Some(matched.name.clone()), p)
             } else {
                 bail!(
@@ -560,12 +567,12 @@ impl SwarmRuntime {
                 None
             };
             if let Some(matched) = single_bound {
-                let p = (!matched.path.trim().is_empty()).then(|| matched.path.clone());
+                let p = safe_repo_path(&matched.path);
                 (matched.id.clone(), Some(matched.name.clone()), p)
             } else {
                 let inherited_path = self
                     .resolve_thread_repo_path(&parent_id, None)
-                    .or_else(|| parent.worktree_path.clone());
+                    .or_else(|| parent.worktree_path.as_deref().and_then(safe_repo_path));
                 let inherited_name = registered_repos
                     .iter()
                     .find(|r| r.id == parent.repo)
@@ -575,7 +582,7 @@ impl SwarmRuntime {
         } else {
             let inherited_path = self
                 .resolve_thread_repo_path(&parent_id, None)
-                .or_else(|| parent.worktree_path.clone());
+                .or_else(|| parent.worktree_path.as_deref().and_then(safe_repo_path));
             let inherited_name = registered_repos
                 .iter()
                 .find(|r| r.id == parent.repo)
@@ -890,7 +897,8 @@ impl SwarmRuntime {
             .unwrap_or(EngineId::Agy);
         let cwd = initial_child
             .worktree_path
-            .clone()
+            .as_deref()
+            .and_then(safe_repo_path)
             .or_else(|| self.resolve_thread_repo_path(&child_thread_id, None));
 
         let prompt_req = AcpPromptRequest {
@@ -1646,7 +1654,7 @@ impl SwarmRuntime {
 
         let repo_path = self
             .resolve_thread_repo_path(&source_id, None)
-            .or_else(|| source.worktree_path.clone());
+            .or_else(|| source.worktree_path.as_deref().and_then(safe_repo_path));
         let is_git_repo = repo_path
             .as_deref()
             .map(|p| Path::new(p).join(".git").exists())
@@ -1898,7 +1906,8 @@ impl SwarmRuntime {
             let parent_engine = self.resolve_ready_engine(parent.acp_engine, Some(&parent)).await;
             let parent_cwd = parent
                 .worktree_path
-                .clone()
+                .as_deref()
+                .and_then(safe_repo_path)
                 .or_else(|| self.resolve_thread_repo_path(&parent_thread_id, None));
 
             let remaining_children: Vec<ProjectRun> = self

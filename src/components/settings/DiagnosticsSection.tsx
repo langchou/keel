@@ -11,7 +11,7 @@ import {
   Radio,
   Rocket,
   Terminal,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { AppSettings, McpHubInfo, RuntimeDiagnostics } from '../../types/ipc';
 import { CollapseRegion } from '../motion/CollapseRegion';
 
@@ -71,7 +71,7 @@ export function DiagnosticsSection({
           <div className="diag-head-row">
             <div className="diag-head-ident">
               <span className="agent-plate">
-                <Bug size={15} strokeWidth={1.6} trigger="none" />
+                <Bug size={15} strokeWidth={1.6} />
               </span>
               <div className="diag-head-copy">
                 <div className="diag-head-title-line">
@@ -93,9 +93,9 @@ export function DiagnosticsSection({
               onClick={() => void onLaunchSelfDebug()}
             >
               {launchingSelfDebug ? (
-                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
               ) : (
-                <Rocket size={13} strokeWidth={1.6} trigger="none" />
+                <Rocket size={13} strokeWidth={1.6} />
               )}
               <span>{launchingSelfDebug ? '启动中…' : '启动隔离自举实例'}</span>
             </button>
@@ -105,7 +105,7 @@ export function DiagnosticsSection({
               className="btn secondary sm"
               onClick={() => void onToggleDevtools()}
             >
-              <Inspect size={13} strokeWidth={1.6} trigger="none" />
+              <Inspect size={13} strokeWidth={1.6} />
               <span>打开 DevTools</span>
               <kbd className="kbd">{devtoolsShortcut}</kbd>
             </button>
@@ -116,7 +116,7 @@ export function DiagnosticsSection({
                 className="btn secondary sm"
                 onClick={onOpenSelfModPanel}
               >
-                <Bug size={13} strokeWidth={1.6} trigger="none" />
+                <Bug size={13} strokeWidth={1.6} />
                 <span>右栏实时调试</span>
               </button>
             )}
@@ -125,9 +125,9 @@ export function DiagnosticsSection({
           {launchBanner && (
             <div className={`diag-launch-banner ${launchBanner.tone}`}>
               {launchBanner.tone === 'ok' ? (
-                <CircleCheck size={14} strokeWidth={1.6} trigger="none" />
+                <CircleCheck size={14} strokeWidth={1.6} />
               ) : (
-                <CircleAlert size={14} strokeWidth={1.6} trigger="none" />
+                <CircleAlert size={14} strokeWidth={1.6} />
               )}
               <span>{launchBanner.text}</span>
             </div>
@@ -225,14 +225,14 @@ export function DiagnosticsSection({
               onClick={() => setSessionsOpen((v) => !v)}
             >
               <span className="diag-collapsible-left">
-                <Terminal size={13} strokeWidth={1.6} trigger="none" />
+                <Terminal size={13} strokeWidth={1.6} />
                 <span>活跃 ACP / PTY 会话表</span>
                 <span className="tag mono">{activeSessionCount}</span>
               </span>
               {sessionsOpen ? (
-                <ChevronUp size={14} strokeWidth={1.6} trigger="none" />
+                <ChevronUp size={14} strokeWidth={1.6} />
               ) : (
-                <ChevronDown size={14} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={14} strokeWidth={1.6} />
               )}
             </button>
 
@@ -292,14 +292,14 @@ export function DiagnosticsSection({
               onClick={() => setLogsOpen((v) => !v)}
             >
               <span className="diag-collapsible-left">
-                <Radio size={13} strokeWidth={1.6} trigger="none" />
+                <Radio size={13} strokeWidth={1.6} />
                 <span>Rust 内核与协议日志</span>
                 <span className="tag mono">{diagnostics?.recentLogs.length ?? 0} 条</span>
               </span>
               {logsOpen ? (
-                <ChevronUp size={14} strokeWidth={1.6} trigger="none" />
+                <ChevronUp size={14} strokeWidth={1.6} />
               ) : (
-                <ChevronDown size={14} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={14} strokeWidth={1.6} />
               )}
             </button>
 

@@ -15,7 +15,7 @@ import {
   Trash,
   TriangleAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { FAST_EXIT, SPRING_SMOOTH } from '../lib/motion';
 import type { DiffFile, DiffLine, EngineId, GitDiffResponse } from '../types/ipc';
@@ -753,7 +753,7 @@ export function SwarmWorkerInspector({
               title="关闭 (Esc)"
               onClick={onClose}
             >
-              <X size={14} strokeWidth={1.75} trigger="none" />
+              <X size={14} strokeWidth={1.75} />
             </button>
           </div>
 
@@ -768,7 +768,7 @@ export function SwarmWorkerInspector({
 
             {effectiveBranch && (
               <span className="ois-inspector-badge mono" title={`分支：${effectiveBranch}`}>
-                <GitBranch size={12} strokeWidth={1.7} trigger="none" />
+                <GitBranch size={12} strokeWidth={1.7} />
                 <span>{effectiveBranch}</span>
               </span>
             )}
@@ -809,7 +809,7 @@ export function SwarmWorkerInspector({
 
           {worktreePath && (
             <div className="ois-inspector-path-row">
-              <FolderGit size={12} strokeWidth={1.7} trigger="none" />
+              <FolderGit size={12} strokeWidth={1.7} />
               <span className="ois-inspector-path-text" title={worktreePath}>
                 {worktreePath}
               </span>
@@ -823,12 +823,12 @@ export function SwarmWorkerInspector({
               >
                 {copiedPath === 'worktree' ? (
                   <>
-                    <Check size={11} strokeWidth={1.9} trigger="none" />
+                    <Check size={11} strokeWidth={1.9} />
                     <span>已复制</span>
                   </>
                 ) : (
                   <>
-                    <Copy size={11} strokeWidth={1.7} trigger="none" />
+                    <Copy size={11} strokeWidth={1.7} />
                     <span>复制路径</span>
                   </>
                 )}
@@ -853,7 +853,7 @@ export function SwarmWorkerInspector({
                 />
               )}
               <span className="ois-inspector-tab-inner">
-                <FileDiff size={12} strokeWidth={1.75} trigger="none" />
+                <FileDiff size={12} strokeWidth={1.75} />
                 <span className="ois-tabular">专属 Diff ({diffBundle.files.length})</span>
               </span>
             </button>
@@ -872,7 +872,7 @@ export function SwarmWorkerInspector({
                 />
               )}
               <span className="ois-inspector-tab-inner">
-                <MessageSquare size={12} strokeWidth={1.75} trigger="none" />
+                <MessageSquare size={12} strokeWidth={1.75} />
                 <span className="ois-tabular">
                   工作区日志 / 留言
                   {relevantPosts.length + combinedLogs.length > 0
@@ -904,7 +904,6 @@ export function SwarmWorkerInspector({
                 <RotateCw
                   size={12}
                   strokeWidth={1.75}
-                  trigger="none"
                   className={diffLoading ? 'ois-spin' : undefined}
                 />
               </button>
@@ -917,12 +916,12 @@ export function SwarmWorkerInspector({
             <div className="ois-diff-layout">
               {diffLoading ? (
                 <div className="ois-state-box">
-                  <LoaderCircle size={18} strokeWidth={1.7} trigger="none" className="ois-spin" />
+                  <LoaderCircle size={18} strokeWidth={1.7} className="ois-spin" />
                   <span>正在加载工作区 Diff…</span>
                 </div>
               ) : diffError ? (
                 <div className="ois-state-box">
-                  <CircleAlert size={18} strokeWidth={1.6} trigger="none" />
+                  <CircleAlert size={18} strokeWidth={1.6} />
                   <span>{diffError}</span>
                   {worktreePath && onLoadWorkerDiff && (
                     <button
@@ -932,14 +931,14 @@ export function SwarmWorkerInspector({
                         void loadDiff(worktreePath);
                       }}
                     >
-                      <RotateCw size={11} strokeWidth={1.8} trigger="none" />
+                      <RotateCw size={11} strokeWidth={1.8} />
                       <span>重试</span>
                     </button>
                   )}
                 </div>
               ) : diffBundle.files.length === 0 ? (
                 <div className="ois-state-box">
-                  <FileDiff size={18} strokeWidth={1.5} trigger="none" />
+                  <FileDiff size={18} strokeWidth={1.5} />
                   <span>
                     {worktreePath
                       ? '该 Worktree 暂无未提交或分支改动'
@@ -995,9 +994,9 @@ export function SwarmWorkerInspector({
                             onClick={() => handleCopy('file', activeFile.path)}
                           >
                             {copiedPath === 'file' ? (
-                              <Check size={11} strokeWidth={1.9} trigger="none" />
+                              <Check size={11} strokeWidth={1.9} />
                             ) : (
-                              <Copy size={11} strokeWidth={1.7} trigger="none" />
+                              <Copy size={11} strokeWidth={1.7} />
                             )}
                           </button>
                         </div>
@@ -1060,7 +1059,7 @@ export function SwarmWorkerInspector({
               <section className="ois-inbox-section" aria-label="留言板记录">
                 <div className="ois-inbox-sec-head">
                   <span className="ois-inbox-sec-title">
-                    <MessageSquare size={12} strokeWidth={1.8} trigger="none" />
+                    <MessageSquare size={12} strokeWidth={1.8} />
                     <span>留言板动态</span>
                     <span className="ois-inbox-sec-count">{relevantPosts.length}</span>
                   </span>
@@ -1105,7 +1104,7 @@ export function SwarmWorkerInspector({
               <section className="ois-inbox-section" aria-label="工作区日志">
                 <div className="ois-inbox-sec-head">
                   <span className="ois-inbox-sec-title">
-                    <Terminal size={12} strokeWidth={1.8} trigger="none" />
+                    <Terminal size={12} strokeWidth={1.8} />
                     <span>工作区输出日志</span>
                     <span className="ois-inbox-sec-count">{combinedLogs.length}</span>
                   </span>
@@ -1137,9 +1136,9 @@ export function SwarmWorkerInspector({
               className={`ois-inspector-feedback tone-${actionFeedback.tone}`}
             >
               {actionFeedback.tone === 'ok' ? (
-                <CircleCheck size={13} strokeWidth={1.8} trigger="none" />
+                <CircleCheck size={13} strokeWidth={1.8} />
               ) : (
-                <CircleAlert size={13} strokeWidth={1.8} trigger="none" />
+                <CircleAlert size={13} strokeWidth={1.8} />
               )}
               <span>{actionFeedback.text}</span>
             </div>
@@ -1161,9 +1160,9 @@ export function SwarmWorkerInspector({
                   }}
                 >
                   {runningAction === 'merge' ? (
-                    <LoaderCircle size={11} strokeWidth={1.8} trigger="none" className="ois-spin" />
+                    <LoaderCircle size={11} strokeWidth={1.8} className="ois-spin" />
                   ) : (
-                    <GitMerge size={11} strokeWidth={1.8} trigger="none" />
+                    <GitMerge size={11} strokeWidth={1.8} />
                   )}
                   <span>确认合并</span>
                 </button>
@@ -1182,7 +1181,7 @@ export function SwarmWorkerInspector({
           {pendingConfirm === 'discard' && (
             <div className="ois-inspector-confirm-bar tone-danger" role="alert">
               <div className="ois-inspector-confirm-copy">
-                <TriangleAlert size={12} strokeWidth={1.8} trigger="none" />{' '}
+                <TriangleAlert size={12} strokeWidth={1.8} />{' '}
                 将永久丢弃未提交改动并移除该 Worktree，无法撤销。确认继续？
               </div>
               <div className="ois-inspector-confirm-btns">
@@ -1195,9 +1194,9 @@ export function SwarmWorkerInspector({
                   }}
                 >
                   {runningAction === 'discard' ? (
-                    <LoaderCircle size={11} strokeWidth={1.8} trigger="none" className="ois-spin" />
+                    <LoaderCircle size={11} strokeWidth={1.8} className="ois-spin" />
                   ) : (
-                    <Trash size={11} strokeWidth={1.8} trigger="none" />
+                    <Trash size={11} strokeWidth={1.8} />
                   )}
                   <span>确认丢弃并清理</span>
                 </button>
@@ -1228,7 +1227,7 @@ export function SwarmWorkerInspector({
                 setPendingConfirm((prev) => (prev === 'merge' ? null : 'merge'));
               }}
             >
-              <GitMerge size={12} strokeWidth={1.75} trigger="none" />
+              <GitMerge size={12} strokeWidth={1.75} />
               <span>合并回主干</span>
             </button>
 
@@ -1248,7 +1247,7 @@ export function SwarmWorkerInspector({
                 setPendingConfirm((prev) => (prev === 'discard' ? null : 'discard'));
               }}
             >
-              <Trash size={12} strokeWidth={1.75} trigger="none" />
+              <Trash size={12} strokeWidth={1.75} />
               <span>丢弃并清理 Worktree</span>
             </button>
           </div>

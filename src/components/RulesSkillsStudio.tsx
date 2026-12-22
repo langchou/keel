@@ -15,7 +15,7 @@ import {
   Trash,
   Webhook,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { SlidingIndicator } from './motion/SlidingIndicator';
 import '../styles/terminal-rules-orca.css';
@@ -706,7 +706,7 @@ export function RulesSkillsStudio({
         <div className="rsh-empty">
           {activeTab === 'skills' ? (
             <>
-              <Sparkles size={24} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+              <Sparkles size={24} strokeWidth={1.5} color="var(--ink-muted)" />
               <div className="rsh-empty-title">
                 {skills.length === 0 ? '尚未发现已安装的 Skill 技能包' : '选择左侧技能以查看或编辑 SKILL.md'}
               </div>
@@ -718,7 +718,7 @@ export function RulesSkillsStudio({
             </>
           ) : (
             <>
-              <BookOpen size={24} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+              <BookOpen size={24} strokeWidth={1.5} color="var(--ink-muted)" />
               <div className="rsh-empty-title">
                 {rules.length === 0 ? '当前工作区暂无指令规则文件' : '选择左侧规则文件开始编辑'}
               </div>
@@ -735,7 +735,7 @@ export function RulesSkillsStudio({
                     className="rsh-preset-chip"
                     onClick={() => openCreateRuleForm(preset)}
                   >
-                    <Plus size={11} strokeWidth={1.8} trigger="none" />
+                    <Plus size={11} strokeWidth={1.8} />
                     <span className="mono">{preset.label}</span>
                   </button>
                 ))}
@@ -753,7 +753,7 @@ export function RulesSkillsStudio({
         <div className="rsh-editor-head">
           <div className="rsh-editor-ident">
             <div className="rsh-editor-title-row">
-              <FileText size={14} strokeWidth={1.7} color="var(--ink-secondary)" trigger="none" />
+              <FileText size={14} strokeWidth={1.7} color="var(--ink-secondary)" />
               <span className="rsh-editor-filename">{activeDocMeta.name}</span>
               <span className={`rsh-scope-tag ${activeDocMeta.scope}`}>
                 {activeDocMeta.scope === 'workspace' ? '当前仓库' : '全局'}
@@ -765,7 +765,7 @@ export function RulesSkillsStudio({
                 </span>
               ) : justSavedAt ? (
                 <span className="rsh-saved-pill">
-                  <Check size={11} strokeWidth={2} trigger="none" />
+                  <Check size={11} strokeWidth={2} />
                   <span>已保存</span>
                 </span>
               ) : null}
@@ -778,7 +778,7 @@ export function RulesSkillsStudio({
               title={`点击复制完整路径：${activeDocMeta.path}`}
             >
               <span>{displayPath}</span>
-              <Copy size={10} strokeWidth={1.7} trigger="none" />
+              <Copy size={10} strokeWidth={1.7} />
             </button>
           </div>
 
@@ -802,7 +802,7 @@ export function RulesSkillsStudio({
               onClick={() => void handleSaveDocument()}
               title="保存更改 (⌘S)"
             >
-              <Save size={12} strokeWidth={1.7} trigger="none" />
+              <Save size={12} strokeWidth={1.7} />
               <span>{savingFile ? '保存中…' : '保存 (⌘S)'}</span>
             </button>
           </div>
@@ -903,9 +903,9 @@ export function RulesSkillsStudio({
           <h2 className="rsh-title">规则 · 技能 · Hooks</h2>
           <span className="rsh-repo-badge" title={repoPath || '全局作用域'}>
             {repoPath ? (
-              <FolderOpen size={11} strokeWidth={1.7} trigger="none" />
+              <FolderOpen size={11} strokeWidth={1.7} />
             ) : (
-              <Globe size={11} strokeWidth={1.7} trigger="none" />
+              <Globe size={11} strokeWidth={1.7} />
             )}
             <span>{repoName || (repoPath ? repoPath.split('/').pop() : '全局空间')}</span>
           </span>
@@ -940,7 +940,7 @@ export function RulesSkillsStudio({
                 }}
               >
                 {isActive && <SlidingIndicator layoutId="rsh-studio-seg" className="rsh-seg-pill" />}
-                <Icon size={12} strokeWidth={1.7} trigger="none" />
+                <Icon size={12} strokeWidth={1.7} />
                 <span>{seg.label}</span>
                 <span className="rsh-seg-count">{seg.count}</span>
               </button>
@@ -960,7 +960,6 @@ export function RulesSkillsStudio({
               size={12}
               strokeWidth={1.7}
               className={loading ? 'prm-spin' : undefined}
-              trigger="none"
             />
             <span>刷新</span>
           </button>
@@ -971,7 +970,7 @@ export function RulesSkillsStudio({
               className="btn primary sm"
               onClick={() => openCreateRuleForm()}
             >
-              <Plus size={12} strokeWidth={1.9} trigger="none" />
+              <Plus size={12} strokeWidth={1.9} />
               <span>新建规则</span>
             </button>
           )}
@@ -982,7 +981,7 @@ export function RulesSkillsStudio({
               className="btn primary sm"
               onClick={() => populateHookForm(null)}
             >
-              <Plus size={12} strokeWidth={1.9} trigger="none" />
+              <Plus size={12} strokeWidth={1.9} />
               <span>新建 Hook</span>
             </button>
           )}
@@ -995,7 +994,7 @@ export function RulesSkillsStudio({
               aria-label="关闭规则工作室"
               title="关闭"
             >
-              <X size={14} strokeWidth={1.7} trigger="none" />
+              <X size={14} strokeWidth={1.7} />
             </button>
           )}
         </div>
@@ -1007,7 +1006,7 @@ export function RulesSkillsStudio({
         <aside className="rsh-list-pane" aria-label="条目列表">
           <div className="rsh-list-tools">
             <div className="rsh-search-box">
-              <Search size={12} strokeWidth={1.7} color="var(--ink-muted)" trigger="none" />
+              <Search size={12} strokeWidth={1.7} color="var(--ink-muted)" />
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1028,7 +1027,7 @@ export function RulesSkillsStudio({
                   onClick={() => setSearchQuery('')}
                   aria-label="清空搜索"
                 >
-                  <X size={11} strokeWidth={1.8} trigger="none" />
+                  <X size={11} strokeWidth={1.8} />
                 </button>
               )}
             </div>
@@ -1070,7 +1069,7 @@ export function RulesSkillsStudio({
                         >
                           <div className="rsh-item-top">
                             <span className="rsh-item-title-wrap">
-                              <FileText size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                              <FileText size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                               <span className="rsh-item-name">{rule.name}</span>
                             </span>
                             {activeItem && isFileDirty && <span className="rsh-dirty-dot" title="未保存" />}
@@ -1100,7 +1099,7 @@ export function RulesSkillsStudio({
                         >
                           <div className="rsh-item-top">
                             <span className="rsh-item-title-wrap">
-                              <Globe size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                              <Globe size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                               <span className="rsh-item-name">{rule.name}</span>
                             </span>
                             {activeItem && isFileDirty && <span className="rsh-dirty-dot" title="未保存" />}
@@ -1143,7 +1142,7 @@ export function RulesSkillsStudio({
                         >
                           <div className="rsh-item-top">
                             <span className="rsh-item-title-wrap">
-                              <Sparkles size={13} strokeWidth={1.6} color="var(--accent-ink)" trigger="none" />
+                              <Sparkles size={13} strokeWidth={1.6} color="var(--accent-ink)" />
                               <span className="rsh-item-name">{skill.name}</span>
                             </span>
                             {activeItem && isFileDirty && <span className="rsh-dirty-dot" title="未保存" />}
@@ -1253,7 +1252,7 @@ export function RulesSkillsStudio({
                           setRuleBodyDraft(preset.template);
                         }}
                       >
-                        <FilePlus size={11} strokeWidth={1.7} trigger="none" />
+                        <FilePlus size={11} strokeWidth={1.7} />
                         <span className="mono">{preset.label}</span>
                       </button>
                     ))}
@@ -1326,7 +1325,7 @@ export function RulesSkillsStudio({
                       取消
                     </button>
                     <button type="submit" className="btn primary sm" disabled={savingFile}>
-                      <Check size={13} strokeWidth={1.8} trigger="none" />
+                      <Check size={13} strokeWidth={1.8} />
                       <span>{savingFile ? '创建中…' : '创建并保存'}</span>
                     </button>
                   </div>
@@ -1344,7 +1343,7 @@ export function RulesSkillsStudio({
             <div className="rsh-form-scroll">
               {!creatingHook && !selectedHookId ? (
                 <div className="rsh-empty">
-                  <Webhook size={24} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+                  <Webhook size={24} strokeWidth={1.5} color="var(--ink-muted)" />
                   <div className="rsh-empty-title">生命周期自动化 Hooks</div>
                   <div className="rsh-empty-desc">
                     在 <code className="mono">PreToolUse</code>、<code className="mono">PostToolUse</code> 或{' '}
@@ -1367,7 +1366,7 @@ export function RulesSkillsStudio({
                           setHookEnabledDraft(true);
                         }}
                       >
-                        <Plus size={11} strokeWidth={1.8} trigger="none" />
+                        <Plus size={11} strokeWidth={1.8} />
                         <span>{preset.label}</span>
                       </button>
                     ))}
@@ -1537,7 +1536,7 @@ export function RulesSkillsStudio({
                             className="btn ghost sm"
                             onClick={() => setConfirmDeleteHookId(selectedHookId)}
                           >
-                            <Trash size={12} strokeWidth={1.7} trigger="none" />
+                            <Trash size={12} strokeWidth={1.7} />
                             <span>删除 Hook</span>
                           </button>
                         )
@@ -1559,7 +1558,7 @@ export function RulesSkillsStudio({
                         className="btn primary sm"
                         disabled={!hookCommandDraft.trim() || savingHook}
                       >
-                        <Save size={12} strokeWidth={1.7} trigger="none" />
+                        <Save size={12} strokeWidth={1.7} />
                         <span>{savingHook ? '保存中…' : '保存 Hook (⌘S)'}</span>
                       </button>
                     </div>

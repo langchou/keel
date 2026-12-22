@@ -14,7 +14,7 @@ import {
   Sparkles,
   Terminal,
   Users,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type {
   DiffFile,
   EngineId,
@@ -973,41 +973,41 @@ function MentionItemIcon({ item }: { item: ComposerMentionItem }) {
   }
   switch (item.category) {
     case 'bot':
-      return <Bot size={14} strokeWidth={1.6} trigger="none" />;
+      return <Bot size={14} strokeWidth={1.6} />;
     case 'file':
-      return <FileCode size={14} strokeWidth={1.6} trigger="none" />;
+      return <FileCode size={14} strokeWidth={1.6} />;
     case 'folder':
-      return <Folder size={14} strokeWidth={1.6} trigger="none" />;
+      return <Folder size={14} strokeWidth={1.6} />;
     case 'diff':
-      return <FileDiff size={14} strokeWidth={1.6} trigger="none" />;
+      return <FileDiff size={14} strokeWidth={1.6} />;
     case 'commit':
-      return <GitCommit size={14} strokeWidth={1.6} trigger="none" />;
+      return <GitCommit size={14} strokeWidth={1.6} />;
     case 'terminal':
-      return <Terminal size={14} strokeWidth={1.6} trigger="none" />;
+      return <Terminal size={14} strokeWidth={1.6} />;
   }
 }
 
 function SlashItemIcon({ item }: { item: ComposerSlashItem }) {
   if (item.source === 'acp') {
-    return <Sparkles size={14} strokeWidth={1.6} trigger="none" />;
+    return <Sparkles size={14} strokeWidth={1.6} />;
   }
   switch (item.name.toLowerCase()) {
     case 'compact':
-      return <Shrink size={14} strokeWidth={1.6} trigger="none" />;
+      return <Shrink size={14} strokeWidth={1.6} />;
     case 'checkpoint':
-      return <History size={14} strokeWidth={1.6} trigger="none" />;
+      return <History size={14} strokeWidth={1.6} />;
     case 'review':
-      return <Search size={14} strokeWidth={1.6} trigger="none" />;
+      return <Search size={14} strokeWidth={1.6} />;
     case 'commit':
-      return <GitCommit size={14} strokeWidth={1.6} trigger="none" />;
+      return <GitCommit size={14} strokeWidth={1.6} />;
     case 'delegate':
-      return <GitFork size={14} strokeWidth={1.6} trigger="none" />;
+      return <GitFork size={14} strokeWidth={1.6} />;
     case 'handoff':
-      return <Forward size={14} strokeWidth={1.6} trigger="none" />;
+      return <Forward size={14} strokeWidth={1.6} />;
     case 'swarm':
-      return <Users size={14} strokeWidth={1.6} trigger="none" />;
+      return <Users size={14} strokeWidth={1.6} />;
     default:
-      return <Command size={14} strokeWidth={1.6} trigger="none" />;
+      return <Command size={14} strokeWidth={1.6} />;
   }
 }
 

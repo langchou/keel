@@ -19,7 +19,7 @@ import {
   Sliders,
   Smartphone,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   ARTIFACT_DESKTOP_BASE_WIDTH,
   ARTIFACT_MAX_INTRINSIC_WIDTH,
@@ -76,7 +76,7 @@ export function ArtifactThumb({ art }: { art: LivingArtifact }) {
         <div className="art-thumb-inner">
           <div className="th-ui-win">
             <div className="th-ui-bar">
-              <Sliders size={10} strokeWidth={1.6} trigger="none" />
+              <Sliders size={10} strokeWidth={1.6} />
               <span className="th-ui-title">{art.title}</span>
             </div>
             <div className="th-ui-row hi">
@@ -255,10 +255,10 @@ function generateArtifactBridgeNonce(): string {
 }
 
 function renderArtifactKindIcon(kind: LivingArtifact['kind'], size = 13): React.ReactNode {
-  if (kind === 'ui') return <Palette size={size} strokeWidth={1.65} trigger="none" />;
-  if (kind === 'image') return <Image size={size} strokeWidth={1.65} trigger="none" />;
-  if (kind === 'doc') return <FileText size={size} strokeWidth={1.65} trigger="none" />;
-  return <Layers size={size} strokeWidth={1.65} trigger="none" />;
+  if (kind === 'ui') return <Palette size={size} strokeWidth={1.65} />;
+  if (kind === 'image') return <Image size={size} strokeWidth={1.65} />;
+  if (kind === 'doc') return <FileText size={size} strokeWidth={1.65} />;
+  return <Layers size={size} strokeWidth={1.65} />;
 }
 
 function hasOpenGlobalModal(): boolean {
@@ -679,7 +679,7 @@ export function ArtifactStageWorkbench({
         .filter(Boolean)
         .join(' · ');
   const currentIcon = isViewingPlan ? (
-    <FileText size={13} strokeWidth={1.65} trigger="none" />
+    <FileText size={13} strokeWidth={1.65} />
   ) : currentArtifact ? (
     renderArtifactKindIcon(currentArtifact.kind, 13)
   ) : null;
@@ -776,7 +776,6 @@ export function ArtifactStageWorkbench({
                   size={12}
                   strokeWidth={1.7}
                   className={`artifact-switcher-chevron ${switcherOpen ? 'rotated' : ''}`}
-                  trigger="none"
                 />
               </button>
               <AnchoredPopover
@@ -803,11 +802,11 @@ export function ArtifactStageWorkbench({
                     }}
                   >
                     <span className="artifact-menu-item-left">
-                      <FileText size={13} strokeWidth={1.65} trigger="none" />
+                      <FileText size={13} strokeWidth={1.65} />
                       <span className="artifact-menu-item-title">执行方案 (Plan)</span>
                     </span>
                     <span className="artifact-menu-item-right">
-                      {isViewingPlan && <Check size={13} strokeWidth={1.8} trigger="none" />}
+                      {isViewingPlan && <Check size={13} strokeWidth={1.8} />}
                     </span>
                   </button>
                 )}
@@ -835,7 +834,7 @@ export function ArtifactStageWorkbench({
                         {art.version && (
                           <span className="artifact-identity-version">{art.version}</span>
                         )}
-                        {isActive && <Check size={13} strokeWidth={1.8} trigger="none" />}
+                        {isActive && <Check size={13} strokeWidth={1.8} />}
                       </span>
                     </button>
                   );
@@ -864,9 +863,9 @@ export function ArtifactStageWorkbench({
               aria-label="退出移动视口"
               onClick={() => onChangeMockupDevice('desktop')}
             >
-              <Smartphone size={11.5} strokeWidth={1.65} trigger="none" />
+              <Smartphone size={11.5} strokeWidth={1.65} />
               <span>{isCompactToolbar ? '390px' : '手机 390px'}</span>
-              <X size={11} strokeWidth={1.8} trigger="none" />
+              <X size={11} strokeWidth={1.8} />
             </button>
           )}
 
@@ -895,7 +894,7 @@ export function ArtifactStageWorkbench({
                 onClick={() => onChangeArtViewMode('preview')}
               >
                 {artViewMode === 'preview' && <SlidingIndicator layoutId="art-mode" />}
-                <Eye size={13.5} strokeWidth={1.65} trigger="none" />
+                <Eye size={13.5} strokeWidth={1.65} />
               </button>
               <button
                 type="button"
@@ -907,7 +906,7 @@ export function ArtifactStageWorkbench({
                 onClick={() => onChangeArtViewMode('source')}
               >
                 {artViewMode === 'source' && <SlidingIndicator layoutId="art-mode" />}
-                <Code size={13.5} strokeWidth={1.65} trigger="none" />
+                <Code size={13.5} strokeWidth={1.65} />
               </button>
             </div>
           )}
@@ -925,7 +924,7 @@ export function ArtifactStageWorkbench({
                 onClick={() => onOpenInBrowser(currentArtifact)}
               >
                 {openingInBrowser ? (
-                  <LoaderCircle size={14} strokeWidth={1.65} className="run-icon" trigger="none" />
+                  <LoaderCircle size={14} strokeWidth={1.65} className="run-icon" />
                 ) : (
                   <ExternalLink size={14} strokeWidth={1.65} />
                 )}
@@ -947,7 +946,7 @@ export function ArtifactStageWorkbench({
                   setMoreMenuOpen((prev) => !prev);
                 }}
               >
-                <MoreHorizontal size={14} strokeWidth={1.65} trigger="none" />
+                <MoreHorizontal size={14} strokeWidth={1.65} />
               </button>
               <AnchoredPopover
                 open={moreMenuOpen}
@@ -968,9 +967,9 @@ export function ArtifactStageWorkbench({
                   >
                     <span className="artifact-menu-item-left">
                       {effectiveDevice === 'mobile' ? (
-                        <Monitor size={13.5} strokeWidth={1.65} trigger="none" />
+                        <Monitor size={13.5} strokeWidth={1.65} />
                       ) : (
-                        <Smartphone size={13.5} strokeWidth={1.65} trigger="none" />
+                        <Smartphone size={13.5} strokeWidth={1.65} />
                       )}
                       <span className="artifact-menu-item-title">
                         {effectiveDevice === 'mobile'
@@ -997,7 +996,7 @@ export function ArtifactStageWorkbench({
                         <span className="artifact-menu-item-title">自适应缩放</span>
                       </span>
                       <span className="artifact-menu-item-right">
-                        {scaleMode === 'fit' && <Check size={13} strokeWidth={1.8} trigger="none" />}
+                        {scaleMode === 'fit' && <Check size={13} strokeWidth={1.8} />}
                       </span>
                     </button>
                     <button
@@ -1015,7 +1014,7 @@ export function ArtifactStageWorkbench({
                       </span>
                       <span className="artifact-menu-item-right">
                         {scaleMode === 'actual' && (
-                          <Check size={13} strokeWidth={1.8} trigger="none" />
+                          <Check size={13} strokeWidth={1.8} />
                         )}
                       </span>
                     </button>
@@ -1036,7 +1035,7 @@ export function ArtifactStageWorkbench({
                   }}
                 >
                   <span className="artifact-menu-item-left">
-                    <Copy size={13.5} strokeWidth={1.65} trigger="none" />
+                    <Copy size={13.5} strokeWidth={1.65} />
                     <span className="artifact-menu-item-title">复制源码</span>
                   </span>
                 </button>
@@ -1052,7 +1051,7 @@ export function ArtifactStageWorkbench({
                     }}
                   >
                     <span className="artifact-menu-item-left">
-                      <Download size={13.5} strokeWidth={1.65} trigger="none" />
+                      <Download size={13.5} strokeWidth={1.65} />
                       <span className="artifact-menu-item-title">
                         导出文件 ({exportExtLabel})
                       </span>

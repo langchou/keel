@@ -9,7 +9,7 @@ import {
   Server,
   Trash,
   Wrench,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { McpHubInfo } from '../../types/ipc';
 import { CollapseRegion } from '../motion/CollapseRegion';
 import {
@@ -165,7 +165,7 @@ export function McpHubSection({
             <div className="ks-section-title-row">
               <h3 className="ks-section-title">内置协同总线 (MCP Hub)</h3>
               <span className={`ks-count-pill ${mcpHub.running ? 'ok' : 'warn'}`}>
-                <Radio size={11} strokeWidth={1.7} trigger="none" />
+                <Radio size={11} strokeWidth={1.7} />
                 <span>{mcpHub.running ? '运行中' : '未启动'}</span>
               </span>
             </div>
@@ -179,7 +179,7 @@ export function McpHubSection({
           <div className="ks-row">
             <div className="ks-engine-head-left">
               <span className="ks-engine-tile">
-                <Server size={15} strokeWidth={1.6} trigger="none" />
+                <Server size={15} strokeWidth={1.6} />
               </span>
               <div className="ks-row-copy">
                 <div className="ks-row-title-line">
@@ -197,7 +197,7 @@ export function McpHubSection({
             <div className="ks-row-control">
               {mcpHub.url && (
                 <button type="button" className="btn ghost xs" onClick={copyUrl}>
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                   <span>复制端点</span>
                 </button>
               )}
@@ -210,7 +210,6 @@ export function McpHubSection({
                 <ChevronRight
                   size={12}
                   strokeWidth={1.8}
-                  trigger="none"
                   style={{
                     transform: toolsExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
                     transition: 'transform 160ms ease',
@@ -229,7 +228,7 @@ export function McpHubSection({
                   <div className="ks-tool-row" key={tool.name}>
                     <div className="ks-row-copy">
                       <div className="ks-row-title-line">
-                        <Wrench size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                        <Wrench size={12} strokeWidth={1.6} color="var(--ink-muted)" />
                         <span className="ks-tool-name">{tool.name}</span>
                         <span className="ks-count-pill">{tool.scope}</span>
                       </div>
@@ -285,7 +284,7 @@ export function McpHubSection({
             className="btn secondary xs"
             onClick={() => setAddingServer((v) => !v)}
           >
-            <Plus size={12} strokeWidth={1.6} trigger="none" />
+            <Plus size={12} strokeWidth={1.6} />
             <span>{addingServer ? '取消' : '添加服务器'}</span>
           </button>
         }
@@ -307,7 +306,7 @@ export function McpHubSection({
                     className="btn secondary xs"
                     onClick={() => addServer(preset)}
                   >
-                    <Plus size={11} strokeWidth={1.7} trigger="none" />
+                    <Plus size={11} strokeWidth={1.7} />
                     <span>{preset.name}</span>
                   </button>
                 ))}
@@ -318,7 +317,7 @@ export function McpHubSection({
               <div className="ks-row" key={srv.id}>
                 <div className="ks-engine-head-left">
                   <span className="ks-engine-tile">
-                    <Plug size={15} strokeWidth={1.6} trigger="none" />
+                    <Plug size={15} strokeWidth={1.6} />
                   </span>
                   <div className="ks-row-copy">
                     <div className="ks-row-title-line">
@@ -348,7 +347,7 @@ export function McpHubSection({
                     aria-label={`移除 ${srv.name}`}
                     onClick={() => removeServer(srv.id, srv.name)}
                   >
-                    <Trash size={13} strokeWidth={1.6} trigger="none" />
+                    <Trash size={13} strokeWidth={1.6} />
                   </button>
                 </div>
               </div>
@@ -430,7 +429,7 @@ export function McpHubSection({
                     取消
                   </button>
                   <button type="submit" className="btn primary sm">
-                    <Check size={13} strokeWidth={1.7} trigger="none" />
+                    <Check size={13} strokeWidth={1.7} />
                     <span>保存服务器</span>
                   </button>
                 </div>

@@ -6,12 +6,13 @@ import {
   CircleAlert,
   CircleCheck,
   CircleStop,
+  LoaderCircle,
   MessageCircleQuestion,
   Send,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
+import { sanitizeAssistantDisplayText } from '../lib/assistantSanitize';
 import { useImeGuard } from '../lib/ime';
 import type { ProjectRun, StreamItem } from '../types/ipc';
-import { ThinkingSpark } from './LiveStreamView';
 import { ENGINE_META, EngineLogo } from './VendorLogo';
 import '../styles/bot-todo-orca.css';
 
@@ -64,8 +65,9 @@ export const DelegationCard = React.memo(function DelegationCard({
     if (!stream || stream.length === 0) return '';
     for (let i = stream.length - 1; i >= 0; i -= 1) {
       const entry = stream[i];
-      if (entry.type === 'assistant' && entry.text?.trim()) {
-        return entry.text.trim();
+      if (entry.type === 'assistant') {
+        const clean = sanitizeAssistantDisplayText(entry.text ?? '').trim();
+        if (clean) return clean;
       }
     }
     return '';
@@ -170,9 +172,9 @@ export const DelegationCard = React.memo(function DelegationCard({
           }}
         >
           {summaryOpen ? (
-            <ChevronDown size={12} strokeWidth={1.8} trigger="none" />
+            <ChevronDown size={12} strokeWidth={1.8} />
           ) : (
-            <ChevronRight size={12} strokeWidth={1.8} trigger="none" />
+            <ChevronRight size={12} strokeWidth={1.8} />
           )}
         </button>
 
@@ -195,17 +197,17 @@ export const DelegationCard = React.memo(function DelegationCard({
 
           {isRunning ? (
             <span className="del-slim-status running">
-              <ThinkingSpark active />
+              <LoaderCircle size={11} strokeWidth={1.85} className="run-icon" aria-hidden="true" />
               <span>执行中</span>
             </span>
           ) : isWaitingReply ? (
             <span className="del-slim-status waiting">
-              <MessageCircleQuestion size={11} strokeWidth={1.7} trigger="none" />
+              <MessageCircleQuestion size={11} strokeWidth={1.7} />
               <span>待回复</span>
             </span>
           ) : isDone ? (
             <span className="del-slim-status done">
-              <CircleCheck size={11} strokeWidth={1.7} trigger="none" />
+              <CircleCheck size={11} strokeWidth={1.7} />
               <span>已完成{item.elapsed ? ` ${item.elapsed}` : ''}</span>
             </span>
           ) : isCancelled ? (
@@ -214,7 +216,7 @@ export const DelegationCard = React.memo(function DelegationCard({
             </span>
           ) : isFailed ? (
             <span className="del-slim-status failed">
-              <CircleAlert size={11} strokeWidth={1.7} trigger="none" />
+              <CircleAlert size={11} strokeWidth={1.7} />
               <span>需关注</span>
             </span>
           ) : (
@@ -234,11 +236,11 @@ export const DelegationCard = React.memo(function DelegationCard({
                 onCancelChild(item.childThreadId);
               }}
             >
-              <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+              <CircleStop size={12} strokeWidth={1.6} />
             </button>
           )}
 
-          <ArrowUpRight size={12} strokeWidth={1.7} className="del-slim-arrow" trigger="none" />
+          <ArrowUpRight size={12} strokeWidth={1.7} className="del-slim-arrow" />
         </div>
       </div>
 
@@ -258,7 +260,7 @@ export const DelegationCard = React.memo(function DelegationCard({
           onKeyDown={(e) => e.stopPropagation()}
         >
           <div className="del-question-head">
-            <MessageCircleQuestion size={12} strokeWidth={1.7} trigger="none" />
+            <MessageCircleQuestion size={12} strokeWidth={1.7} />
             <span className="del-question-label">子任务请求确认</span>
           </div>
           <div className="del-question-text">{questionText}</div>
@@ -300,7 +302,7 @@ export const DelegationCard = React.memo(function DelegationCard({
               disabled={replyBusy || !replyDraft.trim()}
               onClick={() => void handleReplySubmit(replyDraft)}
             >
-              <Send size={11} strokeWidth={1.7} trigger="none" />
+              <Send size={11} strokeWidth={1.7} />
               <span>{replyBusy ? '发送中' : '回复'}</span>
             </button>
           </div>

@@ -10,7 +10,7 @@ import {
   Terminal,
   Trash,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { DialogShell } from './motion/Overlays';
 import '../styles/orca-chat-craft.css';
@@ -304,16 +304,16 @@ export function expandSnippetsIntoPrompt(
 function SnippetKindIcon({ kind, size = 12 }: { kind: PastedSnippetKind; size?: number }) {
   switch (kind) {
     case 'json':
-      return <Braces size={size} strokeWidth={1.7} trigger="none" />;
+      return <Braces size={size} strokeWidth={1.7} />;
     case 'log':
-      return <Terminal size={size} strokeWidth={1.7} trigger="none" />;
+      return <Terminal size={size} strokeWidth={1.7} />;
     case 'code':
-      return <Code size={size} strokeWidth={1.7} trigger="none" />;
+      return <Code size={size} strokeWidth={1.7} />;
     case 'markdown':
-      return <FileText size={size} strokeWidth={1.7} trigger="none" />;
+      return <FileText size={size} strokeWidth={1.7} />;
     case 'text':
     default:
-      return <AlignLeft size={size} strokeWidth={1.7} trigger="none" />;
+      return <AlignLeft size={size} strokeWidth={1.7} />;
   }
 }
 
@@ -491,7 +491,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                     onExpandToDraft(snippet);
                   }}
                 >
-                  <CornerDownLeft size={11} strokeWidth={1.7} trigger="none" />
+                  <CornerDownLeft size={11} strokeWidth={1.7} />
                 </button>
                 <button
                   type="button"
@@ -504,7 +504,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                     onRemove(snippet.id);
                   }}
                 >
-                  <X size={11} strokeWidth={1.75} trigger="none" />
+                  <X size={11} strokeWidth={1.75} />
                 </button>
               </div>
             </div>
@@ -558,7 +558,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                 aria-label="关闭片段预览"
                 title="关闭"
               >
-                <X size={14} strokeWidth={1.7} trigger="none" />
+                <X size={14} strokeWidth={1.7} />
               </button>
             </div>
 
@@ -588,7 +588,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                   disabled={disabled}
                   onClick={handleRemoveFromModal}
                 >
-                  <Trash size={12} strokeWidth={1.65} trigger="none" />
+                  <Trash size={12} strokeWidth={1.65} />
                   <span>移除片段</span>
                 </button>
                 <button
@@ -598,12 +598,12 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                 >
                   {copiedModal ? (
                     <>
-                      <Check size={12} strokeWidth={1.75} trigger="none" />
+                      <Check size={12} strokeWidth={1.75} />
                       <span>已复制</span>
                     </>
                   ) : (
                     <>
-                      <Copy size={12} strokeWidth={1.6} trigger="none" />
+                      <Copy size={12} strokeWidth={1.6} />
                       <span>复制内容</span>
                     </>
                   )}
@@ -617,7 +617,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                   disabled={disabled}
                   onClick={handleExpandFromModal}
                 >
-                  <CornerDownLeft size={12} strokeWidth={1.7} trigger="none" />
+                  <CornerDownLeft size={12} strokeWidth={1.7} />
                   <span>展开到输入框</span>
                 </button>
 
@@ -629,7 +629,7 @@ export const PastedSnippetChips = React.memo(function PastedSnippetChips({
                     onClick={handleSaveEdit}
                     title="保存修改（⌘Enter）"
                   >
-                    <Check size={12} strokeWidth={1.8} trigger="none" />
+                    <Check size={12} strokeWidth={1.8} />
                     <span>保存修改</span>
                   </button>
                 )}

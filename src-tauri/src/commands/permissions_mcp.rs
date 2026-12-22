@@ -1819,6 +1819,7 @@ pub struct ExtendedAppSettings {
     pub terminal_shell: String,
     pub desktop_notifications_enabled: bool,
     pub keep_awake_while_running: bool,
+    /// Legacy field retained for v0.4.24 extended_settings JSON / rollback compatibility.
     #[serde(default = "default_true")]
     pub show_mascot_pet: bool,
 

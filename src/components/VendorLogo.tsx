@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cpu } from 'kubai-icons-react/line';
+import { Cpu } from 'lucide-react';
 import ampColorLogo from '@lobehub/icons-static-svg/icons/amp-color.svg';
 import antigravityColorLogo from '@lobehub/icons-static-svg/icons/antigravity-color.svg';
 import chatglmColorLogo from '@lobehub/icons-static-svg/icons/chatglm-color.svg';
@@ -311,7 +311,7 @@ export function ModelLogo({
   if (engine) {
     return <EngineLogo engine={engine} size={size} />;
   }
-  return <Cpu size={size} strokeWidth={1.6} trigger="none" />;
+  return <Cpu size={size} strokeWidth={1.6} />;
 }
 
 /**

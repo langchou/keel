@@ -714,16 +714,7 @@
   }
 
   .wcs-spin {
-    animation: wcs-rotate 0.85s linear infinite;
-  }
-
-  @keyframes wcs-rotate {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
+    animation: keel-spin 0.85s linear infinite;
   }
 
   /* =====================================================================

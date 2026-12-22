@@ -4,7 +4,6 @@ pub mod bot_scheduler;
 pub mod commands;
 pub mod diagnostics;
 pub mod extensions;
-pub mod mascot;
 pub mod mcp_hub;
 pub mod remote;
 pub mod security;
@@ -490,13 +489,6 @@ pub fn run() {
             commands::system_setup::system_setup_probe,
             commands::system_setup::system_open_permission_settings,
             commands::system_setup::system_relaunch_app,
-            // Native Pixel Mascot Bot 「Keel (@keel)」 Habit Analytics & Adaptation Engine
-            commands::mascot::mascot_get_dashboard,
-            commands::mascot::mascot_refresh_ai_insights,
-            commands::mascot::mascot_apply_suggestion,
-            commands::mascot::mascot_undo_adaptation,
-            commands::mascot::mascot_set_pet_visible,
-            commands::mascot::mascot_quick_create_bot,
             // Keel Account, Google OAuth Loopback & Zero-Knowledge Mesh Recovery Vault
             commands::account::account_get_state,
             commands::account::account_set_server_url,

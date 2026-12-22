@@ -7,7 +7,6 @@ pub mod extensions;
 pub mod file_explorer;
 pub mod forge_review;
 pub mod git_checkpoints;
-pub mod mascot;
 pub mod mesh;
 pub mod perf_store;
 pub mod permissions_mcp;

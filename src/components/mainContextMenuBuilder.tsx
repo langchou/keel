@@ -34,7 +34,8 @@ import {
   SquarePen,
   Terminal,
   Wrench,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
+import { sanitizeAssistantDisplayText } from '../lib/assistantSanitize';
 import type { StageTab, StreamItem, TurnCheckpointRecord } from '../types/ipc';
 import type { MainView } from './Sidebar';
 import {
@@ -426,13 +427,17 @@ export function buildMainContextMenuEntries(
     }
 
     if (matchedTurn && snapshot.turn) {
-      const turnText = 'text' in matchedTurn && typeof matchedTurn.text === 'string'
-        ? matchedTurn.text
-        : '';
+      const rawTurnText =
+        'text' in matchedTurn && typeof matchedTurn.text === 'string' ? matchedTurn.text : '';
+      const turnText =
+        matchedTurn.type === 'assistant'
+          ? sanitizeAssistantDisplayText(rawTurnText)
+          : rawTurnText;
+      const hasTurnText = turnText.trim().length > 0;
       entries.push({ kind: 'separator', id: 'turn-sep' });
 
       if (snapshot.turn.role === 'assistant') {
-        if (turnText) {
+        if (hasTurnText) {
           entries.push({
             kind: 'action',
             id: 'turn-copy-assistant',

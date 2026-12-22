@@ -5,6 +5,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import {
   TURN_COPY_FEEDBACK_MS,
+  canCopyTurnText,
   copyTurnText,
   createTurnCopyController,
   getRestoreCheckpointMeta,
@@ -359,6 +360,22 @@ test('copyTurnText falls back cleanly from rejected primary writer to native fal
 
   const unavailable = await copyTurnText('markdown', {});
   assert.equal(unavailable, false);
+
+  // Empty / whitespace-only turns must never write blank text to clipboard
+  assert.equal(canCopyTurnText(''), false);
+  assert.equal(canCopyTurnText('   \n\t  '), false);
+  assert.equal(canCopyTurnText('正文'), true);
+  let emptyWriteCalled = false;
+  const emptyResult = await copyTurnText('   \n  ', {
+    writePrimary: async () => {
+      emptyWriteCalled = true;
+    },
+    writeFallback: async () => {
+      emptyWriteCalled = true;
+    },
+  });
+  assert.equal(emptyResult, false);
+  assert.equal(emptyWriteCalled, false);
 });
 
 test('createTurnCopyController avoids false checkmark on failure, resets after 1600ms on success, and drops stale async writes', async () => {
@@ -577,9 +594,22 @@ test('TurnActionBar renders strictly 3 icon-only assistant buttons and consisten
     (n) => ts.isJsxElement(n) && getJsxTagName(n) === 'button',
   );
 
-  // Copy button (shared by assistant & user)
+  // Copy button (shared by assistant & user, hidden when turn has no copyable text)
   const copyBtn = buttons.find((b) => getJsxExprText(b, 'onClick') === 'handleCopy');
   assert.ok(copyBtn, 'Copy button must exist');
+  const canCopyGuard = collectNodes(
+    fnExpr,
+    (n) =>
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+      n.left.getText() === 'canCopy' &&
+      collectNodes(n.right, (child) => child === copyBtn).length > 0,
+  );
+  assert.equal(
+    canCopyGuard.length,
+    1,
+    'Copy button must be conditionally gated behind canCopy so empty-text turns hide Copy Markdown',
+  );
   assert.deepEqual(
     collectVisibleButtonText(copyBtn),
     [],

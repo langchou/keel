@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Brain,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   GitBranch,
   GitFork,
   Layers,
+  LoaderCircle,
   MessageCircleQuestion,
   PanelRightClose,
   PanelRightOpen,
@@ -19,7 +21,8 @@ import {
   Send,
   Server,
   Wrench,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
+import { sanitizeAssistantDisplayText } from '../lib/assistantSanitize';
 import { flushComposerDrafts, usePersistedDraftText } from '../lib/composerDraftStore';
 import { syncAutoGrowTextarea, useImeGuard } from '../lib/ime';
 import { ipc } from '../lib/ipc';
@@ -48,7 +51,7 @@ import {
 } from '../lib/telemetry';
 import type { AcpPlanEntry, EngineId, ProjectRun } from '../types/ipc';
 import type { DelegationCardItem } from './DelegationCard';
-import { LiveStreamView, ThinkingSpark, ThoughtDisclosure } from './LiveStreamView';
+import { LiveStreamView, ThoughtDisclosure, ToolCallRows } from './LiveStreamView';
 import { MarkdownContent } from './MarkdownContent';
 import { AnchoredPopover } from './motion/Overlays';
 import { MessageAttachmentsRow, renderUserTextWithImageRefs } from './PromptAttachments';
@@ -116,7 +119,7 @@ function ChildStatusPill({
   if (status === 'running') {
     return (
       <span className={`del-status-pill running ${compact ? 'compact' : ''}`}>
-        <ThinkingSpark active />
+        <LoaderCircle size={12} strokeWidth={1.85} className="run-icon" aria-hidden="true" />
         <span>执行中</span>
       </span>
     );
@@ -124,7 +127,7 @@ function ChildStatusPill({
   if (status === 'waiting_reply') {
     return (
       <span className={`del-status-pill waiting ${compact ? 'compact' : ''}`}>
-        <MessageCircleQuestion size={11} strokeWidth={1.7} trigger="none" />
+        <MessageCircleQuestion size={11} strokeWidth={1.7} />
         <span>待回复</span>
       </span>
     );
@@ -132,7 +135,7 @@ function ChildStatusPill({
   if (status === 'done') {
     return (
       <span className={`del-status-pill done ${compact ? 'compact' : ''}`}>
-        <CircleCheck size={11} strokeWidth={1.7} trigger="none" />
+        <CircleCheck size={11} strokeWidth={1.7} />
         <span>已完成{!compact && elapsed ? ` ${elapsed}` : ''}</span>
       </span>
     );
@@ -147,7 +150,7 @@ function ChildStatusPill({
   if (status === 'failed') {
     return (
       <span className={`del-status-pill failed ${compact ? 'compact' : ''}`}>
-        <CircleAlert size={11} strokeWidth={1.7} trigger="none" />
+        <CircleAlert size={11} strokeWidth={1.7} />
         <span>需关注</span>
       </span>
     );
@@ -193,7 +196,10 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
   const latestAssistantText = useMemo(() => {
     for (let i = child.stream.length - 1; i >= 0; i -= 1) {
       const it = child.stream[i];
-      if (it.type === 'assistant' && it.text.trim()) return it.text;
+      if (it.type === 'assistant') {
+        const clean = sanitizeAssistantDisplayText(it.text).trim();
+        if (clean) return clean;
+      }
     }
     return '';
   }, [child.stream]);
@@ -277,13 +283,13 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
           <span className="del-card-slug mono">@{child.slug.replace(/^@/, '')}</span>
           {meta.repoName && (
             <span className="del-iso-pill del-repo-pill mono" title={`目标仓库：${meta.repoName}`}>
-              <Folder size={11} strokeWidth={1.6} trigger="none" />
+              <Folder size={11} strokeWidth={1.6} />
               <span>{meta.repoName}</span>
             </span>
           )}
           {meta.nodeName && (
             <span className="del-iso-pill del-node-pill mono" title={`执行节点：${meta.nodeName}`}>
-              <Server size={11} strokeWidth={1.6} trigger="none" />
+              <Server size={11} strokeWidth={1.6} />
               <span>{meta.nodeName}</span>
             </span>
           )}
@@ -292,7 +298,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
               className="del-iso-pill worktree mono"
               title={child.worktreePath ?? '独立 Worktree'}
             >
-              <GitBranch size={11} strokeWidth={1.6} trigger="none" />
+              <GitBranch size={11} strokeWidth={1.6} />
               <span>{meta.branchLabel || 'worktree'}</span>
             </span>
           ) : (
@@ -325,7 +331,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
       {livePreview && (
         <div className={`subthread-ov-preview ${livePreview.kind}`}>
           {livePreview.kind === 'tool' && (
-            <Wrench size={12} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+            <Wrench size={12} strokeWidth={1.6} color="var(--ink-secondary)" />
           )}
           <span className="subthread-ov-preview-text">{livePreview.text}</span>
           {snap?.ttftMs != null && (
@@ -341,7 +347,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
           onKeyDown={(e) => e.stopPropagation()}
         >
           <div className="del-question-head">
-            <MessageCircleQuestion size={13} strokeWidth={1.7} trigger="none" />
+            <MessageCircleQuestion size={13} strokeWidth={1.7} />
             <span className="del-question-label">等待回复确认</span>
           </div>
           <div className="del-question-text">{questionText}</div>
@@ -383,7 +389,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
               disabled={replyBusy || !replyDraft.trim()}
               onClick={() => void handleReply(replyDraft)}
             >
-              <Send size={11} strokeWidth={1.7} trigger="none" />
+              <Send size={11} strokeWidth={1.7} />
               <span>{replyBusy ? '发送中' : '回复'}</span>
             </button>
           </div>
@@ -401,7 +407,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
             onClick={() => onSelect(child.id)}
           >
             <span>进入对话</span>
-            <ChevronRight size={12} strokeWidth={1.7} trigger="none" />
+            <ChevronRight size={12} strokeWidth={1.7} />
           </button>
           <button
             type="button"
@@ -409,7 +415,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
             title="在主对话区全屏打开"
             onClick={() => onOpenInMain(child.id)}
           >
-            <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+            <ArrowUpRight size={12} strokeWidth={1.6} />
             <span>主视图</span>
           </button>
           {isActiveRun && (
@@ -419,7 +425,7 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
               title="停止该子任务"
               onClick={() => onCancelChild(child.id)}
             >
-              <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+              <CircleStop size={12} strokeWidth={1.6} />
               <span>停止</span>
             </button>
           )}
@@ -458,7 +464,7 @@ const SubthreadNavList = React.memo(function SubthreadNavList({
       >
         <span className="subthread-nav-item-top">
           <span className="subthread-nav-item-ident">
-            <Layers size={13} strokeWidth={1.65} trigger="none" />
+            <Layers size={13} strokeWidth={1.65} />
             <span className="subthread-nav-item-title">总览</span>
           </span>
           <span className="subthread-nav-count mono">{totalCount}</span>
@@ -829,7 +835,7 @@ export function ChildThreadStagePanel({
       <div className="subthread-panel">
         <div className="subthread-empty">
           <div className="subthread-empty-icon">
-            <GitFork size={22} strokeWidth={1.5} color="var(--ink-secondary)" trigger="none" />
+            <GitFork size={22} strokeWidth={1.5} color="var(--ink-secondary)" />
           </div>
           <div className="subthread-empty-title">暂无委派的子任务</div>
           <div className="subthread-empty-sub">
@@ -927,9 +933,9 @@ export function ChildThreadStagePanel({
       onClick={handleToggleOverviewRail}
     >
       {overviewRailOpen ? (
-        <PanelRightClose size={13} strokeWidth={1.6} trigger="none" />
+        <PanelRightClose size={13} strokeWidth={1.6} />
       ) : (
-        <PanelRightOpen size={13} strokeWidth={1.6} trigger="none" />
+        <PanelRightOpen size={13} strokeWidth={1.6} />
       )}
       <span>{railToggleCopy.label}</span>
       <span className="subthread-rail-toggle-count mono">{railToggleCopy.count}</span>
@@ -955,7 +961,7 @@ export function ChildThreadStagePanel({
               onSelectChild(null);
             }}
           >
-            <Layers size={13} strokeWidth={1.65} trigger="none" />
+            <Layers size={13} strokeWidth={1.65} />
             <span>总览</span>
             <span className="subthread-ov-btn-count mono">{summaryStats.total}</span>
           </button>
@@ -985,7 +991,7 @@ export function ChildThreadStagePanel({
                   全部子任务 ({summaryStats.total})
                 </span>
               )}
-              <ChevronDown size={13} strokeWidth={1.7} className="subthread-switcher-chev" trigger="none" />
+              <ChevronDown size={13} strokeWidth={1.7} className="subthread-switcher-chev" />
             </button>
 
             <AnchoredPopover
@@ -1023,7 +1029,7 @@ export function ChildThreadStagePanel({
               aria-label="上一个子任务"
               onClick={() => stepChild(-1)}
             >
-              <ChevronLeft size={13} strokeWidth={1.7} trigger="none" />
+              <ChevronLeft size={13} strokeWidth={1.7} />
             </button>
             <span className="subthread-stepper-num mono">
               {selectedChildIdx >= 0 ? `${selectedChildIdx + 1}/${summaryStats.total}` : `0/${summaryStats.total}`}
@@ -1035,7 +1041,7 @@ export function ChildThreadStagePanel({
               aria-label="下一个子任务"
               onClick={() => stepChild(1)}
             >
-              <ChevronRight size={13} strokeWidth={1.7} trigger="none" />
+              <ChevronRight size={13} strokeWidth={1.7} />
             </button>
           </div>
 
@@ -1045,7 +1051,7 @@ export function ChildThreadStagePanel({
             title="委派新的子任务"
             onClick={onOpenDelegateModal}
           >
-            <Plus size={12} strokeWidth={1.7} trigger="none" />
+            <Plus size={12} strokeWidth={1.7} />
             <span>委派</span>
           </button>
         </div>
@@ -1097,7 +1103,7 @@ export function ChildThreadStagePanel({
                       className="btn ghost xs del-stop-btn"
                       onClick={onStopAllChildren}
                     >
-                      <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+                      <CircleStop size={12} strokeWidth={1.6} />
                       <span>全部停止</span>
                     </button>
                   )}
@@ -1106,7 +1112,7 @@ export function ChildThreadStagePanel({
                     className="btn secondary xs"
                     onClick={onOpenDelegateModal}
                   >
-                    <Plus size={12} strokeWidth={1.7} trigger="none" />
+                    <Plus size={12} strokeWidth={1.7} />
                     <span>委派</span>
                   </button>
                   {renderOverviewRailToggle()}
@@ -1170,7 +1176,7 @@ export function ChildThreadStagePanel({
                           <span className="mono">
                             事项 #{selectedChild.linkedTodoSeq ?? selectedChild.linkedTodoId}
                           </span>
-                          <ArrowUpRight size={11} strokeWidth={1.7} trigger="none" />
+                          <ArrowUpRight size={11} strokeWidth={1.7} />
                         </button>
                       )}
                     {canOpenDiff && (
@@ -1180,7 +1186,7 @@ export function ChildThreadStagePanel({
                         title="查看该子任务的 Git Diff"
                         onClick={() => onOpenDiff(selectedChild)}
                       >
-                        <FileDiff size={12} strokeWidth={1.6} trigger="none" />
+                        <FileDiff size={12} strokeWidth={1.6} />
                         <span>验收 Diff</span>
                       </button>
                     )}
@@ -1190,7 +1196,7 @@ export function ChildThreadStagePanel({
                       title="在主对话区打开该子任务"
                       onClick={() => onOpenInMain(selectedChild.id)}
                     >
-                      <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+                      <ArrowUpRight size={12} strokeWidth={1.6} />
                       <span>主视图打开</span>
                     </button>
                     {isActiveRun && (
@@ -1200,7 +1206,7 @@ export function ChildThreadStagePanel({
                         title="停止该子任务"
                         onClick={() => onCancelChild(selectedChild.id)}
                       >
-                        <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+                        <CircleStop size={12} strokeWidth={1.6} />
                         <span>停止</span>
                       </button>
                     )}
@@ -1216,7 +1222,7 @@ export function ChildThreadStagePanel({
                       className="del-iso-pill del-repo-pill mono"
                       title={`目标仓库：${activeMeta!.repoName}`}
                     >
-                      <Folder size={11} strokeWidth={1.6} trigger="none" />
+                      <Folder size={11} strokeWidth={1.6} />
                       <span>{activeMeta!.repoName}</span>
                     </span>
                   )}
@@ -1226,7 +1232,7 @@ export function ChildThreadStagePanel({
                       className="del-iso-pill del-node-pill mono"
                       title={`执行节点：${activeMeta!.nodeName}`}
                     >
-                      <Server size={11} strokeWidth={1.6} trigger="none" />
+                      <Server size={11} strokeWidth={1.6} />
                       <span>{activeMeta!.nodeName}</span>
                     </span>
                   )}
@@ -1236,7 +1242,7 @@ export function ChildThreadStagePanel({
                       className="del-iso-pill worktree mono"
                       title={selectedChild.worktreePath ?? '独立 Worktree'}
                     >
-                      <GitBranch size={11} strokeWidth={1.6} trigger="none" />
+                      <GitBranch size={11} strokeWidth={1.6} />
                       <span>{activeMeta!.branchLabel || 'worktree'}</span>
                     </span>
                   ) : (
@@ -1308,6 +1314,15 @@ export function ChildThreadStagePanel({
                   }
 
                   if (item.type === 'assistant') {
+                    const displayText = sanitizeAssistantDisplayText(item.text);
+                    const hasDisplayText = displayText.trim().length > 0;
+                    const hasVisiblePanelContent =
+                      hasDisplayText ||
+                      Boolean(item.thought?.trim()) ||
+                      Boolean(item.toolCalls && item.toolCalls.length > 0);
+                    if (!hasVisiblePanelContent) {
+                      return null;
+                    }
                     return (
                       <div className="msg-agent subthread-msg-agent" key={item.id}>
                         <div className="msg-agent-head">
@@ -1321,9 +1336,12 @@ export function ChildThreadStagePanel({
                           <span className="msg-time">{item.time}</span>
                         </div>
                         <ThoughtDisclosure thought={item.thought} elapsedSec={item.thoughtSec} />
-                        <div className="msg-body">
-                          <MarkdownContent text={item.text} onOpenFile={onOpenFile} />
-                        </div>
+                        <ToolCallRows calls={item.toolCalls} />
+                        {hasDisplayText && (
+                          <div className="msg-body">
+                            <MarkdownContent text={displayText} onOpenFile={onOpenFile} />
+                          </div>
+                        )}
                         {hasVisibleTurnMetrics(item.metrics) && (() => {
                           const m = item.metrics;
                           const breakdownTip = formatMetricsBreakdownTooltip(m);
@@ -1402,7 +1420,11 @@ export function ChildThreadStagePanel({
                         <div className="slp-card open is-checkpoint" key={item.id}>
                           <div className="slp-head is-static">
                             <div className="slp-head-left">
-                              <ThinkingSpark active={isRunning} />
+                              {isRunning ? (
+                                <LoaderCircle size={14} strokeWidth={1.75} className="run-icon" aria-hidden="true" />
+                              ) : (
+                                <Brain size={14} strokeWidth={1.75} className="thought-status-icon settled" aria-hidden="true" />
+                              )}
                               <span className="slp-headline">{item.headline}</span>
                             </div>
                             {item.duration && (
@@ -1456,7 +1478,7 @@ export function ChildThreadStagePanel({
               {isWaitingReply && pendingQuestionText && (
                 <div className="subthread-question-banner">
                   <div className="del-question-head">
-                    <MessageCircleQuestion size={13} strokeWidth={1.7} trigger="none" />
+                    <MessageCircleQuestion size={13} strokeWidth={1.7} />
                     <span className="del-question-label">等待确认后继续执行</span>
                   </div>
                   <div className="del-question-text">{pendingQuestionText}</div>
@@ -1539,7 +1561,7 @@ export function ChildThreadStagePanel({
                   aria-label="向子任务发送消息"
                   onClick={() => void handleSend()}
                 >
-                  <Send size={13} strokeWidth={1.6} trigger="none" />
+                  <Send size={13} strokeWidth={1.6} />
                 </button>
               </div>
             </>
@@ -1573,7 +1595,7 @@ export function ChildThreadStagePanel({
                   aria-label="收拢总览侧边栏"
                   onClick={handleCloseOverviewRailFromButton}
                 >
-                  <PanelRightClose size={13} strokeWidth={1.6} trigger="none" />
+                  <PanelRightClose size={13} strokeWidth={1.6} />
                 </button>
               </div>
               <div className="subthread-rail-list">
@@ -1594,7 +1616,7 @@ export function ChildThreadStagePanel({
                   className="btn secondary xs subthread-rail-add"
                   onClick={onOpenDelegateModal}
                 >
-                  <Plus size={12} strokeWidth={1.7} trigger="none" />
+                  <Plus size={12} strokeWidth={1.7} />
                   <span>委派子任务</span>
                 </button>
                 {summaryStats.activeCount > 0 && (
@@ -1604,7 +1626,7 @@ export function ChildThreadStagePanel({
                     title="停止全部运行中的子任务"
                     onClick={onStopAllChildren}
                   >
-                    <CircleStop size={12} strokeWidth={1.6} trigger="none" />
+                    <CircleStop size={12} strokeWidth={1.6} />
                     <span>全部停止</span>
                   </button>
                 )}

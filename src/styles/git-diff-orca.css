@@ -1455,13 +1455,7 @@
     gap: 8px;
   }
 
-  @keyframes gdo-spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
   .gdo-spin {
-    animation: gdo-spin 0.9s linear infinite;
+    animation: keel-spin 0.9s linear infinite;
   }
 }

@@ -20,6 +20,7 @@ import {
   FolderPlus,
   GitBranch,
   Image as ImageIcon,
+  LoaderCircle,
   MessageCircleQuestion,
   Paperclip,
   Play,
@@ -30,7 +31,7 @@ import {
   ShieldHalf,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   flushComposerDrafts,
   getComposerDraftSnippets,
@@ -59,9 +60,6 @@ import type {
   EngineId,
   EngineInfo,
   GlobalAgent,
-  MascotApplyRequest,
-  MascotDashboard,
-  MascotQuickBotRequest,
   PermissionMode,
   PromptAttachment,
   PromptDeliveryPreference,
@@ -94,14 +92,11 @@ import {
   type MentionCommitCandidate,
   type MentionTerminalCandidate,
 } from './ComposerMentionsPopover';
-import { KeelMascotPet } from './KeelMascotPet';
-import { ThinkingSpark } from './LiveStreamView';
 import { ModelEffortPicker } from './ModelEffortPicker';
 import { AnimatePresence, m } from 'motion/react';
 import { FAST_EXIT, SPRING_SNAPPY } from '../lib/motion';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { AnchoredPopover } from './motion/Overlays';
-import type { KeelExtSettings } from './settings/extSettings';
 import {
   PastedSnippetChips,
   createPastedSnippet,
@@ -132,24 +127,6 @@ export interface ComposerProposalTray {
 export interface ComposerQuiescenceState {
   pendingCount: number;
   pendingSlugs: string[];
-}
-
-export interface ComposerMascotProps {
-  visible: boolean;
-  hasError?: boolean;
-  hasPendingAttention?: boolean;
-  justFinishedTick?: number;
-  dashboard: MascotDashboard | null;
-  loadingDashboard?: boolean;
-  refreshingAi?: boolean;
-  extSettings: KeelExtSettings;
-  onPopoverOpen?: () => void;
-  onRefreshAi: (force?: boolean) => Promise<void>;
-  onApplySuggestion: (req: MascotApplyRequest) => Promise<void>;
-  onUndoAdaptation: (historyId: string) => Promise<void>;
-  onQuickCreateBot: (req: MascotQuickBotRequest) => Promise<void>;
-  onHidePet: () => Promise<void>;
-  onOpenMascotChat: (initialMessage?: string) => void;
 }
 
 export interface ComposerHandle {
@@ -325,9 +302,6 @@ export interface ComposerProps {
   extraTrays?: React.ReactNode;
   /** Hide the bottom parallel-subtask quiescence bar when RightStage already shows `子任务`. */
   hideQuiescenceTray?: boolean;
-
-  /* ── Perched Native Pixel Mascot 「Keel (@keel)」 ── */
-  mascot?: ComposerMascotProps;
 }
 
 interface PermissionModeSpec {
@@ -364,12 +338,12 @@ const EMPTY_ATTACHMENTS: PromptAttachment[] = [];
 
 function PermissionShieldIcon({ mode, size = 15 }: { mode: PermissionMode; size?: number }) {
   if (mode === 'full_access') {
-    return <ShieldAlert size={size} strokeWidth={1.65} trigger="none" />;
+    return <ShieldAlert size={size} strokeWidth={1.65} />;
   }
   if (mode === 'auto_edits') {
-    return <ShieldHalf size={size} strokeWidth={1.65} trigger="none" />;
+    return <ShieldHalf size={size} strokeWidth={1.65} />;
   }
-  return <ShieldCheck size={size} strokeWidth={1.65} trigger="none" />;
+  return <ShieldCheck size={size} strokeWidth={1.65} />;
 }
 
 interface ContextRingMeterProps {
@@ -563,7 +537,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     onGraduateProposal,
     extraTrays,
     hideQuiescenceTray = false,
-    mascot,
   },
   ref,
 ) {
@@ -623,9 +596,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [budgetOpen, setBudgetOpen] = useState(false);
-  const [mascotOpen, setMascotOpen] = useState(false);
-  const [isTypingDraft, setIsTypingDraft] = useState(false);
-  const typingTimerRef = useRef<number | null>(null);
   const [uncontrolledAgentOpen, setUncontrolledAgentOpen] = useState(false);
   const [uncontrolledMentionOpen, setUncontrolledMentionOpen] = useState(false);
   const [forcedMentionMode, setForcedMentionMode] = useState<'@' | '/' | null>(null);
@@ -734,11 +704,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     setPastedSnippets(restoredSnippets);
     snippetSeqRef.current = restoredSnippets.reduce((max, item) => Math.max(max, item.index), 0);
     setForcedMentionMode(null);
-    setIsTypingDraft(false);
-    if (typingTimerRef.current !== null) {
-      window.clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = null;
-    }
   }, [cancelComposerRafs, composerIme, effectiveDraftKey, isControlledDraft]);
 
   useEffect(() => {
@@ -1029,49 +994,13 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     }
   }, [controlledMentionOpen]);
 
-  const markUserTyping = useCallback(() => {
-    setIsTypingDraft(true);
-    if (typingTimerRef.current !== null) {
-      window.clearTimeout(typingTimerRef.current);
-    }
-    typingTimerRef.current = window.setTimeout(() => {
-      typingTimerRef.current = null;
-      setIsTypingDraft(false);
-    }, 1400);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (typingTimerRef.current !== null) {
-        window.clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = null;
-      }
-    };
-  }, []);
-
   const closeComposerMenus = useCallback(() => {
     setPlusMenuOpen(false);
     setPermMenuOpen(false);
     setBudgetOpen(false);
-    setMascotOpen(false);
     setMentionMenuOpen(false);
     setAgentMenuOpen(false);
   }, [setAgentMenuOpen, setMentionMenuOpen]);
-
-  const handleToggleMascotPopover = useCallback(() => {
-    setMascotOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setPlusMenuOpen(false);
-        setPermMenuOpen(false);
-        setBudgetOpen(false);
-        setMentionMenuOpen(false);
-        setAgentMenuOpen(false);
-        mascot?.onPopoverOpen?.();
-      }
-      return next;
-    });
-  }, [mascot, setAgentMenuOpen, setMentionMenuOpen]);
 
   const routedTargets = useMemo(
     () => extractRoutedTargets(draft, { bots, globalAgents, workers }),
@@ -1186,12 +1115,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     onSelectMention: handlePickMentionItem,
     onSelectSlash: handlePickSlashItem,
   });
-
-  useEffect(() => {
-    if (mentions.open || mascot?.visible === false) {
-      setMascotOpen(false);
-    }
-  }, [mentions.open, mascot?.visible]);
 
   // Outside click + Escape dismissal for composer-local popovers
   useEffect(() => {
@@ -1407,11 +1330,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 
   const submitCurrentDraft = useCallback(
     (opts?: { interruptAndSend?: boolean; delivery?: PromptDeliveryPreference }) => {
-      if (typingTimerRef.current !== null) {
-        window.clearTimeout(typingTimerRef.current);
-        typingTimerRef.current = null;
-      }
-      setIsTypingDraft(false);
       // Cancel pending caret/composition rAFs and flush any IME-deferred image ops synchronously
       // before dispatch (covers fast `Space -> Enter` commits arriving ahead of `onCompositionEnd` rAF).
       cancelComposerRafs();
@@ -1557,37 +1475,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
         className="orca-composer-anchor"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Perched Native Pixel Mascot 「Keel (@keel)」 */}
-        {mascot && (
-          <KeelMascotPet
-            visible={mascot.visible}
-            isBusy={isBusy}
-            hasError={Boolean(acpError) || Boolean(mascot.hasError)}
-            hasPendingAttention={
-              Boolean(pendingPermission || pendingDecision) ||
-              Boolean(mascot.hasPendingAttention)
-            }
-            isTyping={isTypingDraft}
-            justFinishedTick={mascot.justFinishedTick}
-            suppressOverlays={mentions.open}
-            popoverOpen={mascotOpen}
-            onTogglePopover={handleToggleMascotPopover}
-            onClosePopover={() => setMascotOpen(false)}
-            dashboard={mascot.dashboard}
-            loadingDashboard={mascot.loadingDashboard}
-            refreshingAi={mascot.refreshingAi}
-            currentRepoName={repoName ?? null}
-            extSettings={mascot.extSettings}
-            permissionMode={effectivePermissionMode}
-            onRefreshAi={mascot.onRefreshAi}
-            onApplySuggestion={mascot.onApplySuggestion}
-            onUndoAdaptation={mascot.onUndoAdaptation}
-            onQuickCreateBot={mascot.onQuickCreateBot}
-            onHidePet={mascot.onHidePet}
-            onOpenMascotChat={mascot.onOpenMascotChat}
-          />
-        )}
-
         {/* Dynamic Agent Plan Checklist Bar (ACP `acp:plan_updated`) */}
         {planEntries.length > 0 && (
           <div className="orca-composer-plan-slot">
@@ -1622,7 +1509,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
         {!hideQuiescenceTray && quiescence && quiescence.pendingCount > 0 && (
           <div className="quiescence-tray" role="status" aria-live="polite">
             <div className="quiescence-tray-left">
-              <ThinkingSpark active />
+              <LoaderCircle size={13} strokeWidth={1.85} className="run-icon" aria-hidden="true" />
               <span className="quiescence-tray-text">
                 并行执行 {quiescence.pendingCount} 个子任务
                 {quiescence.pendingSlugs.length > 0 && (
@@ -1685,7 +1572,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                       aria-label="关闭提示"
                       onClick={onDismissAcpError}
                     >
-                      <X size={13} strokeWidth={1.6} trigger="none" />
+                      <X size={13} strokeWidth={1.6} />
                     </button>
                   )}
                 </div>
@@ -1798,7 +1685,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                           )
                         }
                       >
-                        <FolderPlus size={14} strokeWidth={1.6} trigger="none" />
+                        <FolderPlus size={14} strokeWidth={1.6} />
                         <span>新建并开工</span>
                       </button>
                     </>
@@ -1816,7 +1703,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         )
                       }
                     >
-                      <Play size={14} strokeWidth={1.6} trigger="none" />
+                      <Play size={14} strokeWidth={1.6} />
                       <span>开工</span>
                     </button>
                   )}
@@ -1852,7 +1739,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                   >
                     <span className="aqc-minimized-left">
                       <span className="aqc-live-dot" aria-hidden="true" />
-                      <MessageCircleQuestion size={13} strokeWidth={1.8} trigger="none" />
+                      <MessageCircleQuestion size={13} strokeWidth={1.8} />
                       <span className="aqc-minimized-title">
                         {activePendingQuestionSet.title || '待确认问题'}
                       </span>
@@ -1869,7 +1756,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     </span>
                     <span className="aqc-minimized-cta">
                       <span>继续回答</span>
-                      <ChevronUp size={12} strokeWidth={1.9} trigger="none" />
+                      <ChevronUp size={12} strokeWidth={1.9} />
                     </span>
                   </button>
                 );
@@ -1877,7 +1764,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 
               {isDraggingFiles && (
             <div className="orca-composer-drop-hint" aria-live="polite">
-              <Paperclip size={14} strokeWidth={1.6} trigger="none" />
+              <Paperclip size={14} strokeWidth={1.6} />
               <span>松开即可引用本地文件/目录路径或添加图片</span>
             </div>
           )}
@@ -1903,7 +1790,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
           {(routedTargets.length > 0 || activeMention) && (
             <div className="orca-routing-bar" aria-label="本轮路由目标预览">
               <span className="orca-routing-label">
-                <AtSign size={12} strokeWidth={1.7} trigger="none" />
+                <AtSign size={12} strokeWidth={1.7} />
                 <span>
                   {routedTargets.length > 0
                     ? routedTargets.every((t) => t.kind === 'worker')
@@ -1941,7 +1828,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         title={`移除 ${target.handle}`}
                         onClick={() => handleRemoveRoutedTarget(target.handle)}
                       >
-                        <X size={11} strokeWidth={1.75} trigger="none" />
+                        <X size={11} strokeWidth={1.75} />
                       </button>
                     </span>
                   );
@@ -1958,7 +1845,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         aria-label={`移除 ${activeMention}`}
                         onClick={() => onSelectMention?.(null)}
                       >
-                        <X size={11} strokeWidth={1.75} trigger="none" />
+                        <X size={11} strokeWidth={1.75} />
                       </button>
                     </span>
                   )}
@@ -1988,9 +1875,6 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
               onPaste={onPaste}
               onLongPaste={handleLongPasteCollapse}
               onDropImageFiles={handleDropImageFiles}
-              onCompositionUpdate={() => {
-                markUserTyping();
-              }}
               onCompositionEnd={(sel) => {
                 selectionRef.current = sel;
                 setCaretPos(sel.end);
@@ -2006,17 +1890,11 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 updateDraft(val);
                 selectionRef.current = sel;
                 setCaretPos(sel.end);
-                if (val.length > 0) {
-                  markUserTyping();
-                } else {
-                  setIsTypingDraft(false);
-                }
-                if (plusMenuOpen || permMenuOpen || budgetOpen || agentMenuOpen || mascotOpen) {
+                if (plusMenuOpen || permMenuOpen || budgetOpen || agentMenuOpen) {
                   setPlusMenuOpen(false);
                   setPermMenuOpen(false);
                   setBudgetOpen(false);
                   setAgentMenuOpen(false);
-                  setMascotOpen(false);
                 }
               }}
               onSelectionChange={(sel) => {
@@ -2080,7 +1958,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     setPlusMenuOpen(next);
                   }}
                 >
-                  <Plus size={16} strokeWidth={1.7} trigger="none" />
+                  <Plus size={16} strokeWidth={1.7} />
                 </button>
 
                 <AnchoredPopover
@@ -2100,7 +1978,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     onClick={handleTriggerImagePicker}
                   >
                     <span className="orca-popover-row-icon">
-                      <ImageIcon size={15} strokeWidth={1.6} trigger="none" />
+                      <ImageIcon size={15} strokeWidth={1.6} />
                     </span>
                     <span className="orca-popover-row-copy">
                       <span className="orca-popover-row-title">添加图片…</span>
@@ -2120,7 +1998,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         }}
                       >
                         <span className="orca-popover-row-icon">
-                          <FileCode size={15} strokeWidth={1.6} trigger="none" />
+                          <FileCode size={15} strokeWidth={1.6} />
                         </span>
                         <span className="orca-popover-row-copy">
                           <span className="orca-popover-row-title">引用本地文件…</span>
@@ -2136,7 +2014,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         }}
                       >
                         <span className="orca-popover-row-icon">
-                          <Folder size={15} strokeWidth={1.6} trigger="none" />
+                          <Folder size={15} strokeWidth={1.6} />
                         </span>
                         <span className="orca-popover-row-copy">
                           <span className="orca-popover-row-title">引用本地目录…</span>
@@ -2189,7 +2067,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     }}
                   >
                     <span className="orca-popover-row-icon">
-                      <AtSign size={15} strokeWidth={1.6} trigger="none" />
+                      <AtSign size={15} strokeWidth={1.6} />
                     </span>
                     <span className="orca-popover-row-copy">
                       <span className="orca-popover-row-title">召唤 Bot / 斜杠命令</span>
@@ -2257,7 +2135,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                         </span>
                         {selected && (
                           <span className="orca-popover-row-end" aria-hidden="true">
-                            <Check size={13} strokeWidth={1.8} trigger="none" />
+                            <Check size={13} strokeWidth={1.8} />
                           </span>
                         )}
                       </button>
@@ -2399,9 +2277,9 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     >
                       {(!effectiveQueueDefault && !modPreviewActive) ||
                       (modPreviewActive && effectiveQueueDefault) ? (
-                        <Zap size={14} strokeWidth={1.7} trigger="none" />
+                        <Zap size={14} strokeWidth={1.7} />
                       ) : (
-                        <Clock size={14} strokeWidth={1.7} trigger="none" />
+                        <Clock size={14} strokeWidth={1.7} />
                       )}
                     </m.button>
                   )}
@@ -2435,7 +2313,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                       whileTap={hasContent && !disabled ? { scale: 0.91 } : undefined}
                       onClick={() => submitCurrentDraft()}
                     >
-                      <ArrowUp size={15} strokeWidth={2} trigger="none" />
+                      <ArrowUp size={15} strokeWidth={2} />
                     </m.button>
                   )}
                 </AnimatePresence>
@@ -2456,12 +2334,12 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`执行节点：${effectiveHostName} · 查看设备网格`}
                 onClick={onOpenMesh}
               >
-                <Server size={12} strokeWidth={1.6} trigger="none" />
+                <Server size={12} strokeWidth={1.6} />
                 <span className="orca-meta-item-label">{effectiveHostName}</span>
               </button>
             ) : (
               <span className="orca-meta-item" title={`执行节点：${effectiveHostName}`}>
-                <Server size={12} strokeWidth={1.6} trigger="none" />
+                <Server size={12} strokeWidth={1.6} />
                 <span className="orca-meta-item-label">{effectiveHostName}</span>
               </span>
             )}
@@ -2473,7 +2351,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`工作区：${effectiveRepoName} · ${effectiveWorktreeLabel}`}
                 onClick={onOpenWorktreeInfo}
               >
-                <Folder size={12} strokeWidth={1.6} trigger="none" />
+                <Folder size={12} strokeWidth={1.6} />
                 <span className="orca-meta-item-label">
                   {effectiveRepoName} · {effectiveWorktreeLabel}
                 </span>
@@ -2483,7 +2361,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 className="orca-meta-item"
                 title={`工作区：${effectiveRepoName} · ${effectiveWorktreeLabel}`}
               >
-                <Folder size={12} strokeWidth={1.6} trigger="none" />
+                <Folder size={12} strokeWidth={1.6} />
                 <span className="orca-meta-item-label">
                   {effectiveRepoName} · {effectiveWorktreeLabel}
                 </span>
@@ -2497,7 +2375,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`Git 分支：${effectiveBranchName} · 点击提交、切换分支或管理 Worktree`}
                 onClick={onOpenGitPopover}
               >
-                <GitBranch size={12} strokeWidth={1.6} trigger="none" />
+                <GitBranch size={12} strokeWidth={1.6} />
                 <span className="orca-meta-mono">{effectiveBranchName}</span>
               </button>
             ) : (
@@ -2505,7 +2383,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 className="orca-meta-item orca-meta-branch"
                 title={`Git 分支：${effectiveBranchName}`}
               >
-                <GitBranch size={12} strokeWidth={1.6} trigger="none" />
+                <GitBranch size={12} strokeWidth={1.6} />
                 <span className="orca-meta-mono">{effectiveBranchName}</span>
               </span>
             )}
@@ -2525,7 +2403,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
               <span>
                 {engineDisplayName} · {engineReadiness.label}
               </span>
-              <ChevronRight size={11} strokeWidth={1.6} trigger="none" />
+              <ChevronRight size={11} strokeWidth={1.6} />
             </button>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, RotateCw } from 'kubai-icons-react/line';
+import { ArrowUpRight, RotateCw } from 'lucide-react';
 import { ipc } from '../lib/ipc';
 import type { StarterPromptItem, StarterPromptsResponse } from '../types/ipc';
 
@@ -132,7 +132,6 @@ export function ChatStarterList({
             size={11}
             strokeWidth={1.7}
             className={loading ? 'run-icon' : undefined}
-            trigger="none"
           />
           <span>{hasMoreToRotate ? '换一批' : '刷新'}</span>
         </button>
@@ -169,7 +168,6 @@ export function ChatStarterList({
                   size={14}
                   strokeWidth={1.6}
                   color="var(--ink-muted)"
-                  trigger="none"
                 />
               </button>
             );

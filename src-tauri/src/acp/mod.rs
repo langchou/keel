@@ -756,17 +756,28 @@ impl AcpRouter {
             None
         };
 
-        // Never pin the shared `"worktrees"` daemon's OS process cwd to an ephemeral
-        // `.keel-worktrees/<slug>` directory that may be removed while the daemon stays warm;
-        // each individual `session/new` RPC passes its own worktree `cwd`.
+        // Never pin any warm AGY daemon's OS process cwd to an ephemeral `.keel-worktrees/<slug>`
+        // directory or to `$HOME` / `/` / macOS TCC-protected directories.
+        let safe_request_cwd = cwd
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(s))
+            })
+            .map(str::to_string);
         let spawn_cwd = if pool_key == agy_env::WORKTREE_AGY_POOL_KEY {
             prepared_env
                 .as_ref()
                 .map(|e| e.app_data_dir_abs.to_string_lossy().to_string())
-                .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().to_string()))
-                .or_else(|| cwd.map(str::to_string))
+                .or_else(|| Some(resolve_isolated_free_space_cwd(Some(&keel_data_dir))))
         } else {
-            cwd.map(str::to_string)
+            safe_request_cwd
+                .or_else(|| {
+                    prepared_env
+                        .as_ref()
+                        .map(|e| e.app_data_dir_abs.to_string_lossy().to_string())
+                })
+                .or_else(|| Some(resolve_isolated_free_space_cwd(Some(&keel_data_dir))))
         };
 
         let transport = AcpDaemonTransport::spawn_and_initialize(AcpDaemonLaunchConfig {
@@ -1133,10 +1144,14 @@ impl AcpRouter {
         prefetched_data_dir: Option<Option<&Path>>,
         prefetched_thread: Option<Option<&crate::types::ProjectRun>>,
     ) -> Result<AcpSessionInfo> {
-        let effective_cwd = if cwd.trim().is_empty() {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
+        let effective_cwd = if cwd.trim().is_empty()
+            || crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(cwd.trim()))
+        {
+            let fallback_dir = prefetched_data_dir
+                .flatten()
+                .map(Path::to_path_buf)
+                .or_else(|| resolve_store_data_dir(&self.store));
+            resolve_isolated_free_space_cwd(fallback_dir.as_deref())
         } else {
             cwd
         };
@@ -1207,10 +1222,8 @@ impl AcpRouter {
         let is_persisted_main_thread = !thread_id.starts_with("side:")
             && !thread_id.contains("::swarm::")
             && !thread_id.starts_with("review::")
-            && !thread_id.starts_with("titlegen::")
-            && !thread_id.starts_with("mascot::analyze::");
-        let is_toolless_ephemeral =
-            thread_id.starts_with("mascot::analyze::") || thread_id.starts_with("titlegen::");
+            && !thread_id.starts_with("titlegen::");
+        let is_toolless_ephemeral = thread_id.starts_with("titlegen::");
 
         let fetched_thread_owned;
         let thread_ref: Option<&crate::types::ProjectRun> = if is_persisted_main_thread
@@ -1588,12 +1601,18 @@ impl AcpRouter {
         // (`stream_json` deserialization), 2-4x `get_settings`, and 2-3x `list_repos` / SQLite opens.
         let thread_snapshot = self.store.get_thread(&req.thread_id).ok().flatten();
         let settings = self.load_settings_or_default();
-        let data_dir_opt =
-            resolve_data_dir_from_settings(&settings).filter(|d| d.join("keel.db").is_file());
+        let raw_data_dir = resolve_data_dir_from_settings(&settings);
+        let data_dir_opt = raw_data_dir
+            .clone()
+            .filter(|d| d.join("keel.db").is_file());
         let repos = self.store.list_repos().unwrap_or_default();
         let ext_settings = load_ext_settings_for_dir(data_dir_opt.as_deref());
-        let (repo_name, mut effective_cwd) =
-            resolve_repo_and_cwd_from_snapshot(&req, thread_snapshot.as_ref(), &repos);
+        let (repo_name, mut effective_cwd) = resolve_repo_and_cwd_from_snapshot(
+            &req,
+            thread_snapshot.as_ref(),
+            &repos,
+            raw_data_dir.as_deref(),
+        );
 
         // 1. Resolve target Bot (`shared_bots`) and/or specialist `GlobalAgent`
         //    Priority: explicit `agent_handle` / `mention` -> thread's persisted `delegated_agent_handle` -> bot's `thread_id`.
@@ -1747,7 +1766,6 @@ impl AcpRouter {
             && !req.thread_id.starts_with("side:")
             && !req.thread_id.contains("::swarm::")
             && !req.thread_id.starts_with("titlegen::")
-            && !req.thread_id.starts_with("mascot::analyze::")
             && matched_bot.is_none()
         {
             match thread_snapshot.as_ref() {
@@ -1769,11 +1787,22 @@ impl AcpRouter {
             None
         };
 
+        let is_toolless_ephemeral = req.thread_id.starts_with("titlegen::");
+        let macos_tcc_guardrail: Option<&str> = if cfg!(target_os = "macos")
+            && !is_toolless_ephemeral
+            && !is_context_reset_cmd
+        {
+            Some(MACOS_TCC_GUARDRAIL_HINT)
+        } else {
+            None
+        };
+
         // 3. Build Turn-1 system prompt append payload for engines supporting `_meta.antigravity.systemPrompt.append`
         let turn1_system_prompt = build_system_prompt_append(
             matched_agent.as_ref(),
             bot_chat_ctx.as_ref().map(|c| c.persona_prompt.as_str()),
             orchestration_hint.as_deref(),
+            macos_tcc_guardrail,
         );
         let loaded_images = load_image_blocks_with_manifest(&req.attachments);
 
@@ -1811,8 +1840,7 @@ impl AcpRouter {
         let is_ephemeral_thread = req.thread_id.starts_with("side:")
             || req.thread_id.contains("::swarm::")
             || req.thread_id.starts_with("review::")
-            || req.thread_id.starts_with("titlegen::")
-            || req.thread_id.starts_with("mascot::analyze::");
+            || req.thread_id.starts_with("titlegen::");
         let engine_handoff = if !is_ephemeral_thread && req.custom_agent_id.is_none() {
             if let Some(prev_thread) = thread_snapshot.as_ref() {
                 let prev_engine = prev_thread.acp_engine.or_else(|| {
@@ -1917,12 +1945,16 @@ impl AcpRouter {
             } else {
                 matched_agent.as_ref()
             };
-            let combined_hint = match (bot_persona_for_prompt, orchestration_hint.as_deref()) {
-                (Some(bp), Some(oh)) => Some(format!("{bp}\n\n{oh}")),
-                (Some(bp), None) => Some(bp.to_string()),
-                (None, Some(oh)) => Some(oh.to_string()),
-                (None, None) => None,
+            let fallback_guardrail = if reused_existing {
+                None
+            } else {
+                macos_tcc_guardrail
             };
+            let combined_hint = join_optional_prompt_sections(&[
+                bot_persona_for_prompt,
+                orchestration_hint.as_deref(),
+                fallback_guardrail,
+            ]);
             compose_enriched_prompt_with_loaded_images(
                 &req.text,
                 agent_for_prompt,
@@ -2161,15 +2193,11 @@ impl AcpRouter {
                 )
             } else {
                 // Rebuilt non-native session starts clean, so include persistent persona once.
-                let combined_hint = match (
+                let combined_hint = join_optional_prompt_sections(&[
                     bot_chat_ctx.as_ref().map(|c| c.persona_prompt.as_str()),
                     orchestration_hint.as_deref(),
-                ) {
-                    (Some(bp), Some(oh)) => Some(format!("{bp}\n\n{oh}")),
-                    (Some(bp), None) => Some(bp.to_string()),
-                    (None, Some(oh)) => Some(oh.to_string()),
-                    (None, None) => None,
-                };
+                    macos_tcc_guardrail,
+                ]);
                 compose_enriched_prompt_with_loaded_images(
                     &req.text,
                     if bot_chat_ctx.is_some() {
@@ -2281,6 +2309,10 @@ impl AcpRouter {
         }
 
         let reply_text = prompt_outcome.text;
+        let reply_thought = prompt_outcome.thought;
+        let reply_thought_sec = prompt_outcome.thought_sec;
+        let reply_tool_calls = prompt_outcome.tool_calls;
+        let was_cancelled = prompt_outcome.was_cancelled;
         let mut turn_metrics = prompt_outcome.metrics;
         if let Some(ref mut metrics) = turn_metrics {
             if metrics.model.is_none() || metrics.effort.is_none() {
@@ -2297,18 +2329,26 @@ impl AcpRouter {
         }
 
         let badge = matched_agent.as_ref().map(|a| a.name.clone());
-        let memory_refs = if injected_memories.is_empty() {
-            None
-        } else {
+        let trimmed_reply = reply_text.trim();
+        let has_real_reply_text = !trimmed_reply.is_empty()
+            && trimmed_reply != "(已取消当前生成)"
+            && trimmed_reply != "(已停止当前生成)";
+        let has_thought = reply_thought
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_tool_calls = reply_tool_calls.as_ref().is_some_and(|v| !v.is_empty());
+        let has_persistable_content =
+            has_real_reply_text || (!was_cancelled && (has_thought || has_tool_calls));
+        let memory_refs = if has_persistable_content && !injected_memories.is_empty() {
             Some(
                 injected_memories
                     .iter()
                     .map(|m| m.id.clone())
                     .collect::<Vec<_>>(),
             )
+        } else {
+            None
         };
-
-        let has_reply_text = !reply_text.trim().is_empty();
         let assistant_item = StreamItem::Assistant {
             id: format!("a-{}", uuid::Uuid::new_v4()),
             engine: req.engine,
@@ -2316,8 +2356,9 @@ impl AcpRouter {
             badge,
             time: chrono::Local::now().format("%H:%M").to_string(),
             text: reply_text,
-            thought: None,
-            thought_sec: None,
+            thought: reply_thought,
+            thought_sec: reply_thought_sec,
+            tool_calls: reply_tool_calls,
             artifact_id: None,
             artifact_ids: None,
             memory_refs,
@@ -2325,7 +2366,7 @@ impl AcpRouter {
             metrics: turn_metrics,
         };
 
-        if has_reply_text && !is_ephemeral_thread {
+        if has_persistable_content && !is_ephemeral_thread {
             if let Err(err) = self
                 .store
                 .append_stream_item(&req.thread_id, assistant_item.clone())
@@ -2407,6 +2448,7 @@ impl AcpRouter {
             is_simulated: false,
             injected_memory_count,
             acp_session_id,
+            cancelled: was_cancelled,
         })
     }
 
@@ -4233,36 +4275,40 @@ impl AcpRouter {
         thread: Option<&crate::types::ProjectRun>,
         explicit_cwd: Option<&str>,
     ) -> String {
-        if let Some(c) = explicit_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(c) = explicit_cwd.map(str::trim).filter(|s| {
+            !s.is_empty()
+                && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(s))
+        }) {
             return c.to_string();
         }
         if let Some(thread) = thread {
-            if let Some(wt) = thread
-                .worktree_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(wt) = thread.worktree_path.as_deref().map(str::trim).filter(|s| {
+                !s.is_empty()
+                    && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(s))
+            }) {
                 return wt.to_string();
             }
             let repo = thread.repo.trim();
-            if !repo.is_empty() && repo != "global" && repo != "free" && repo != "自由空间" {
+            if !is_free_space_repo_sentinel(repo) {
                 if let Ok(repos) = self.store.list_repos() {
                     if let Some(found) = repos
                         .into_iter()
                         .find(|r| r.id == repo || r.name == repo)
                     {
-                        if !found.path.trim().is_empty() {
+                        let p = found.path.trim();
+                        if !p.is_empty()
+                            && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(
+                                Path::new(p),
+                            )
+                        {
                             return found.path;
                         }
                     }
                 }
             }
         }
-        dirs::home_dir()
-            .or_else(|| std::env::current_dir().ok())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".".to_string())
+        let data_dir = resolve_store_data_dir(&self.store);
+        resolve_isolated_free_space_cwd(data_dir.as_deref())
     }
 
     /// Close all active sessions for a thread (including Swarm worker sub-sessions and delegated
@@ -4957,9 +5003,9 @@ impl AcpRouter {
         let mut assistant_text = req
             .assistant_reply
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .map(sanitize::sanitize_assistant_text)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let mut attachment_names = req.attachment_names.clone();
 
         if let Some(ref t) = existing {
@@ -4986,8 +5032,9 @@ impl AcpRouter {
             if assistant_text.is_none() {
                 for item in &t.stream {
                     if let StreamItem::Assistant { text, .. } = item {
-                        if !text.trim().is_empty() {
-                            assistant_text = Some(text.trim().to_string());
+                        let clean = sanitize::sanitize_assistant_text(text);
+                        if !clean.trim().is_empty() {
+                            assistant_text = Some(clean.trim().to_string());
                             break;
                         }
                     }
@@ -5009,19 +5056,26 @@ impl AcpRouter {
             .cwd
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !s.is_empty()
+                    && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(s))
+            })
             .map(str::to_string)
             .or_else(|| {
                 existing
                     .as_ref()
                     .and_then(|t| t.worktree_path.clone())
-                    .filter(|s| !s.trim().is_empty())
+                    .filter(|s| {
+                        let trimmed = s.trim();
+                        !trimmed.is_empty()
+                            && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(
+                                Path::new(trimmed),
+                            )
+                    })
             })
             .unwrap_or_else(|| {
-                dirs::home_dir()
-                    .or_else(|| std::env::current_dir().ok())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| ".".to_string())
+                let data_dir = resolve_store_data_dir(&self.store);
+                resolve_isolated_free_space_cwd(data_dir.as_deref())
             });
 
         let ai_title = self
@@ -5791,38 +5845,80 @@ impl Drop for AcpRouter {
     }
 }
 
-fn resolve_repo_and_cwd_from_snapshot(
+fn is_free_space_repo_sentinel(repo: &str) -> bool {
+    let trimmed = repo.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("global")
+        || trimmed.eq_ignore_ascii_case("global-space")
+        || trimmed.eq_ignore_ascii_case("free")
+        || trimmed == "自由空间"
+}
+
+/// Resolves an isolated scratch working directory (`<keel_data_dir>/workspace`) for free-space
+/// threads, standalone Bots without a bound repo, and config/title probes so ACP child processes
+/// NEVER start with `cwd = $HOME` (which otherwise invites recursive `$HOME` traversal and triggers
+/// macOS TCC Apple Music / Photos / Desktop / Documents / Downloads prompts attributed to Keel.app).
+pub(crate) fn resolve_isolated_free_space_cwd(data_dir: Option<&Path>) -> String {
+    let base_dir = data_dir
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var("KEEL_DATA_DIR")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(|v| registry::expand_tilde(&v))
+        })
+        .or_else(|| dirs::home_dir().map(|h| h.join(".keel")))
+        .unwrap_or_else(|| std::env::temp_dir().join("keel"));
+
+    let workspace_dir = base_dir.join("workspace");
+    if std::fs::create_dir_all(&workspace_dir).is_ok() {
+        return workspace_dir.to_string_lossy().to_string();
+    }
+
+    let tmp_fallback = std::env::temp_dir().join("keel-workspace");
+    let _ = std::fs::create_dir_all(&tmp_fallback);
+    tmp_fallback.to_string_lossy().to_string()
+}
+
+pub(crate) fn resolve_repo_and_cwd_from_snapshot(
     req: &AcpPromptRequest,
     thread: Option<&crate::types::ProjectRun>,
     repos: &[crate::types::RepoWorkspace],
+    data_dir: Option<&Path>,
 ) -> (Option<String>, String) {
     let repo_name = thread
         .map(|t| t.repo.trim().to_string())
-        .filter(|r| !r.is_empty() && r != "global" && r != "free" && r != "自由空间");
+        .filter(|r| !is_free_space_repo_sentinel(r));
 
-    if let Some(cwd) = req.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
-        return (repo_name, cwd.to_string());
+    if let Some(cwd) = req.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(cwd)) {
+            return (repo_name, cwd.to_string());
+        }
     }
 
     if let Some(wt) = thread
         .and_then(|t| t.worktree_path.as_deref())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        return (repo_name, wt.to_string());
+        if !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(wt)) {
+            return (repo_name, wt.to_string());
+        }
     }
 
     if let Some(ref repo) = repo_name {
         if let Some(found) = repos.iter().find(|r| r.id == *repo || r.name == *repo) {
-            if !found.path.trim().is_empty() {
+            let p = found.path.trim();
+            if !p.is_empty()
+                && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(p))
+            {
                 return (repo_name, found.path.clone());
             }
         }
     }
 
-    let fallback = dirs::home_dir()
-        .or_else(|| std::env::current_dir().ok())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| ".".to_string());
+    let fallback = resolve_isolated_free_space_cwd(data_dir);
     (repo_name, fallback)
 }
 
@@ -5920,6 +6016,9 @@ Live user feedback: Tool call logs are collapsed by default in Keel, so on multi
 const SUBAGENT_TURN1_HINT: &str = "[Keel Subagent Runtime]\n\
 You are a delegated child thread inside Keel. Execute your assigned brief thoroughly and report concise results & verification.\n\
 If blocked by a genuine product decision or ambiguity requiring parent/user input, NEVER call `ask_user_questions` to interrupt the human directly — always call `ask_parent` with concise options to report to your parent Bot and end your turn; Keel will wake you with the reply.";
+
+pub(crate) const MACOS_TCC_GUARDRAIL_HINT: &str = "[macOS Privacy / TCC Guardrail]\n\
+NEVER traverse `/` or the user home root (e.g. `find ~`, `find $HOME`, `find /Users/<user>`, even with `-maxdepth 2`/`-maxdepth 3` or combined with `/tmp` like `find /tmp /Users/<user> -maxdepth 3`, or `fd`/`rg`/`tree`/`ls -R` on `~`) and NEVER access macOS TCC-protected directories (`~/Music`, `~/Pictures`, `~/Movies`, `~/Desktop`, `~/Documents`, `~/Downloads`, `~/Library/Calendars`, `~/Library/Reminders`, `~/Library/Application Support/AddressBook`, `*.musiclibrary`, `*.photoslibrary`, `*.tvlibrary`) — child processes inherit Keel.app's TCC identity and even `-maxdepth 2` immediately triggers Apple Music / Photos system popups. To locate sibling repos or files, ONLY search explicit code/temp subdirectories (e.g. `~/code`, `~/workspace`, `~/projects`, `/tmp`, `/private/tmp`, `~/.keel`).";
 
 /// Returns true when the prompt starts with a native ACP slash command such as `/swarm`, `/compact`,
 /// `/plan`, or `/grill-me` (excluding Unix filesystem paths like `/Users/...` that contain another `/`).
@@ -6459,10 +6558,23 @@ fn compute_persona_fingerprint(
     None
 }
 
-fn build_system_prompt_append(
+fn join_optional_prompt_sections(parts: &[Option<&str>]) -> Option<String> {
+    let sections: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| p.map(str::trim).filter(|s| !s.is_empty()))
+        .collect();
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
+pub(crate) fn build_system_prompt_append(
     agent: Option<&GlobalAgent>,
     bot_persona: Option<&str>,
     orchestration_hint: Option<&str>,
+    macos_tcc_guardrail: Option<&str>,
 ) -> Option<String> {
     let mut sections: Vec<String> = Vec::new();
     if let Some(hint) = orchestration_hint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -6484,6 +6596,12 @@ fn build_system_prompt_append(
             skills_line,
             a.instructions
         ));
+    }
+    if let Some(guard) = macos_tcc_guardrail
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(guard.to_string());
     }
     if sections.is_empty() {
         None

@@ -18,6 +18,19 @@ pub const PROTECTED_HOME_SUBPATHS: &[&str] = &[
     ".keel/mesh-vault",
 ];
 
+/// macOS TCC privacy/media home subdirectories strictly denied read & write inside Seatbelt
+/// profiles so sandboxed commands get immediate kernel `EPERM` without triggering Apple Music
+/// (`kTCCServiceMediaLibrary`), Photos (`kTCCServicePhotos`), Calendars, Reminders, or Contacts
+/// privacy popups attributed to Keel.
+pub const MACOS_TCC_MEDIA_HOME_SUBPATHS: &[&str] = &[
+    "Music",
+    "Pictures",
+    "Movies",
+    "Library/Calendars",
+    "Library/Reminders",
+    "Library/Application Support/AddressBook",
+];
+
 /// OS-level sandbox availability detected on the host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -417,14 +430,17 @@ fn normalize_path_for_match(path: &Path) -> String {
     }
 }
 
-fn collect_protected_paths(home_dir: Option<&Path>) -> Vec<String> {
+fn collect_protected_paths_with_extras(
+    home_dir: Option<&Path>,
+    extra_subpaths: &[&str],
+) -> Vec<String> {
     let Some(home) = home_dir else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
 
-    for sub in PROTECTED_HOME_SUBPATHS {
+    for sub in PROTECTED_HOME_SUBPATHS.iter().chain(extra_subpaths.iter()) {
         let joined = home.join(sub);
         let raw = normalize_path_for_match(&joined);
         if seen.insert(raw.clone()) {
@@ -441,14 +457,31 @@ fn collect_protected_paths(home_dir: Option<&Path>) -> Vec<String> {
     out
 }
 
-fn is_protected_or_inside_protected(candidate: &str, protected: &[String]) -> bool {
+fn collect_protected_paths(home_dir: Option<&Path>) -> Vec<String> {
+    collect_protected_paths_with_extras(home_dir, &[])
+}
+
+fn is_protected_or_inside_protected(
+    candidate: &str,
+    protected: &[String],
+    case_insensitive: bool,
+) -> bool {
     let norm = candidate.trim_end_matches(['/', '\\']);
     protected.iter().any(|p| {
         let p_norm = p.trim_end_matches(['/', '\\']);
-        norm == p_norm
-            || norm
-                .strip_prefix(p_norm)
-                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+        if case_insensitive {
+            let norm_l = norm.to_ascii_lowercase();
+            let p_l = p_norm.to_ascii_lowercase();
+            norm_l == p_l
+                || norm_l
+                    .strip_prefix(&p_l)
+                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+        } else {
+            norm == p_norm
+                || norm
+                    .strip_prefix(p_norm)
+                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+        }
     })
 }
 
@@ -477,7 +510,7 @@ pub fn build_seatbelt_profile_with_home(
     policy: &SandboxPolicy,
     home_dir: Option<&Path>,
 ) -> String {
-    let protected = collect_protected_paths(home_dir);
+    let protected = collect_protected_paths_with_extras(home_dir, MACOS_TCC_MEDIA_HOME_SUBPATHS);
 
     let mut writable = Vec::new();
     let mut seen = BTreeSet::new();
@@ -494,8 +527,8 @@ pub fn build_seatbelt_profile_with_home(
             let resolved = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
             let norm_raw = normalize_path_for_match(&expanded);
             let norm_resolved = normalize_path_for_match(&resolved);
-            if !is_protected_or_inside_protected(&norm_raw, &protected)
-                && !is_protected_or_inside_protected(&norm_resolved, &protected)
+            if !is_protected_or_inside_protected(&norm_raw, &protected, true)
+                && !is_protected_or_inside_protected(&norm_resolved, &protected, true)
             {
                 push_unique_path(&mut writable, &mut seen, &resolved);
             }
@@ -591,8 +624,8 @@ pub fn build_bwrap_args_with_home(
             let resolved = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
             let norm_raw = normalize_path_for_match(&expanded);
             let norm_resolved = normalize_path_for_match(&resolved);
-            if !is_protected_or_inside_protected(&norm_raw, &protected)
-                && !is_protected_or_inside_protected(&norm_resolved, &protected)
+            if !is_protected_or_inside_protected(&norm_raw, &protected, false)
+                && !is_protected_or_inside_protected(&norm_resolved, &protected, false)
                 && bound.insert(norm_resolved.clone())
             {
                 out.push("--bind".to_string());
@@ -1055,5 +1088,35 @@ mod tests {
             "timed-out bwrap probe should abort promptly, took {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn test_seatbelt_profile_denies_macos_tcc_media_directories() {
+        let ws = Path::new("/Users/dev/code/sska");
+        let home = Path::new("/Users/dev");
+        let mut policy = sample_policy(true);
+        policy.extra_writable_dirs.push("~/Music".to_string());
+        policy.extra_writable_dirs.push("~/music".to_string());
+        policy.extra_writable_dirs.push("~/Pictures".to_string());
+        policy.extra_writable_dirs.push("~/Movies".to_string());
+        policy
+            .extra_writable_dirs
+            .push("~/Library/Calendars".to_string());
+
+        let profile = build_seatbelt_profile_with_home(ws, &policy, Some(home));
+        assert!(profile.contains("(subpath \"/Users/dev/Music\")"));
+        assert!(profile.contains("(subpath \"/Users/dev/Pictures\")"));
+        assert!(profile.contains("(subpath \"/Users/dev/Movies\")"));
+        assert!(profile.contains("(subpath \"/Users/dev/Library/Calendars\")"));
+        assert!(profile.contains("(subpath \"/Users/dev/Library/Reminders\")"));
+        assert!(profile.contains("(subpath \"/Users/dev/Library/Application Support/AddressBook\")"));
+
+        // Ensure TCC privacy folders (and case variants on macOS) appear ONLY under deny blocks
+        let deny_read_idx = profile.find("(deny file-read*").expect("deny file-read*");
+        let allow_section = &profile[..deny_read_idx];
+        assert!(!allow_section.to_ascii_lowercase().contains("/users/dev/music"));
+        assert!(!allow_section.to_ascii_lowercase().contains("/users/dev/pictures"));
+        assert!(!allow_section.to_ascii_lowercase().contains("/users/dev/movies"));
+        assert!(!allow_section.to_ascii_lowercase().contains("/users/dev/library/calendars"));
     }
 }

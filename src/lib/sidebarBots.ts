@@ -999,3 +999,55 @@ export function resolveSidebarBotsPaneMode(params: {
   }
   return { mode: 'balanced', lowerAllCollapsed, hasAnyLowerSection };
 }
+
+/**
+ * Deterministic startup thread resolver for `App.tsx` bootstrap hydration.
+ *
+ * When the initial top-level candidate is missing or archived (e.g. a legacy `@keel`
+ * conversation silently archived during migration), gracefully falls back in order:
+ * 1. Default supervisor Bot (`isSupervisor === true`, non-native) home chat if present & unarchived;
+ * 2. First unarchived top-level thread (excluding subagent / swarm / side internal threads);
+ * 3. `null` so the caller lands on `'draft-welcome'`.
+ */
+export function resolveStartupActiveThread(params: {
+  projects: readonly ProjectRun[];
+  threadFlags: Readonly<Record<string, { archived?: boolean } | undefined>>;
+  bots: readonly SharedBotRecord[];
+  currentThreadId?: string | null;
+  preserveCurrentThread?: boolean;
+}): ProjectRun | null {
+  const { projects, threadFlags, bots, currentThreadId, preserveCurrentThread } = params;
+  if (projects.length === 0) return null;
+
+  if (preserveCurrentThread && currentThreadId && currentThreadId !== 'draft-welcome') {
+    const existingCurrent = projects.find((p) => p.id === currentThreadId);
+    if (existingCurrent) {
+      return existingCurrent;
+    }
+  }
+
+  const isTopLevelCandidate = (p: ProjectRun) =>
+    p.threadSource !== 'subagent' &&
+    !p.id.includes('::swarm::') &&
+    !p.id.startsWith('side:');
+
+  const isArchived = (id: string) => Boolean(threadFlags[id]?.archived);
+
+  const firstCandidate = projects.find(isTopLevelCandidate);
+  if (firstCandidate && !isArchived(firstCandidate.id)) {
+    return firstCandidate;
+  }
+
+  const supervisorBot = bots.find((b) => Boolean(b.isSupervisor) && !b.isNative);
+  if (supervisorBot?.threadId && !isArchived(supervisorBot.threadId)) {
+    const supervisorThread = projects.find(
+      (p) => p.id === supervisorBot.threadId && isTopLevelCandidate(p),
+    );
+    if (supervisorThread) {
+      return supervisorThread;
+    }
+  }
+
+  const firstUnarchived = projects.find((p) => isTopLevelCandidate(p) && !isArchived(p.id));
+  return firstUnarchived ?? null;
+}

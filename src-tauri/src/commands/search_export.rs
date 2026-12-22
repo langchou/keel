@@ -125,11 +125,32 @@ fn extract_stream_messages(stream_json: &str) -> Vec<ExtractedStreamMessage> {
                     }
                     ("user".to_string(), parts.join("\n"))
                 }
-                StreamItem::Assistant { text, thought, .. } => {
-                    let body = if !text.trim().is_empty() {
-                        text
+                StreamItem::Assistant {
+                    text,
+                    thought,
+                    tool_calls,
+                    ..
+                } => {
+                    let clean_text = crate::acp::sanitize::sanitize_assistant_text(&text);
+                    let body = if !clean_text.trim().is_empty() {
+                        clean_text
+                    } else if let Some(th) = thought.filter(|s| !s.trim().is_empty()) {
+                        th
+                    } else if let Some(calls) = tool_calls.filter(|v| !v.is_empty()) {
+                        calls
+                            .into_iter()
+                            .map(|c| {
+                                let mut line = c.tool_name;
+                                if let Some(t) = c.target.filter(|s| !s.trim().is_empty()) {
+                                    line.push(' ');
+                                    line.push_str(&t);
+                                }
+                                line
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
                     } else {
-                        thought.unwrap_or_default()
+                        String::new()
                     };
                     ("assistant".to_string(), body)
                 }
@@ -310,11 +331,39 @@ fn sync_changed_threads(conn: &mut Connection) -> Result<(), String> {
         .cloned()
         .collect();
 
-    let dirty: Vec<String> = current_threads
+    let mut dirty_set: std::collections::HashSet<String> = current_threads
         .iter()
         .filter(|(id, upd)| indexed_meta.get(*id) != Some(*upd))
         .map(|(id, _)| id.clone())
         .collect();
+
+    // Self-heal legacy FTS5 rows that indexed the deprecated empty-turn placeholder copy
+    // even when `threads.updated_at` has not changed since upgrading.
+    // Uses FTS5 `MATCH` inverted index first (O(1) dictionary miss in steady state) followed by
+    // exact equality filtering so normal prose discussing the phrase is never re-indexed.
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT thread_id FROM messages_fts WHERE messages_fts MATCH 'content:\"本轮未返回文本内容\"' AND role = 'assistant' AND content IN (?1, ?2)",
+            )
+            .map_err(|e| e.to_string())?;
+        let legacy_rows = stmt
+            .query_map(
+                params![
+                    crate::acp::sanitize::LEGACY_EMPTY_TURN_PLACEHOLDER_FULL,
+                    crate::acp::sanitize::LEGACY_EMPTY_TURN_PLACEHOLDER_ASCII
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        for r in legacy_rows {
+            let tid = r.map_err(|e| e.to_string())?;
+            if current_threads.contains_key(&tid) {
+                dirty_set.insert(tid);
+            }
+        }
+    }
+    let dirty: Vec<String> = dirty_set.into_iter().collect();
 
     if removed.is_empty() && dirty.is_empty() {
         return Ok(());
@@ -935,13 +984,9 @@ fn render_markdown_export(
 
     md.push_str("## Conversation\n\n");
     let raw_items: Vec<Value> = serde_json::from_str(&thread.stream_json).unwrap_or_default();
-    let message_count = raw_items.len();
 
-    if raw_items.is_empty() {
-        md.push_str("_No messages in this thread._\n\n");
-    }
-
-    for (idx, val) in raw_items.into_iter().enumerate() {
+    let mut visible_idx = 0usize;
+    for val in raw_items {
         if let Ok(item) = serde_json::from_value::<StreamItem>(val.clone()) {
             match item {
                 StreamItem::User {
@@ -951,7 +996,8 @@ fn render_markdown_export(
                     attachments,
                     ..
                 } => {
-                    md.push_str(&format!("### {}. User ({})\n\n", idx + 1, time));
+                    visible_idx += 1;
+                    md.push_str(&format!("### {}. User ({})\n\n", visible_idx, time));
                     if let Some(m) = mention.filter(|s| !s.trim().is_empty()) {
                         md.push_str(&format!("> Mention: `@{m}`\n\n"));
                     }
@@ -973,9 +1019,21 @@ fn render_markdown_export(
                     text,
                     thought,
                     thought_sec,
+                    tool_calls,
                     metrics,
                     ..
                 } => {
+                    let clean_text = crate::acp::sanitize::sanitize_assistant_text(&text);
+                    let trimmed_text = clean_text.trim();
+                    let clean_thought = thought
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let clean_tools = tool_calls.as_deref().filter(|v| !v.is_empty());
+                    if trimmed_text.is_empty() && clean_thought.is_none() && clean_tools.is_none() {
+                        continue;
+                    }
+                    visible_idx += 1;
                     let who = author
                         .as_deref()
                         .filter(|s| !s.trim().is_empty())
@@ -987,23 +1045,47 @@ fn render_markdown_export(
                         .unwrap_or_default();
                     md.push_str(&format!(
                         "### {}. Assistant — {}{} ({})\n\n",
-                        idx + 1,
+                        visible_idx,
                         who,
                         badge_suffix,
                         time
                     ));
-                    if let Some(th) = thought.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Some(th) = clean_thought {
                         let label = match thought_sec {
                             Some(sec) => format!("Thinking ({sec}s)"),
                             None => "Thinking".to_string(),
                         };
                         md.push_str(&format!(
                             "<details>\n<summary>{label}</summary>\n\n{}\n\n</details>\n\n",
-                            th.trim()
+                            th
                         ));
                     }
-                    md.push_str(text.trim());
-                    md.push_str("\n\n");
+                    if let Some(calls) = clean_tools {
+                        md.push_str("**Tools:**\n");
+                        for tc in calls {
+                            let target = tc
+                                .target
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!(" `{s}`"))
+                                .unwrap_or_default();
+                            let summary = tc
+                                .summary
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| format!(" — {s}"))
+                                .unwrap_or_default();
+                            md.push_str(&format!(
+                                "- `{}`{} ({}){}\n",
+                                tc.tool_name, target, tc.status, summary
+                            ));
+                        }
+                        md.push('\n');
+                    }
+                    if !trimmed_text.is_empty() {
+                        md.push_str(trimmed_text);
+                        md.push_str("\n\n");
+                    }
                     if let Some(m) = metrics {
                         let mut parts = Vec::new();
                         if let Some(model) = m.model.as_deref().filter(|s| !s.is_empty()) {
@@ -1030,10 +1112,11 @@ fn render_markdown_export(
                     launched,
                     ..
                 } => {
+                    visible_idx += 1;
                     let status = if launched { "launched" } else { "proposed" };
                     md.push_str(&format!(
                         "### {}. Plan Proposal — {} ({})\n\n",
-                        idx + 1,
+                        visible_idx,
                         title,
                         status
                     ));
@@ -1047,9 +1130,10 @@ fn render_markdown_export(
                     steps,
                     ..
                 } => {
+                    visible_idx += 1;
                     md.push_str(&format!(
                         "### {}. Auto Summary — {} ({})\n\n",
-                        idx + 1,
+                        visible_idx,
                         headline,
                         duration
                     ));
@@ -1070,7 +1154,8 @@ fn render_markdown_export(
                     tests_summary,
                     ..
                 } => {
-                    md.push_str(&format!("### {}. Deliverable ({})\n\n", idx + 1, time));
+                    visible_idx += 1;
+                    md.push_str(&format!("### {}. Deliverable ({})\n\n", visible_idx, time));
                     md.push_str(text.trim());
                     md.push_str(&format!(
                         "\n\n> Files: {files_count} · +{add} / -{del} · Tests: {tests_summary}\n\n"
@@ -1082,7 +1167,8 @@ fn render_markdown_export(
                     resolved,
                     ..
                 } => {
-                    md.push_str(&format!("### {}. Decision — {}\n\n", idx + 1, title));
+                    visible_idx += 1;
+                    md.push_str(&format!("### {}. Decision — {}\n\n", visible_idx, title));
                     for opt in options {
                         let mark = if resolved.as_deref() == Some(opt.id.as_str()) {
                             "[x]"
@@ -1103,9 +1189,10 @@ fn render_markdown_export(
                     time,
                     ..
                 } => {
+                    visible_idx += 1;
                     md.push_str(&format!(
                         "### {}. Subagent Delegation — {} ({}, {}, {}) [{}]\n\n",
-                        idx + 1,
+                        visible_idx,
                         slug,
                         role,
                         engine.display_name(),
@@ -1122,6 +1209,7 @@ fn render_markdown_export(
                 }
             }
         } else if let Some(obj) = val.as_object() {
+            visible_idx += 1;
             let kind = obj
                 .get("type")
                 .and_then(Value::as_str)
@@ -1131,8 +1219,17 @@ fn render_markdown_export(
                 .or_else(|| obj.get("summary"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            md.push_str(&format!("### {}. {}\n\n{}\n\n", idx + 1, kind, text.trim()));
+            md.push_str(&format!(
+                "### {}. {}\n\n{}\n\n",
+                visible_idx,
+                kind,
+                text.trim()
+            ));
         }
+    }
+
+    if visible_idx == 0 {
+        md.push_str("_No messages in this thread._\n\n");
     }
 
     let artifacts: Vec<LivingArtifact> =
@@ -1157,7 +1254,7 @@ fn render_markdown_export(
         md.push('\n');
     }
 
-    (md, message_count)
+    (md, visible_idx)
 }
 
 pub fn export_thread_document_in_dir(
@@ -1251,9 +1348,43 @@ pub fn export_thread_document_in_dir(
             exported_at,
         })
     } else {
-        let messages: Value =
-            serde_json::from_str(&thread.stream_json).unwrap_or_else(|_| json!([]));
-        let message_count = messages.as_array().map(|a| a.len()).unwrap_or(0);
+        let raw_messages: Vec<Value> =
+            serde_json::from_str(&thread.stream_json).unwrap_or_default();
+        let mut clean_messages: Vec<Value> = Vec::with_capacity(raw_messages.len());
+        for val in raw_messages {
+            if let Ok(mut item) = serde_json::from_value::<StreamItem>(val.clone()) {
+                if let StreamItem::Assistant {
+                    ref mut text,
+                    ref thought,
+                    ref tool_calls,
+                    ref artifact_id,
+                    ref artifact_ids,
+                    ref memory_refs,
+                    ref memory_write,
+                    ..
+                } = item
+                {
+                    *text = crate::acp::sanitize::sanitize_assistant_text(text);
+                    let is_empty_ghost = text.trim().is_empty()
+                        && thought.as_deref().is_none_or(|s| s.trim().is_empty())
+                        && tool_calls.as_ref().is_none_or(Vec::is_empty)
+                        && artifact_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                        && artifact_ids.as_ref().is_none_or(Vec::is_empty)
+                        && memory_refs.as_ref().is_none_or(Vec::is_empty)
+                        && memory_write.as_ref().is_none_or(|m| m.undone);
+                    if is_empty_ghost {
+                        continue;
+                    }
+                    if let Ok(serialized) = serde_json::to_value(&item) {
+                        clean_messages.push(serialized);
+                        continue;
+                    }
+                }
+            }
+            clean_messages.push(val);
+        }
+        let message_count = clean_messages.len();
+        let messages = Value::Array(clean_messages);
         let artifacts: Value =
             serde_json::from_str(&thread.artifacts_json).unwrap_or_else(|_| json!([]));
         let files: Value = serde_json::from_str(&thread.files_json).unwrap_or_else(|_| json!([]));
@@ -1346,6 +1477,7 @@ mod tests {
                 text: "Tokio async tasks should offload blocking SQLite WAL queries via spawn_blocking. Tokio runtime stalls disappear when WAL busy_timeout is set alongside tokio spawn_blocking.".to_string(),
                 thought: Some("Checked WAL pragma and tokio runtime behavior.".to_string()),
                 thought_sec: Some(3),
+                tool_calls: None,
                 artifact_id: None,
                 artifact_ids: None,
                 memory_refs: None,
@@ -1379,6 +1511,7 @@ mod tests {
                 text: "已排查数据库连接超时问题并修复重试策略。".to_string(),
                 thought: None,
                 thought_sec: None,
+                tool_calls: None,
                 artifact_id: None,
                 artifact_ids: None,
                 memory_refs: None,
@@ -1517,5 +1650,142 @@ mod tests {
 
         // Invalid format rejected
         assert!(export_thread_document_in_dir(dir, "thread-wal", "pdf").is_err());
+    }
+
+    #[test]
+    fn test_legacy_empty_turn_placeholder_stripped_in_export_and_fts5() {
+        let tmp = TempDir::new().expect("temp dir");
+        let dir = tmp.path();
+        let db_path = dir.join("keel.db");
+        let conn = Connection::open(&db_path).expect("open db");
+        crate::store::schema::init_schema(&conn).expect("init schema");
+
+        let stream = serde_json::to_string(&vec![
+            StreamItem::User {
+                id: "u1".to_string(),
+                time: "10:40".to_string(),
+                text: "另外，把原生keel砍了。".to_string(),
+                mention: None,
+                attachments: vec![],
+            },
+            StreamItem::Assistant {
+                id: "a-tool-legacy".to_string(),
+                engine: EngineId::Agy,
+                author: Some("研发主管".to_string()),
+                badge: None,
+                time: "10:41".to_string(),
+                text: "（本轮未返回文本内容）".to_string(),
+                thought: Some("先派发子任务并等待结果".to_string()),
+                thought_sec: Some(20),
+                tool_calls: Some(vec![crate::types::ToolCallSummary {
+                    id: "tc-1".to_string(),
+                    tool_name: "delegate_task".to_string(),
+                    target: Some("@release".to_string()),
+                    status: "done".to_string(),
+                    summary: Some("dispatched".to_string()),
+                    duration_ms: None,
+                    time: Some("10:41:00".to_string()),
+                }]),
+                artifact_id: None,
+                artifact_ids: None,
+                memory_refs: None,
+                memory_write: None,
+                metrics: None,
+            },
+            StreamItem::Assistant {
+                id: "a-ghost-legacy".to_string(),
+                engine: EngineId::Agy,
+                author: Some("研发主管".to_string()),
+                badge: None,
+                time: "10:42".to_string(),
+                text: "（本轮未返回文本内容）".to_string(),
+                thought: None,
+                thought_sec: None,
+                tool_calls: None,
+                artifact_id: None,
+                artifact_ids: None,
+                memory_refs: None,
+                memory_write: None,
+                metrics: None,
+            },
+            StreamItem::Assistant {
+                id: "a-prose".to_string(),
+                engine: EngineId::Agy,
+                author: Some("研发主管".to_string()),
+                badge: None,
+                time: "10:43".to_string(),
+                text: "已移除「（本轮未返回文本内容）」占位文案。".to_string(),
+                thought: None,
+                thought_sec: None,
+                tool_calls: None,
+                artifact_id: None,
+                artifact_ids: None,
+                memory_refs: None,
+                memory_write: None,
+                metrics: None,
+            },
+        ])
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO threads (id, slug, repo, project_state, ambient, selected_worker_id, active_file_idx, tests_label, tests_log, stream_json, artifacts_json, workers_json, files_json, notes_json, created_at, updated_at)
+             VALUES (?1, 'empty-turn-export', 'keel', 'chat', 'emerald', '', 0, '—', '', ?2, '[]', '[]', '[]', '[]', '2026-12-22T10:40:00Z', '2026-12-22T10:43:00Z')",
+            params!["thread-empty-turn", stream],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Markdown export omits legacy placeholder & ghost turn, preserves tools/thought and prose
+        let md_doc =
+            export_thread_document_in_dir(dir, "thread-empty-turn", "markdown").expect("export md");
+        assert_eq!(md_doc.message_count, 3, "message_count must reflect visible exported turns");
+        assert!(md_doc.content.contains("### 1. User"));
+        assert!(md_doc.content.contains("### 2. Assistant"));
+        assert!(md_doc.content.contains("<summary>Thinking (20s)</summary>"));
+        assert!(md_doc.content.contains("`delegate_task` `@release` (done)"));
+        assert!(md_doc.content.contains("### 3. Assistant"));
+        assert!(!md_doc.content.contains("### 4."));
+        assert!(md_doc.content.contains("已移除「（本轮未返回文本内容）」占位文案。"));
+        assert!(
+            !md_doc.content.contains("\n（本轮未返回文本内容）\n"),
+            "legacy placeholder line must not appear in markdown export: {}",
+            md_doc.content
+        );
+
+        // JSON export also strips legacy placeholder and drops ghost assistant row
+        let json_doc =
+            export_thread_document_in_dir(dir, "thread-empty-turn", "json").expect("export json");
+        assert_eq!(json_doc.message_count, 3);
+        let parsed: Value = serde_json::from_str(&json_doc.content).expect("valid json");
+        let msgs = parsed["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["id"], "a-tool-legacy");
+        assert_eq!(msgs[1]["text"], "");
+        assert_eq!(msgs[2]["id"], "a-prose");
+
+        // Simulate pre-upgrade stale FTS5 index with unchanged updated_at -> auto self-heal on search!
+        {
+            let c = open_db(dir).expect("open db");
+            c.execute(
+                "INSERT INTO messages_fts (thread_id, thread_slug, repo_id, msg_index, role, content) VALUES ('thread-empty-turn', 'empty-turn-export', 'keel', '1', 'assistant', '（本轮未返回文本内容）')",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO messages_fts_meta (thread_id, updated_at) VALUES ('thread-empty-turn', '2026-12-22T10:43:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Incremental search self-heals stale legacy placeholder rows automatically
+        let hits = search_all_messages_in_dir(dir, "本轮未返回文本内容", None, Some(10))
+            .expect("search placeholder phrase");
+        assert_eq!(hits.len(), 1, "only real prose turn should match after FTS5 self-heal");
+        assert_eq!(hits[0].msg_index, 3);
+        let thought_hits = search_all_messages_in_dir(dir, "派发子任务", None, Some(10))
+            .expect("search thought fallback");
+        assert_eq!(thought_hits.len(), 1);
+        assert_eq!(thought_hits[0].msg_index, 1);
     }
 }

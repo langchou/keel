@@ -124,7 +124,12 @@ impl SwarmRuntime {
                     .flatten()
                     .map(|t| t.repo)
             })?;
-        if repo_id.is_empty() || repo_id == "global" || repo_id == "free" || repo_id == "自由空间" {
+        if repo_id.is_empty()
+            || repo_id.eq_ignore_ascii_case("global")
+            || repo_id.eq_ignore_ascii_case("global-space")
+            || repo_id.eq_ignore_ascii_case("free")
+            || repo_id == "自由空间"
+        {
             return None;
         }
         let repos = self.store.list_repos().ok()?;
@@ -132,7 +137,13 @@ impl SwarmRuntime {
             .into_iter()
             .find(|r| r.id == repo_id || r.name == repo_id)
             .map(|r| r.path)
-            .filter(|p| !p.trim().is_empty())
+            .filter(|p| {
+                let trimmed = p.trim();
+                !trimmed.is_empty()
+                    && !crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(
+                        trimmed,
+                    ))
+            })
     }
 
     /// Save & broadcast a single shared-board post, waking any mentioned `Wait`/`Gate` workers
@@ -1371,6 +1382,7 @@ async fn run_coordinator_background(
             text: final_reply,
             thought: None,
             thought_sec: None,
+            tool_calls: None,
             artifact_id: None,
             artifact_ids: None,
             memory_refs: None,

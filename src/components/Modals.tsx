@@ -18,7 +18,7 @@ import {
   Search,
   Shield,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { extractBotPurpose } from '../data/botTemplates';
 import { THEMES } from '../data/seed';
@@ -99,7 +99,7 @@ export function CreateAgentModal({
     <DialogShell open={open} onClose={onClose} width={520} ariaLabel="新建智能体">
       <div className="modal-head">
         <span className="modal-head-title">
-          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>新建智能体</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -183,7 +183,7 @@ export function CreateAgentModal({
                     aria-pressed={on}
                     onClick={() => setSkills((prev) => (on ? prev.filter((x) => x !== p.name) : [...prev, p.name]))}
                   >
-                    {on && <Check size={12} strokeWidth={1.6} trigger="none" />}
+                    {on && <Check size={12} strokeWidth={1.6} />}
                     <span>{p.name}</span>
                   </button>
                 );
@@ -511,15 +511,15 @@ function renderFuzzyLabel(label: string, matchedIndices: number[]): React.ReactN
 function CategoryBadgeIcon({ category }: { category: CommandCategoryId }) {
   switch (category) {
     case 'commands':
-      return <Command size={11} strokeWidth={1.7} trigger="none" />;
+      return <Command size={11} strokeWidth={1.7} />;
     case 'threads':
-      return <MessageSquare size={11} strokeWidth={1.7} trigger="none" />;
+      return <MessageSquare size={11} strokeWidth={1.7} />;
     case 'bots':
-      return <Bot size={11} strokeWidth={1.7} trigger="none" />;
+      return <Bot size={11} strokeWidth={1.7} />;
     case 'themes':
-      return <Palette size={11} strokeWidth={1.7} trigger="none" />;
+      return <Palette size={11} strokeWidth={1.7} />;
     case 'engines':
-      return <Cpu size={11} strokeWidth={1.7} trigger="none" />;
+      return <Cpu size={11} strokeWidth={1.7} />;
   }
 }
 
@@ -538,23 +538,23 @@ function EntryLeadingIcon({ entry }: { entry: PaletteEntry }) {
   }
   switch (entry._iconKind) {
     case 'search':
-      return <Search size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Search size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'shortcuts':
-      return <Keyboard size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Keyboard size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'export':
-      return <Download size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Download size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'files':
-      return <FolderOpen size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <FolderOpen size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'thread':
-      return <MessageSquare size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <MessageSquare size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'bot':
-      return <Bot size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Bot size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'theme':
-      return <Palette size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Palette size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     case 'engine':
-      return <Cpu size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />;
+      return <Cpu size={13} strokeWidth={1.65} color="var(--ink-muted)" />;
     default:
-      return <Command size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+      return <Command size={13} strokeWidth={1.6} color="var(--ink-muted)" />;
   }
 }
 
@@ -1104,7 +1104,7 @@ export function CommandPaletteModal({
     >
       <style>{CMD_PALETTE_UPGRADE_CSS}</style>
       <div className="cmd-input-wrap">
-        <Search size={16} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+        <Search size={16} strokeWidth={1.6} color="var(--ink-muted)" />
         <input
           ref={inputRef}
           autoFocus
@@ -1146,7 +1146,7 @@ export function CommandPaletteModal({
               inputRef.current?.focus();
             }}
           >
-            <X size={13} strokeWidth={1.7} trigger="none" />
+            <X size={13} strokeWidth={1.7} />
           </button>
         )}
         <span className="kbd">ESC</span>
@@ -1201,7 +1201,7 @@ export function CommandPaletteModal({
                     <span className="cmd-row-right">
                       {item.active && (
                         <span className="cmd-active-pill">
-                          <Check size={10} strokeWidth={2} trigger="none" />
+                          <Check size={10} strokeWidth={2} />
                           <span>当前</span>
                         </span>
                       )}
@@ -1231,7 +1231,7 @@ export function CommandPaletteModal({
                 onOpenGlobalSearch();
               }}
             >
-              <Search size={10} strokeWidth={1.7} trigger="none" />
+              <Search size={10} strokeWidth={1.7} />
               <span>全文检索 {isMac ? '⌘⇧F' : 'Ctrl+Shift+F'}</span>
             </button>
           )}
@@ -1244,7 +1244,7 @@ export function CommandPaletteModal({
                 onOpenShortcuts();
               }}
             >
-              <Keyboard size={10} strokeWidth={1.7} trigger="none" />
+              <Keyboard size={10} strokeWidth={1.7} />
               <span>快捷键 {isMac ? '⌘/' : 'Ctrl+/'}</span>
             </button>
           )}
@@ -1280,7 +1280,7 @@ export function AddRepoModal({
     <DialogShell open={open} onClose={onClose} ariaLabel="打开项目">
       <div className="modal-head">
         <span className="modal-head-title">
-          <FolderPlus size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <FolderPlus size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>打开项目</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -1417,7 +1417,7 @@ export function DelegateTaskModal({
     <DialogShell open={open} onClose={onClose} width={520} ariaLabel="委派子任务">
       <div className="modal-head">
         <span className="modal-head-title">
-          <GitFork size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <GitFork size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>委派子任务</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -1497,7 +1497,7 @@ export function DelegateTaskModal({
                   onClick={() => setIsolation(opt.id)}
                 >
                   {active && <SlidingIndicator layoutId="modal-delegate-iso" />}
-                  {opt.id === 'worktree' && <GitBranch size={12} strokeWidth={1.6} trigger="none" />}
+                  {opt.id === 'worktree' && <GitBranch size={12} strokeWidth={1.6} />}
                   <span>{opt.label}</span>
                 </button>
               );
@@ -1565,7 +1565,7 @@ export function DelegateTaskModal({
             取消
           </button>
           <button type="submit" className="btn primary" disabled={busy || !prompt.trim()}>
-            <GitFork size={14} strokeWidth={1.6} trigger="none" />
+            <GitFork size={14} strokeWidth={1.6} />
             <span>{busy ? '启动中…' : '委派并启动'}</span>
           </button>
         </div>
@@ -1633,7 +1633,7 @@ export function HandoffThreadModal({
     <DialogShell open={open} onClose={onClose} width={520} ariaLabel="交接到新线程">
       <div className="modal-head">
         <span className="modal-head-title">
-          <Forward size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Forward size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>交接到新线程</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -1689,7 +1689,7 @@ export function HandoffThreadModal({
                   onClick={() => setIsolation(opt.id)}
                 >
                   {active && <SlidingIndicator layoutId="modal-handoff-iso" />}
-                  {opt.id === 'worktree' && <GitBranch size={12} strokeWidth={1.6} trigger="none" />}
+                  {opt.id === 'worktree' && <GitBranch size={12} strokeWidth={1.6} />}
                   <span>{opt.label}</span>
                 </button>
               );
@@ -1729,7 +1729,7 @@ export function HandoffThreadModal({
             取消
           </button>
           <button type="submit" className="btn primary" disabled={busy || !goal.trim()}>
-            <Forward size={14} strokeWidth={1.6} trigger="none" />
+            <Forward size={14} strokeWidth={1.6} />
             <span>{busy ? '交接中…' : '创建并切换'}</span>
           </button>
         </div>
@@ -1777,7 +1777,7 @@ export function ConfirmActionModal({
     <DialogShell open={open} onClose={busy ? () => {} : onClose} width={410} ariaLabel={title}>
       <div className="modal-head">
         <span className="modal-head-title">
-          <CircleAlert size={16} strokeWidth={1.65} color="var(--danger-ink)" trigger="none" />
+          <CircleAlert size={16} strokeWidth={1.65} color="var(--danger-ink)" />
           <span>{title}</span>
         </span>
         <button
@@ -1857,7 +1857,6 @@ export function ToastRack({
               size={14}
               strokeWidth={1.6}
               color={t.tone === 'emerald' || t.tone === 'ok' ? 'var(--ok)' : 'var(--warn)'}
-              trigger="none"
             />
             <span>{t.text}</span>
           </m.div>

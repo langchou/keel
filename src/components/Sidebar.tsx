@@ -30,7 +30,7 @@ import {
   Trash,
   Waypoints,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
 import { useImeGuard } from '../lib/ime';
 import { ipc } from '../lib/ipc';
@@ -44,11 +44,9 @@ import type {
 } from '../types/ipc';
 import { AnchoredPopover } from './motion/Overlays';
 import { CollapseRegion } from './motion/CollapseRegion';
-import { KeelDinoAvatar } from './KeelDinoAvatar';
-import { KeelMascotSvg } from './KeelMascotPet';
+import { EntityMonogram } from './EntityMonogram';
 import { SidebarStatusFilterBar, type SidebarThreadFilter } from './TriageInboxPopover';
 import { ENGINE_META, EngineLogo, SessionTitle } from './VendorLogo';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 import {
   SIDEBAR_BOT_CHATS_COLLAPSED_KEY,
   SIDEBAR_BOTS_SECTION_COLLAPSED_KEY,
@@ -478,11 +476,11 @@ export function Sidebar({
   const hasQuery = normalizedQuery.length > 0;
 
   const effectiveBotsOnlineCount = useMemo(() => {
-    if (resolvedBots.length > 0) {
+    if (bots !== undefined || resolvedBots.length > 0) {
       return resolvedBots.filter(isBotOnline).length;
     }
     return sharedBotsOnlineCount;
-  }, [resolvedBots, sharedBotsOnlineCount]);
+  }, [bots, resolvedBots, sharedBotsOnlineCount]);
 
   const registeredBotHandleSig = buildRegisteredBotHandleSignature(resolvedBots);
   const registeredBotHandleKeys = useMemo(
@@ -892,6 +890,7 @@ export function Sidebar({
     filteredRepoEntries.length > 0;
 
   const isFilteredSidebar = hasQuery || statusFilter !== 'all';
+  const showZeroBotsEmpty = resolvedBots.length === 0 && !hasQuery && statusFilter === 'all';
   const showPrimaryNav =
     (statusFilter === 'all' && (!hasQuery || filteredBotEntries.length > 0)) ||
     (statusFilter !== 'all' && filteredBotEntries.length > 0);
@@ -1047,9 +1046,9 @@ export function Sidebar({
               {threadEngine ? (
                 <EngineLogo engine={threadEngine} size={14} />
               ) : isDelegatedSession ? (
-                <GitFork size={13} strokeWidth={1.6} trigger="none" className="sb-thread-glyph-muted" />
+                <GitFork size={13} strokeWidth={1.6} className="sb-thread-glyph-muted" />
               ) : (
-                <MessageSquare size={13} strokeWidth={1.6} trigger="none" className="sb-thread-glyph-muted" />
+                <MessageSquare size={13} strokeWidth={1.6} className="sb-thread-glyph-muted" />
               )}
             </span>
             <input
@@ -1101,9 +1100,9 @@ export function Sidebar({
             {threadEngine ? (
               <EngineLogo engine={threadEngine} size={14} />
             ) : isDelegatedSession ? (
-              <GitFork size={13} strokeWidth={1.6} trigger="none" className="sb-thread-glyph-muted" />
+              <GitFork size={13} strokeWidth={1.6} className="sb-thread-glyph-muted" />
             ) : (
-              <MessageSquare size={13} strokeWidth={1.6} trigger="none" className="sb-thread-glyph-muted" />
+              <MessageSquare size={13} strokeWidth={1.6} className="sb-thread-glyph-muted" />
             )}
           </span>
           <SessionTitle className="sb-thread-title" state={titleState} unread={isFailed || isDec || isUnreadDone}>
@@ -1115,12 +1114,12 @@ export function Sidebar({
               title={delegatedBadgeTitle}
               aria-label={delegatedBadgeTitle}
             >
-              <GitFork size={10} strokeWidth={1.7} trigger="none" />
+              <GitFork size={10} strokeWidth={1.7} />
             </span>
           )}
           {pinned && (
             <span className="sb-pin-badge" title="已置顶" aria-label="已置顶">
-              <Pin size={11} strokeWidth={1.7} trigger="none" />
+              <Pin size={11} strokeWidth={1.7} />
             </span>
           )}
           {subStats && subStats.waiting > 0 ? (
@@ -1135,7 +1134,7 @@ export function Sidebar({
           <span className="sb-thread-meta">
             {isFailed ? (
               <span className="sb-status-icon err" title="执行失败">
-                <CircleAlert size={13} strokeWidth={1.7} trigger="none" />
+                <CircleAlert size={13} strokeWidth={1.7} />
               </span>
             ) : isDec && threadTodoDecisionCount > 0 ? (
               <span
@@ -1152,11 +1151,11 @@ export function Sidebar({
                 className="sb-status-icon dec"
                 title={isSidebarThreadWaitingReply(p) ? '等待回复' : '需要你决定'}
               >
-                <MessageCircleQuestion size={13} strokeWidth={1.65} trigger="none" />
+                <MessageCircleQuestion size={13} strokeWidth={1.65} />
               </span>
             ) : isRun ? (
               <span className="sb-status-icon run" title="执行中">
-                <LoaderCircle className="run-icon" size={13} strokeWidth={1.65} trigger="none" />
+                <LoaderCircle className="run-icon" size={13} strokeWidth={1.65} />
               </span>
             ) : p.projectState === 'shipped' && p.prNumber ? (
               <span className="sb-row-time mono">#{p.prNumber}</span>
@@ -1180,7 +1179,7 @@ export function Sidebar({
                   openThreadMenuAt(rc.left, rc.bottom + 4);
                 }}
               >
-                <MoreHorizontal size={12} strokeWidth={1.65} trigger="none" />
+                <MoreHorizontal size={12} strokeWidth={1.65} />
               </button>
             )}
             {onRenameThread && (
@@ -1194,7 +1193,7 @@ export function Sidebar({
                   startInlineRename(p.id, displayTitle);
                 }}
               >
-                <Pencil size={12} strokeWidth={1.6} trigger="none" />
+                <Pencil size={12} strokeWidth={1.6} />
               </button>
             )}
             {onDeleteThread && (
@@ -1208,7 +1207,7 @@ export function Sidebar({
                   onDeleteThread(p.id);
                 }}
               >
-                <Trash size={12} strokeWidth={1.6} trigger="none" />
+                <Trash size={12} strokeWidth={1.6} />
               </button>
             )}
           </div>
@@ -1304,7 +1303,7 @@ export function Sidebar({
     >
       {dragFolderOver && !sideCollapsed && (
         <div className="sb-drop-overlay" aria-live="polite">
-          <FolderPlus size={20} strokeWidth={1.6} trigger="none" />
+          <FolderPlus size={20} strokeWidth={1.6} />
           <span>松开添加项目文件夹</span>
           <span className="sb-drop-overlay-sub">拖入本地目录即可注册为工作区仓库</span>
         </div>
@@ -1471,9 +1470,9 @@ export function Sidebar({
                     }`}
                   />
                   {activeRemoteHost ? (
-                    <Server size={13} strokeWidth={1.6} trigger="none" />
+                    <Server size={13} strokeWidth={1.6} />
                   ) : (
-                    <Laptop size={13} strokeWidth={1.6} trigger="none" />
+                    <Laptop size={13} strokeWidth={1.6} />
                   )}
                   <span className="host-switcher-label">
                     {switchingHost
@@ -1482,7 +1481,7 @@ export function Sidebar({
                       ? activeRemoteHost.hostName
                       : '本机'}
                   </span>
-                  <ChevronDown size={12} strokeWidth={1.6} trigger="none" />
+                  <ChevronDown size={12} strokeWidth={1.6} />
                 </button>
 
                 <AnchoredPopover
@@ -1506,12 +1505,12 @@ export function Sidebar({
                     }}
                   >
                     <span className="remote-host-dot ok" />
-                    <Laptop size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Laptop size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                     <span className="menu-label">
                       <span className="menu-title">本机</span>
                     </span>
                     {activeHostId === null && (
-                      <Check size={13} strokeWidth={1.7} color="var(--ink-primary)" trigger="none" />
+                      <Check size={13} strokeWidth={1.7} color="var(--ink-primary)" />
                     )}
                   </button>
                   {remoteHosts.map((h) => {
@@ -1532,7 +1531,7 @@ export function Sidebar({
                             isOnline ? 'ok' : h.state === 'connecting' ? 'warn' : 'offline'
                           }`}
                         />
-                        <Server size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                        <Server size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                         <span className="menu-label">
                           <span className="menu-title">{h.hostName}</span>
                           <span className="menu-sub">
@@ -1540,7 +1539,7 @@ export function Sidebar({
                           </span>
                         </span>
                         {activeHostId === h.endpointId && (
-                          <Check size={13} strokeWidth={1.7} color="var(--ink-primary)" trigger="none" />
+                          <Check size={13} strokeWidth={1.7} color="var(--ink-primary)" />
                         )}
                       </button>
                     );
@@ -1555,7 +1554,7 @@ export function Sidebar({
                       onOpenRemoteSettings?.();
                     }}
                   >
-                    <Globe size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Globe size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                     <span className="menu-label">
                       <span className="menu-title">管理多端共联…</span>
                     </span>
@@ -1566,7 +1565,7 @@ export function Sidebar({
 
             <div className="sb-search">
               <span className="sb-search-icon" aria-hidden="true">
-                <Search size={13} strokeWidth={1.65} trigger="none" />
+                <Search size={13} strokeWidth={1.65} />
               </span>
               <input
                 ref={searchInputRef}
@@ -1596,7 +1595,7 @@ export function Sidebar({
                     searchInputRef.current?.focus();
                   }}
                 >
-                  <X size={12} strokeWidth={1.8} trigger="none" />
+                  <X size={12} strokeWidth={1.8} />
                 </button>
               )}
             </div>
@@ -1625,7 +1624,7 @@ export function Sidebar({
                   onCloseMobile();
                 }}
               >
-                <Home size={15} strokeWidth={1.65} trigger="none" />
+                <Home size={15} strokeWidth={1.65} />
               </button>
             </div>
 
@@ -1685,10 +1684,10 @@ export function Sidebar({
                           }
                         }}
                       >
-                        <ChevronRight size={12} strokeWidth={1.7} trigger="none" />
+                        <ChevronRight size={12} strokeWidth={1.7} />
                       </span>
                     ) : (
-                      <BotMessageSquare size={14} strokeWidth={1.6} trigger="none" />
+                      <BotMessageSquare size={14} strokeWidth={1.6} />
                     )}
                     <span className="sb-nav-label">Bot</span>
                     {headerRunningBotsCount > 0 ? (
@@ -1702,7 +1701,7 @@ export function Sidebar({
                       )
                     )}
                   </button>
-                  <div className="sb-nav-actions">
+                  <div className={`sb-nav-actions ${showZeroBotsEmpty ? 'always-visible' : ''}`}>
                     {filteredBotEntries.length > 0 &&
                       !botsSectionCollapsed &&
                       !hasQuery &&
@@ -1717,7 +1716,7 @@ export function Sidebar({
                             toggleAllBotChats();
                           }}
                         >
-                          <MessageCircle size={12} strokeWidth={1.7} trigger="none" />
+                          <MessageCircle size={12} strokeWidth={1.7} />
                         </button>
                       )}
                     <button
@@ -1730,10 +1729,25 @@ export function Sidebar({
                         handleCreateBot();
                       }}
                     >
-                      <Plus size={13} strokeWidth={1.75} trigger="none" />
+                      <Plus size={13} strokeWidth={1.75} />
                     </button>
                   </div>
                 </div>
+
+                {filteredBotEntries.length === 0 && showZeroBotsEmpty && !botsSectionCollapsed && (
+                  <div className="sb-bots-list sb-bots-empty-wrap">
+                    <button
+                      type="button"
+                      className="sb-thread-row muted sb-bot-empty-cta"
+                      onClick={handleCreateBot}
+                    >
+                      <span className="sb-thread-icon" aria-hidden="true">
+                        <Plus size={13} strokeWidth={1.7} />
+                      </span>
+                      <span className="sb-thread-title">创建主管或专职 Bot…</span>
+                    </button>
+                  </div>
+                )}
 
                 {filteredBotEntries.length > 0 && (
                   <CollapseRegion open={botsListOpen} className="sb-bots-collapse">
@@ -1864,7 +1878,7 @@ export function Sidebar({
                                 toggleBotChatCollapsed(bot.id);
                               }}
                             >
-                              <ChevronRight size={11} strokeWidth={1.75} trigger="none" />
+                              <ChevronRight size={11} strokeWidth={1.75} />
                             </button>
                             <button
                               type="button"
@@ -1880,18 +1894,20 @@ export function Sidebar({
                                 className={`sb-bot-avatar ${isBotRunning ? 'running' : ''}`}
                                 aria-hidden="true"
                               >
-                                {isNativeMascotBot(bot) ? (
-                                  <KeelMascotSvg size={18} />
-                                ) : (
-                                  <KeelDinoAvatar
-                                    seed={bot.id || bot.name}
-                                    size={18}
-                                    state={isBotRunning ? 'working' : 'idle'}
-                                  />
-                                )}
+                                <EntityMonogram
+                                  seed={bot.id || bot.name}
+                                  label={bot.handle || bot.name}
+                                  isSupervisor={Boolean(bot.isSupervisor)}
+                                  size={22}
+                                />
                               </span>
                               <span className="sb-bot-copy">
-                                <span className="sb-bot-name">{bot.name}</span>
+                                <span className="sb-bot-name-line">
+                                  <span className="sb-bot-name">{bot.name}</span>
+                                  {bot.isSupervisor && (
+                                    <span className="em-supervisor-tag">主管</span>
+                                  )}
+                                </span>
                                 <span className="sb-bot-sub">
                                   <span className="sb-bot-host">{hostShort}</span>
                                   <span className="sb-bot-sep" aria-hidden="true">·</span>
@@ -1917,7 +1933,7 @@ export function Sidebar({
                               )}
                               {isBotRunning && (
                                 <span className="sb-bot-run-badge" aria-label="工作中">
-                                  <LoaderCircle className="run-icon" size={12} strokeWidth={1.9} trigger="none" />
+                                  <LoaderCircle className="run-icon" size={12} strokeWidth={1.9} />
                                 </span>
                               )}
                             </button>
@@ -1935,7 +1951,7 @@ export function Sidebar({
                                     onCloseMobile();
                                   }}
                                 >
-                                  <Plus size={12} strokeWidth={1.8} trigger="none" />
+                                  <Plus size={12} strokeWidth={1.8} />
                                 </button>
                               </div>
                             )}
@@ -1962,9 +1978,9 @@ export function Sidebar({
                                   aria-hidden="true"
                                 >
                                   {isHomeChatRunning ? (
-                                    <LoaderCircle className="run-icon" size={12} strokeWidth={1.85} trigger="none" />
+                                    <LoaderCircle className="run-icon" size={12} strokeWidth={1.85} />
                                   ) : (
-                                    <MessageCircle size={12} strokeWidth={1.6} trigger="none" />
+                                    <MessageCircle size={12} strokeWidth={1.6} />
                                   )}
                                 </span>
                                 <SessionTitle
@@ -2005,11 +2021,11 @@ export function Sidebar({
                                     </span>
                                   ) : isHomeDecision ? (
                                     <span className="sb-status-icon dec" title="需要你决定">
-                                      <MessageCircleQuestion size={12} strokeWidth={1.65} trigger="none" />
+                                      <MessageCircleQuestion size={12} strokeWidth={1.65} />
                                     </span>
                                   ) : isHomeFailed ? (
                                     <span className="sb-status-icon err" title="执行失败">
-                                      <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+                                      <CircleAlert size={12} strokeWidth={1.7} />
                                     </span>
                                   ) : isHomeChatRunning ? (
                                     <span className="sb-bot-chat-running">回复中</span>
@@ -2074,9 +2090,9 @@ export function Sidebar({
                                     <div className="sb-bot-chat-rename-row">
                                       <span className="sb-bot-chat-icon" aria-hidden="true">
                                         {isExtraDelegated ? (
-                                          <GitFork size={11} strokeWidth={1.65} trigger="none" />
+                                          <GitFork size={11} strokeWidth={1.65} />
                                         ) : (
-                                          <MessageSquare size={11} strokeWidth={1.6} trigger="none" />
+                                          <MessageSquare size={11} strokeWidth={1.6} />
                                         )}
                                       </span>
                                       <input
@@ -2145,11 +2161,11 @@ export function Sidebar({
                                       aria-hidden="true"
                                     >
                                       {isExtraRunning ? (
-                                        <LoaderCircle className="run-icon" size={11} strokeWidth={1.85} trigger="none" />
+                                        <LoaderCircle className="run-icon" size={11} strokeWidth={1.85} />
                                       ) : isExtraDelegated ? (
-                                        <GitFork size={11} strokeWidth={1.65} trigger="none" />
+                                        <GitFork size={11} strokeWidth={1.65} />
                                       ) : (
-                                        <MessageSquare size={11} strokeWidth={1.6} trigger="none" />
+                                        <MessageSquare size={11} strokeWidth={1.6} />
                                       )}
                                     </span>
                                     <SessionTitle
@@ -2169,7 +2185,7 @@ export function Sidebar({
                                     )}
                                     {extraPinned && (
                                       <span className="sb-pin-badge" title="已置顶" aria-label="已置顶">
-                                        <Pin size={10} strokeWidth={1.7} trigger="none" />
+                                        <Pin size={10} strokeWidth={1.7} />
                                       </span>
                                     )}
                                     {extraSubStats && extraSubStats.waiting > 0 ? (
@@ -2190,7 +2206,7 @@ export function Sidebar({
                                     <span className="sb-bot-chat-meta">
                                       {isExtraFailed ? (
                                         <span className="sb-status-icon err" title="执行失败">
-                                          <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+                                          <CircleAlert size={12} strokeWidth={1.7} />
                                         </span>
                                       ) : isExtraDec && extraTodoDecisionCount > 0 ? (
                                         <span
@@ -2217,7 +2233,7 @@ export function Sidebar({
                                               : '需要你决定'
                                           }
                                         >
-                                          <MessageCircleQuestion size={12} strokeWidth={1.65} trigger="none" />
+                                          <MessageCircleQuestion size={12} strokeWidth={1.65} />
                                         </span>
                                       ) : isExtraRunning ? (
                                         <span className="sb-bot-chat-running">
@@ -2241,7 +2257,7 @@ export function Sidebar({
                                           openExtraMenuAt(rc.left, rc.bottom + 4);
                                         }}
                                       >
-                                        <MoreHorizontal size={12} strokeWidth={1.65} trigger="none" />
+                                        <MoreHorizontal size={12} strokeWidth={1.65} />
                                       </button>
                                     </div>
                                   )}
@@ -2297,7 +2313,7 @@ export function Sidebar({
                       onCloseMobile();
                     }}
                   >
-                    <Waypoints size={14} strokeWidth={1.6} trigger="none" />
+                    <Waypoints size={14} strokeWidth={1.6} />
                     <span className="sb-nav-label">Keel Connect</span>
                     {meshInitialized && meshOnlineCount > 0 ? (
                       <span className="sb-mesh-live">
@@ -2338,7 +2354,6 @@ export function Sidebar({
                         <ChevronRight
                           size={12}
                           strokeWidth={1.75}
-                          trigger="none"
                           className={`sb-chevron ${freeSpaceOpen ? 'open' : ''}`}
                         />
                         <span className="sb-sec-label">自由空间</span>
@@ -2379,7 +2394,6 @@ export function Sidebar({
                         <ChevronRight
                           size={12}
                           strokeWidth={1.75}
-                          trigger="none"
                           className={`sb-chevron ${projectsOpen ? 'open' : ''}`}
                         />
                         <span className="sb-sec-label">项目</span>
@@ -2395,7 +2409,7 @@ export function Sidebar({
                           aria-label="打开项目"
                           onClick={onOpenRepoModal}
                         >
-                          <Plus size={14} strokeWidth={1.75} trigger="none" />
+                          <Plus size={14} strokeWidth={1.75} />
                         </button>
                       </div>
                     </div>
@@ -2409,7 +2423,7 @@ export function Sidebar({
                             onClick={onOpenRepoModal}
                           >
                             <span className="sb-thread-icon" aria-hidden="true">
-                              <FolderPlus size={14} strokeWidth={1.6} trigger="none" />
+                              <FolderPlus size={14} strokeWidth={1.6} />
                             </span>
                             <span className="sb-thread-title">打开本地项目…</span>
                           </button>
@@ -2449,7 +2463,6 @@ export function Sidebar({
                                   <ChevronRight
                                     size={12}
                                     strokeWidth={1.75}
-                                    trigger="none"
                                     className={`sb-chevron ${isExp ? 'open' : ''}`}
                                   />
                                   <span className="sb-proj-badge" aria-hidden="true">
@@ -2464,7 +2477,7 @@ export function Sidebar({
                                   </SessionTitle>
                                   {r.firewall && (
                                     <span className="fw-lock" title="记忆已隔离">
-                                      <Lock size={11} strokeWidth={1.6} trigger="none" />
+                                      <Lock size={11} strokeWidth={1.6} />
                                     </span>
                                   )}
                                 </button>
@@ -2472,15 +2485,15 @@ export function Sidebar({
                                 <div className="sb-proj-tail">
                                   {!isExp && hasDecision ? (
                                     <span className="sb-status-icon dec" title="需要你决定">
-                                      <MessageCircleQuestion size={13} strokeWidth={1.65} trigger="none" />
+                                      <MessageCircleQuestion size={13} strokeWidth={1.65} />
                                     </span>
                                   ) : !isExp && hasFailed ? (
                                     <span className="sb-status-icon err" title="有子任务执行失败">
-                                      <CircleAlert size={13} strokeWidth={1.7} trigger="none" />
+                                      <CircleAlert size={13} strokeWidth={1.7} />
                                     </span>
                                   ) : !isExp && hasRunning ? (
                                     <span className="sb-status-icon run" title="执行中">
-                                      <LoaderCircle className="run-icon" size={13} strokeWidth={1.65} trigger="none" />
+                                      <LoaderCircle className="run-icon" size={13} strokeWidth={1.65} />
                                     </span>
                                   ) : !isExp && items.length > 0 ? (
                                     <span className="sb-proj-count">{items.length}</span>
@@ -2501,7 +2514,7 @@ export function Sidebar({
                                       onOpenRepoMenu(r.id, rc.left, rc.bottom + 4);
                                     }}
                                   >
-                                    <MoreHorizontal size={13} strokeWidth={1.65} trigger="none" />
+                                    <MoreHorizontal size={13} strokeWidth={1.65} />
                                   </button>
                                   <button
                                     type="button"
@@ -2514,7 +2527,7 @@ export function Sidebar({
                                       onCloseMobile();
                                     }}
                                   >
-                                    <Plus size={11} strokeWidth={2} trigger="none" />
+                                    <Plus size={11} strokeWidth={2} />
                                     <span>新线程</span>
                                   </button>
                                 </div>
@@ -2532,7 +2545,7 @@ export function Sidebar({
                                       }}
                                     >
                                       <span className="sb-thread-icon" aria-hidden="true">
-                                        <Plus size={13} strokeWidth={1.7} trigger="none" />
+                                        <Plus size={13} strokeWidth={1.7} />
                                       </span>
                                       <span className="sb-thread-title">开启首条对话</span>
                                     </button>
@@ -2560,10 +2573,9 @@ export function Sidebar({
                       <ChevronRight
                         size={12}
                         strokeWidth={1.75}
-                        trigger="none"
                         className={`sb-chevron ${archivedExpanded ? 'open' : ''}`}
                       />
-                      <Archive size={12} strokeWidth={1.6} trigger="none" />
+                      <Archive size={12} strokeWidth={1.6} />
                       <span>已归档</span>
                       <span className="sb-sec-count">{archivedThreads.length}</span>
                     </button>
@@ -2666,7 +2678,7 @@ export function Sidebar({
                 startInlineRename(target.id, resolveSidebarThreadDisplayTitle(target, ownerBot));
               }}
             >
-              <Pencil size={13} strokeWidth={1.6} trigger="none" />
+              <Pencil size={13} strokeWidth={1.6} />
               <span>重命名对话</span>
             </button>
           )}
@@ -2681,7 +2693,7 @@ export function Sidebar({
                 onTogglePinThread(id);
               }}
             >
-              <Pin size={13} strokeWidth={1.6} trigger="none" />
+              <Pin size={13} strokeWidth={1.6} />
               <span>{isPinned(threadCtxMenu.thread.id) ? '取消置顶' : '置顶对话'}</span>
             </button>
           )}
@@ -2696,7 +2708,7 @@ export function Sidebar({
                 onToggleArchiveThread(id);
               }}
             >
-              <Archive size={13} strokeWidth={1.6} trigger="none" />
+              <Archive size={13} strokeWidth={1.6} />
               <span>{isArchived(threadCtxMenu.thread.id) ? '取消归档' : '归档对话'}</span>
             </button>
           )}
@@ -2713,7 +2725,7 @@ export function Sidebar({
                   onExportThread(id, 'markdown');
                 }}
               >
-                <Download size={13} strokeWidth={1.6} trigger="none" />
+                <Download size={13} strokeWidth={1.6} />
                 <span>导出 Markdown</span>
               </button>
               <button
@@ -2726,7 +2738,7 @@ export function Sidebar({
                   onExportThread(id, 'json');
                 }}
               >
-                <Download size={13} strokeWidth={1.6} trigger="none" />
+                <Download size={13} strokeWidth={1.6} />
                 <span>导出 JSON</span>
               </button>
             </>
@@ -2744,7 +2756,7 @@ export function Sidebar({
                   onDeleteThread(id);
                 }}
               >
-                <Trash size={13} strokeWidth={1.6} trigger="none" />
+                <Trash size={13} strokeWidth={1.6} />
                 <span>删除对话</span>
               </button>
             </>
@@ -2775,7 +2787,7 @@ export function Sidebar({
               handleOpenBotHomeChat(target);
             }}
           >
-            <MessageCircle size={13} strokeWidth={1.6} trigger="none" />
+            <MessageCircle size={13} strokeWidth={1.6} />
             <span>打开主聊天</span>
           </button>
           {onOpenBotChat && (
@@ -2791,7 +2803,7 @@ export function Sidebar({
                 onCloseMobile();
               }}
             >
-              <Plus size={13} strokeWidth={1.7} trigger="none" />
+              <Plus size={13} strokeWidth={1.7} />
               <span>新建独立对话</span>
             </button>
           )}
@@ -2805,7 +2817,7 @@ export function Sidebar({
               handleSelectBot(target);
             }}
           >
-            <Sliders size={13} strokeWidth={1.6} trigger="none" />
+            <Sliders size={13} strokeWidth={1.6} />
             <span>配置 Bot</span>
           </button>
           {botCtxMenu.bot.handle && (
@@ -2821,7 +2833,7 @@ export function Sidebar({
                   void ipc.writeClipboardText(handle).catch(() => {});
                 }}
               >
-                <Copy size={13} strokeWidth={1.6} trigger="none" />
+                <Copy size={13} strokeWidth={1.6} />
                 <span>复制 {botCtxMenu.bot.handle}</span>
               </button>
             </>

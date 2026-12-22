@@ -1,6 +1,8 @@
 use crate::security::redact_secrets;
 use crate::workspace::gitignore::GitIgnoreMatcher;
-use crate::workspace::path_guard::check_sensitive_path;
+use crate::workspace::path_guard::{
+    TccPathFilter, WalkTccGuard, MACOS_TCC_MEDIA_BUNDLE_EXTENSIONS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -145,6 +147,14 @@ pub fn search_workspace_content(
     let started = Instant::now();
     validate_request_inputs(req)?;
 
+    let tcc_filter = TccPathFilter::from_system();
+    if tcc_filter.is_unsafe_scan_root(canonical_root) {
+        return Err(format!(
+            "拒绝在系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录执行全文搜索：{}",
+            canonical_root.display()
+        ));
+    }
+
     let max_results = req
         .max_results
         .unwrap_or(DEFAULT_MAX_RESULTS)
@@ -168,7 +178,7 @@ pub fn search_workspace_content(
     }
 
     if let Some(rg_bin) = rg_path {
-        match search_with_ripgrep(&rg_bin, canonical_root, req, max_results, started) {
+        match search_with_ripgrep(&rg_bin, canonical_root, req, max_results, started, &tcc_filter) {
             Ok(resp) => return Ok(resp),
             Err(RgRunError::QuerySyntax(msg)) => return Err(msg),
             Err(RgRunError::SpawnUnavailable(reason)) => {
@@ -179,7 +189,7 @@ pub fn search_workspace_content(
         }
     }
 
-    search_with_builtin(canonical_root, req, max_results, started)
+    search_with_builtin(canonical_root, req, max_results, started, &tcc_filter)
 }
 
 /// Runs the zero-dependency pure-Rust workspace code search engine directly (also used as
@@ -190,6 +200,14 @@ pub fn search_workspace_content_builtin(
 ) -> Result<CodeSearchResponse, String> {
     let started = Instant::now();
     validate_request_inputs(req)?;
+
+    let tcc_filter = TccPathFilter::from_system();
+    if tcc_filter.is_unsafe_scan_root(canonical_root) {
+        return Err(format!(
+            "拒绝在系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录执行全文搜索：{}",
+            canonical_root.display()
+        ));
+    }
 
     let max_results = req
         .max_results
@@ -208,7 +226,7 @@ pub fn search_workspace_content_builtin(
         });
     }
 
-    search_with_builtin(canonical_root, req, max_results, started)
+    search_with_builtin(canonical_root, req, max_results, started, &tcc_filter)
 }
 
 fn validate_request_inputs(req: &CodeSearchRequest) -> Result<(), String> {
@@ -431,6 +449,7 @@ fn search_with_ripgrep(
     req: &CodeSearchRequest,
     max_results: usize,
     started: Instant,
+    tcc_filter: &TccPathFilter,
 ) -> Result<CodeSearchResponse, RgRunError> {
     let case_sensitive = req.case_sensitive.unwrap_or(false);
     let use_regex = req.use_regex.unwrap_or(false);
@@ -470,8 +489,14 @@ fn search_with_ripgrep(
     }
 
     // Trailing security & noisy directory exclusions always override user globs.
+    // Note: `--iglob=!*.<ext>` (WITHOUT trailing `/**`) compiles as `**/[^/]*\.<ext>`,
+    // pruning macOS media library bundle directories BEFORE `opendir()` at BOTH root and
+    // arbitrarily nested subdirectories.
     for dir in SKIPPED_DIRS {
         cmd.arg(format!("--glob=!{dir}/**"));
+    }
+    for bundle_ext in MACOS_TCC_MEDIA_BUNDLE_EXTENSIONS {
+        cmd.arg(format!("--iglob=!*.{bundle_ext}"));
     }
     for sens in SENSITIVE_RG_EXCLUDE_GLOBS {
         cmd.arg(format!("--glob={sens}"));
@@ -563,7 +588,7 @@ fn search_with_ripgrep(
                     Some(Some(p)) => p.clone(),
                     Some(None) => continue,
                     None => {
-                        let resolved = verify_candidate_file(canonical_root, &rel_path);
+                        let resolved = verify_candidate_file(canonical_root, &rel_path, tcc_filter);
                         allowed_file_cache.insert(rel_path.clone(), resolved.clone());
                         match resolved {
                             Some(p) => p,
@@ -686,19 +711,23 @@ fn search_with_ripgrep(
     })
 }
 
-fn verify_candidate_file(canonical_root: &Path, rel_path: &str) -> Option<PathBuf> {
-    if check_sensitive_path(Path::new(rel_path)).is_err() {
+fn verify_candidate_file(
+    canonical_root: &Path,
+    rel_path: &str,
+    tcc_filter: &TccPathFilter,
+) -> Option<PathBuf> {
+    if tcc_filter.check_sensitive_path(Path::new(rel_path)).is_err() {
         return None;
     }
     let joined = canonical_root.join(rel_path);
-    if check_sensitive_path(&joined).is_err() {
+    if tcc_filter.check_sensitive_path(&joined).is_err() {
         return None;
     }
     let canonical_file = std::fs::canonicalize(&joined).ok()?;
     if !canonical_file.starts_with(canonical_root) {
         return None;
     }
-    if check_sensitive_path(&canonical_file).is_err() {
+    if tcc_filter.check_sensitive_path(&canonical_file).is_err() {
         return None;
     }
     Some(canonical_file)
@@ -713,17 +742,21 @@ fn search_with_builtin(
     req: &CodeSearchRequest,
     max_results: usize,
     started: Instant,
+    tcc_filter: &TccPathFilter,
 ) -> Result<CodeSearchResponse, String> {
     let case_sensitive = req.case_sensitive.unwrap_or(false);
     let use_regex = req.use_regex.unwrap_or(false);
     let matcher = LineMatcher::compile(&req.query, case_sensitive, use_regex)?;
     let glob_filter = FileGlobFilter::parse(req.file_glob.as_deref());
 
+    let walk_guard = tcc_filter.for_walk(canonical_root);
     let mut gitignore = GitIgnoreMatcher::from_root(canonical_root);
     let deadline = started + SEARCH_TIMEOUT;
 
     let mut ctx = BuiltinWalkCtx {
         canonical_root,
+        tcc_filter,
+        walk_guard: &walk_guard,
         matcher: &matcher,
         glob_filter: &glob_filter,
         max_results,
@@ -751,6 +784,8 @@ fn search_with_builtin(
 
 struct BuiltinWalkCtx<'a> {
     canonical_root: &'a Path,
+    tcc_filter: &'a TccPathFilter,
+    walk_guard: &'a WalkTccGuard<'a>,
     matcher: &'a LineMatcher,
     glob_filter: &'a FileGlobFilter,
     max_results: usize,
@@ -785,11 +820,17 @@ fn walk_builtin_dir(
         if name.is_empty() {
             continue;
         }
+        let path = entry.path();
+        if ctx.walk_guard.should_skip_entry(&path, &name) {
+            continue;
+        }
         let Ok(ft) = entry.file_type() else {
             continue;
         };
         let is_symlink = ft.is_symlink();
-        let path = entry.path();
+        if is_symlink && ctx.walk_guard.is_symlink_target_tcc_protected(&path) {
+            continue;
+        }
         let is_dir = if is_symlink {
             match std::fs::metadata(&path) {
                 Ok(m) if m.is_dir() => continue, // Never recurse into symlinked directories (prevents cycles & escape)
@@ -821,7 +862,7 @@ fn walk_builtin_dir(
             continue;
         }
 
-        if check_sensitive_path(&path).is_err() || check_sensitive_path(Path::new(&relative_path)).is_err() {
+        if ctx.tcc_filter.check_sensitive_path(&path).is_err() {
             continue;
         }
         if gitignore.is_ignored(Path::new(&relative_path), is_dir) {
@@ -843,7 +884,7 @@ fn walk_builtin_dir(
             match std::fs::canonicalize(&path) {
                 Ok(canon)
                     if canon.starts_with(ctx.canonical_root)
-                        && check_sensitive_path(&canon).is_ok() =>
+                        && ctx.tcc_filter.check_sensitive_path(&canon).is_ok() =>
                 {
                     canon
                 }
@@ -3067,5 +3108,61 @@ public func runQuery() async {}
         .expect("full search should block symlink escape");
         assert_eq!(full.total_matches, 1);
         assert_eq!(full.files[0].relative_path, "src/nested/deep/module.ts");
+    }
+
+    #[test]
+    fn test_code_search_blocks_home_root_and_skips_macos_media_bundles() {
+        let base = TempDir::new().unwrap();
+        let ws = base.path().join("ws");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::create_dir_all(ws.join("Apple.musiclibrary")).unwrap();
+        fs::create_dir_all(ws.join("Photos Library.PhotosLibrary")).unwrap();
+        fs::create_dir_all(ws.join("TV.tvlibrary")).unwrap();
+        fs::create_dir_all(ws.join("sub/nested/Photos Library.photoslibrary")).unwrap();
+        fs::create_dir_all(ws.join("sub/nested/Deep.musiclibrary")).unwrap();
+
+        fs::write(ws.join("src/app.rs"), "pub const TCC_NEEDLE: &str = \"ok\";\n").unwrap();
+        fs::write(ws.join("Apple.musiclibrary/meta.txt"), "TCC_NEEDLE in music\n").unwrap();
+        fs::write(
+            ws.join("Photos Library.PhotosLibrary/meta.txt"),
+            "TCC_NEEDLE in photos\n",
+        )
+        .unwrap();
+        fs::write(ws.join("TV.tvlibrary/meta.txt"), "TCC_NEEDLE in tv\n").unwrap();
+        fs::write(
+            ws.join("sub/nested/Photos Library.photoslibrary/database.txt"),
+            "TCC_NEEDLE nested photos\n",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("sub/nested/Deep.musiclibrary/meta.txt"),
+            "TCC_NEEDLE nested music\n",
+        )
+        .unwrap();
+
+        let root = fs::canonicalize(&ws).unwrap();
+        let req = CodeSearchRequest {
+            root_path: root.to_string_lossy().into_owned(),
+            query: "TCC_NEEDLE".to_string(),
+            case_sensitive: Some(true),
+            use_regex: Some(false),
+            file_glob: None,
+            max_results: Some(20),
+        };
+
+        let builtin = search_workspace_content_builtin(&root, &req).expect("builtin search ok");
+        assert_eq!(builtin.total_matches, 1);
+        assert_eq!(builtin.files[0].relative_path, "src/app.rs");
+
+        let full = search_workspace_content(&root, &req).expect("full search ok");
+        assert_eq!(full.total_matches, 1);
+        assert_eq!(full.files[0].relative_path, "src/app.rs");
+
+        // Real `$HOME` and `/` roots must be rejected immediately
+        assert!(search_workspace_content_builtin(Path::new("/"), &req).is_err());
+        if let Some(real_home) = dirs::home_dir() {
+            assert!(search_workspace_content(&real_home, &req).is_err());
+            assert!(search_workspace_content_builtin(&real_home, &req).is_err());
+        }
     }
 }

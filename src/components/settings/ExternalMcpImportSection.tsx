@@ -7,7 +7,7 @@ import {
   Plug,
   Radio,
   Trash,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { matchesSearchQuery, useExtSettings } from './extSettings';
 import '../../styles/terminal-rules-orca.css';
 
@@ -274,7 +274,7 @@ export function ExternalMcpImportSection({
         <div className="prm-import-strip">
           <div className="prm-import-copy">
             <span className="prm-import-icon">
-              <Import size={16} strokeWidth={1.7} trigger="none" />
+              <Import size={16} strokeWidth={1.7} />
             </span>
             <div className="ks-row-copy">
               <span className="ks-row-label">从已有本地 CLI 配置同步 MCP 服务器</span>
@@ -293,9 +293,9 @@ export function ExternalMcpImportSection({
               onClick={() => void handleImportExternalMcp()}
             >
               {importingMcp ? (
-                <LoaderCircle size={13} strokeWidth={1.8} className="prm-spin" trigger="none" />
+                <LoaderCircle size={13} strokeWidth={1.8} className="prm-spin" />
               ) : (
-                <Import size={13} strokeWidth={1.7} trigger="none" />
+                <Import size={13} strokeWidth={1.7} />
               )}
               <span>
                 {importingMcp ? '正在导入…' : '一键导入 ~/.gemini & ~/.claude MCP 配置'}
@@ -310,7 +310,7 @@ export function ExternalMcpImportSection({
                 onClick={() => void handleProbeAll()}
                 title="依次向已启用的外部 MCP 服务发起 initialize + tools/list 探测"
               >
-                <Radio size={12} strokeWidth={1.7} trigger="none" />
+                <Radio size={12} strokeWidth={1.7} />
                 <span>探测全部</span>
               </button>
             )}
@@ -340,7 +340,7 @@ export function ExternalMcpImportSection({
               <div className="prm-mcp-row" key={srv.id}>
                 <div className="prm-mcp-ident">
                   <span className="ks-engine-tile">
-                    <Plug size={15} strokeWidth={1.6} trigger="none" />
+                    <Plug size={15} strokeWidth={1.6} />
                   </span>
                   <div className="prm-mcp-copy">
                     <div className="prm-mcp-title-line">
@@ -354,13 +354,12 @@ export function ExternalMcpImportSection({
                             size={10}
                             strokeWidth={2}
                             className="prm-spin"
-                            trigger="none"
                           />
                           <span>探测中…</span>
                         </span>
                       ) : srv.lastProbeOk === true ? (
                         <span className="prm-probe-badge ok">
-                          <CircleCheck size={11} strokeWidth={1.9} trigger="none" />
+                          <CircleCheck size={11} strokeWidth={1.9} />
                           <span>
                             在线 · {toolCount} 个工具
                             {srv.lastProbeLatencyMs != null ? ` · ${srv.lastProbeLatencyMs}ms` : ''}
@@ -371,7 +370,7 @@ export function ExternalMcpImportSection({
                           className="prm-probe-badge fail"
                           title={srv.lastProbeError || '探测失败'}
                         >
-                          <CircleAlert size={11} strokeWidth={1.9} trigger="none" />
+                          <CircleAlert size={11} strokeWidth={1.9} />
                           <span>探测失败</span>
                         </span>
                       ) : (
@@ -414,7 +413,7 @@ export function ExternalMcpImportSection({
                     onClick={() => void handleProbeServer(srv)}
                     title={`实时探测 ${srv.name}`}
                   >
-                    <Radio size={11} strokeWidth={1.7} trigger="none" />
+                    <Radio size={11} strokeWidth={1.7} />
                     <span>探测</span>
                   </button>
 
@@ -436,7 +435,7 @@ export function ExternalMcpImportSection({
                     aria-label={`移除 ${srv.name}`}
                     title={`移除 ${srv.name}`}
                   >
-                    <Trash size={13} strokeWidth={1.6} trigger="none" />
+                    <Trash size={13} strokeWidth={1.6} />
                   </button>
                 </div>
               </div>

@@ -13,7 +13,7 @@ import {
   RotateCw,
   Sparkles,
   Terminal,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { EngineId, SystemSetupSnapshot } from '../types/ipc';
 import { SystemPermissionsCard } from './SystemPermissionsCard';
 import {
@@ -540,7 +540,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
               >
                 <span className="obw-step-num mono">
                   {isDone && !isActive ? (
-                    <Check size={11} strokeWidth={2.1} trigger="none" />
+                    <Check size={11} strokeWidth={2.1} />
                   ) : (
                     item.id
                   )}
@@ -574,7 +574,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                   onClick={() => setStep(2)}
                 >
                   <span>下一步：AI 供应商</span>
-                  <ArrowRight size={13} strokeWidth={1.8} trigger="none" />
+                  <ArrowRight size={13} strokeWidth={1.8} />
                 </button>
               </div>
             </footer>
@@ -614,7 +614,6 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                       size={12.5}
                       strokeWidth={1.7}
                       className={scanning ? 'vsl-spin' : undefined}
-                      trigger="none"
                     />
                     <span>{scanning ? '正在扫描…' : '重新扫描'}</span>
                   </button>
@@ -651,7 +650,6 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                         size={14}
                         strokeWidth={1.6}
                         className="obw-engine-arrow"
-                        trigger="none"
                       />
                     </div>
                     <div className="obw-engine-meta">{formatProbeMetaLine(probe)}</div>
@@ -663,7 +661,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
             {/* Inline install / login helper when selected provider isn't ready */}
             {activeState === 'ready' ? (
               <div className="obw-ready-banner">
-                <CircleCheck size={16} strokeWidth={1.8} trigger="none" />
+                <CircleCheck size={16} strokeWidth={1.8} />
                 <div className="obw-ready-copy">
                   <strong>{activeLoginSpec.displayName} 已就绪</strong>
                   <span>可直接进入下一步选择工作目录，或点击上方卡片切换默认供应商。</span>
@@ -673,7 +671,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
               <div className="obw-inline-setup">
                 {loadingSpecEngine === selectedEngine && (
                   <div className="obw-loading-note">
-                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
                     <span>正在获取 {activeLoginSpec.displayName} 登录与安装指令…</span>
                   </div>
                 )}
@@ -690,12 +688,12 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                         >
                           {copiedTarget === 'install' ? (
                             <>
-                              <Check size={12} strokeWidth={1.8} trigger="none" />
+                              <Check size={12} strokeWidth={1.8} />
                               <span>已复制</span>
                             </>
                           ) : (
                             <>
-                              <Copy size={12} strokeWidth={1.7} trigger="none" />
+                              <Copy size={12} strokeWidth={1.7} />
                               <span>复制</span>
                             </>
                           )}
@@ -707,7 +705,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                             disabled={runningLoginCommand}
                             onClick={() => void onRunLoginCommand(activeLoginSpec, 'install')}
                           >
-                            <Terminal size={12} strokeWidth={1.7} trigger="none" />
+                            <Terminal size={12} strokeWidth={1.7} />
                             <span>在终端安装</span>
                           </button>
                         )}
@@ -728,12 +726,12 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                       >
                         {copiedTarget === 'login' ? (
                           <>
-                            <Check size={12} strokeWidth={1.8} trigger="none" />
+                            <Check size={12} strokeWidth={1.8} />
                             <span>已复制</span>
                           </>
                         ) : (
                           <>
-                            <Copy size={12} strokeWidth={1.7} trigger="none" />
+                            <Copy size={12} strokeWidth={1.7} />
                             <span>复制</span>
                           </>
                         )}
@@ -746,9 +744,9 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                           onClick={() => void onRunLoginCommand(activeLoginSpec, 'login')}
                         >
                           {runningLoginCommand ? (
-                            <LoaderCircle size={12.5} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                            <LoaderCircle size={12.5} strokeWidth={1.7} className="vsl-spin" />
                           ) : (
-                            <Terminal size={12.5} strokeWidth={1.7} trigger="none" />
+                            <Terminal size={12.5} strokeWidth={1.7} />
                           )}
                           <span>在终端登录</span>
                         </button>
@@ -761,7 +759,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                   )}
                   {activeLoginSpec.envHints.length > 0 && (
                     <div className="obw-env-row">
-                      <KeyRound size={11.5} strokeWidth={1.7} trigger="none" />
+                      <KeyRound size={11.5} strokeWidth={1.7} />
                       <span className="obw-env-caption">或通过环境变量配置：</span>
                       {activeLoginSpec.envHints.map((envName) => (
                         <code key={envName} className="obw-env-chip mono">
@@ -789,7 +787,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                   onClick={() => setStep(3)}
                 >
                   <span>下一步：选择工作区</span>
-                  <ArrowRight size={13} strokeWidth={1.8} trigger="none" />
+                  <ArrowRight size={13} strokeWidth={1.8} />
                 </button>
               </div>
             </footer>
@@ -841,9 +839,9 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                     onClick={() => void handleAddWorkspaceClick()}
                   >
                     {addingWorkspace ? (
-                      <LoaderCircle size={12} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                      <LoaderCircle size={12} strokeWidth={1.7} className="vsl-spin" />
                     ) : (
-                      <FolderPlus size={12.5} strokeWidth={1.7} trigger="none" />
+                      <FolderPlus size={12.5} strokeWidth={1.7} />
                     )}
                     <span>添加本地项目目录</span>
                   </button>
@@ -863,7 +861,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                       onClick={() => setSelectedRepoPath(repo.path)}
                     >
                       <span className="obw-workspace-icon">
-                        <FolderGit size={15} strokeWidth={1.65} trigger="none" />
+                        <FolderGit size={15} strokeWidth={1.65} />
                       </span>
                       <span className="obw-workspace-copy">
                         <span className="obw-workspace-name-row">
@@ -875,7 +873,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                         <span className="obw-workspace-path mono">{repo.path}</span>
                       </span>
                       <span className={`obw-radio-ring ${selected ? 'checked' : ''}`} aria-hidden="true">
-                        {selected && <Check size={10.5} strokeWidth={2.2} trigger="none" />}
+                        {selected && <Check size={10.5} strokeWidth={2.2} />}
                       </span>
                     </button>
                   );
@@ -889,7 +887,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                   onClick={() => setSelectedRepoPath(null)}
                 >
                   <span className="obw-workspace-icon">
-                    <Folder size={15} strokeWidth={1.65} trigger="none" />
+                    <Folder size={15} strokeWidth={1.65} />
                   </span>
                   <span className="obw-workspace-copy">
                     <span className="obw-workspace-name">全局工作区（暂不绑定代码仓库）</span>
@@ -900,7 +898,7 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                     aria-hidden="true"
                   >
                     {selectedRepoPath === null && (
-                      <Check size={10.5} strokeWidth={2.2} trigger="none" />
+                      <Check size={10.5} strokeWidth={2.2} />
                     )}
                   </span>
                 </button>
@@ -923,9 +921,9 @@ export const OnboardingWizard = React.memo(function OnboardingWizard({
                   onClick={() => void handleCompleteClick()}
                 >
                   {completing ? (
-                    <LoaderCircle size={13.5} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                    <LoaderCircle size={13.5} strokeWidth={1.7} className="vsl-spin" />
                   ) : (
-                    <Sparkles size={13.5} strokeWidth={1.7} trigger="none" />
+                    <Sparkles size={13.5} strokeWidth={1.7} />
                   )}
                   <span>开始第一次对话</span>
                 </button>

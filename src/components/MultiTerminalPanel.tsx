@@ -14,7 +14,7 @@ import {
   Square,
   Terminal,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { ipc, subscribeEvent } from '../lib/ipc';
 import type { PtyExitEvent, PtyOutputEvent, ThemeId } from '../types/ipc';
@@ -924,7 +924,7 @@ export function MultiTerminalPanel({
                     aria-label={`重命名 ${tab.title}`}
                     onClick={(e) => startRename(tab, e)}
                   >
-                    <Pencil size={11} strokeWidth={1.7} trigger="none" />
+                    <Pencil size={11} strokeWidth={1.7} />
                   </button>
                 )}
 
@@ -935,7 +935,7 @@ export function MultiTerminalPanel({
                   aria-label={`关闭 ${tab.title}`}
                   onClick={(e) => handleCloseTab(tab.id, e)}
                 >
-                  <X size={11} strokeWidth={1.8} trigger="none" />
+                  <X size={11} strokeWidth={1.8} />
                 </button>
               </div>
             );
@@ -947,7 +947,7 @@ export function MultiTerminalPanel({
             onClick={handleCreateTab}
             title="新建独立终端会话"
           >
-            <Plus size={12} strokeWidth={1.8} trigger="none" />
+            <Plus size={12} strokeWidth={1.8} />
             <span>新建终端</span>
           </button>
         </div>
@@ -961,9 +961,9 @@ export function MultiTerminalPanel({
             title={state.splitMode ? '切换回单屏终端' : '左右分屏运行两个终端'}
           >
             {state.splitMode ? (
-              <Square size={12} strokeWidth={1.7} trigger="none" />
+              <Square size={12} strokeWidth={1.7} />
             ) : (
-              <Columns2 size={13} strokeWidth={1.6} trigger="none" />
+              <Columns2 size={13} strokeWidth={1.6} />
             )}
             <span className="mt-tool-label-hide-sm">{state.splitMode ? '单屏' : '分屏'}</span>
           </button>
@@ -987,7 +987,7 @@ export function MultiTerminalPanel({
             title="终端内查找 (⌘F)"
             aria-label="终端内查找"
           >
-            <Search size={13} strokeWidth={1.7} trigger="none" />
+            <Search size={13} strokeWidth={1.7} />
           </button>
 
           <button
@@ -996,7 +996,7 @@ export function MultiTerminalPanel({
             onClick={() => handleSendToChat()}
             title="将终端选中文本或最近报错片段发送到对话"
           >
-            <MessageSquare size={12} strokeWidth={1.7} trigger="none" />
+            <MessageSquare size={12} strokeWidth={1.7} />
             <span>发送选中/报错到对话</span>
           </button>
         </div>
@@ -1005,7 +1005,7 @@ export function MultiTerminalPanel({
       {/* 2. Quiet Subbar: Active CWD + Lightweight Dev Helpers */}
       <div className="mt-subbar">
         <div className="mt-subbar-left">
-          <Terminal size={12} strokeWidth={1.6} trigger="none" />
+          <Terminal size={12} strokeWidth={1.6} />
           <span className="mt-cwd-badge" title={focusedTab?.cwd || cwd || '本地 Shell'}>
             {label ? `${label} · ` : ''}
             {focusedTab?.cwd || cwd || '~'}
@@ -1045,7 +1045,7 @@ export function MultiTerminalPanel({
       <CollapseRegion open={findOpen} className="mt-find-wrap">
         <div className="mt-find-bar">
           <div className="mt-find-input-box">
-            <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+            <Search size={12} strokeWidth={1.6} color="var(--ink-muted)" />
             <input
               ref={findInputRef}
               className="mt-find-input"
@@ -1095,7 +1095,7 @@ export function MultiTerminalPanel({
             title="上一个匹配 (⇧↵)"
             aria-label="上一个匹配"
           >
-            <ChevronUp size={13} strokeWidth={1.8} trigger="none" />
+            <ChevronUp size={13} strokeWidth={1.8} />
           </button>
 
           <button
@@ -1106,7 +1106,7 @@ export function MultiTerminalPanel({
             title="下一个匹配 (↵)"
             aria-label="下一个匹配"
           >
-            <ChevronDown size={13} strokeWidth={1.8} trigger="none" />
+            <ChevronDown size={13} strokeWidth={1.8} />
           </button>
 
           <button
@@ -1116,7 +1116,7 @@ export function MultiTerminalPanel({
             title="关闭查找 (Esc)"
             aria-label="关闭查找"
           >
-            <X size={13} strokeWidth={1.8} trigger="none" />
+            <X size={13} strokeWidth={1.8} />
           </button>
         </div>
 
@@ -1142,7 +1142,7 @@ export function MultiTerminalPanel({
       {errorLinks.length > 0 && (
         <div className="mt-error-bar" aria-label="终端输出文件定位链接">
           <span className="mt-error-bar-label">
-            <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+            <CircleAlert size={12} strokeWidth={1.7} />
             <span>定位</span>
           </span>
           <div className="mt-error-links">
@@ -1154,7 +1154,7 @@ export function MultiTerminalPanel({
                 onClick={() => handleOpenErrorLink(link)}
                 title={`${link.pathWithLine}\n${link.excerpt}`}
               >
-                <FileCode size={11} strokeWidth={1.7} trigger="none" />
+                <FileCode size={11} strokeWidth={1.7} />
                 <span>{link.displayLabel}</span>
               </button>
             ))}
@@ -1216,7 +1216,7 @@ export function MultiTerminalPanel({
                     title={`关闭 ${tab.title}`}
                     aria-label={`关闭 ${tab.title}`}
                   >
-                    <X size={11} strokeWidth={1.8} trigger="none" />
+                    <X size={11} strokeWidth={1.8} />
                   </button>
                 </div>
               )}
@@ -1224,7 +1224,7 @@ export function MultiTerminalPanel({
               <div className="mt-pane-body">
                 {!tab.mounted ? (
                   <div className="mt-pane-standby">
-                    <Terminal size={24} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Terminal size={24} strokeWidth={1.6} color="var(--ink-secondary)" />
                     <div className="mt-pane-standby-title">{tab.title}（按需休眠）</div>
                     <div className="mt-pane-standby-sub">{tab.cwd || cwd || '默认工作目录'}</div>
                     <button
@@ -1232,7 +1232,7 @@ export function MultiTerminalPanel({
                       className="btn primary sm"
                       onClick={() => handleStartTab(tab.id)}
                     >
-                      <Play size={13} strokeWidth={1.7} trigger="none" />
+                      <Play size={13} strokeWidth={1.7} />
                       <span>启动本地 Shell</span>
                     </button>
                   </div>
@@ -1265,7 +1265,7 @@ export function MultiTerminalPanel({
                           className="btn secondary xs"
                           onClick={() => handleStartTab(tab.id)}
                         >
-                          <RotateCw size={11} strokeWidth={1.7} trigger="none" />
+                          <RotateCw size={11} strokeWidth={1.7} />
                           <span>重新启动</span>
                         </button>
                       </div>

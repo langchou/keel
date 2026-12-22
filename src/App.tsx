@@ -24,7 +24,7 @@ import {
   Trash,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { BottomStatusBar } from './components/BottomStatusBar';
 import { ChatStarterList } from './components/ChatStarterList';
@@ -32,9 +32,8 @@ import {
   CheckpointRestoreModal,
   type TurnCheckpointSummary,
 } from './components/CheckpointRestoreModal';
-import { Composer, type ComposerHandle, type ComposerMascotProps } from './components/Composer';
+import { Composer, type ComposerHandle } from './components/Composer';
 import { HomeView } from './components/HomeView';
-import { KeelMascotSvg } from './components/KeelMascotPet';
 import { DesktopConsentGuard } from './components/DesktopConsentGuard';
 import { EngineHandoffBanner } from './components/EngineHandoffBanner';
 import {
@@ -109,6 +108,7 @@ import {
   isSidebarThreadWaitingReply,
   parseRegisteredBotHandleSignature,
   reconcileSettledSubagents,
+  resolveStartupActiveThread,
 } from './lib/sidebarBots';
 import { StreamItemRow, type StreamItemRowActions } from './components/StreamItemRow';
 import { TitleBar, WindowResizeHandles } from './components/TitleBar';
@@ -143,6 +143,7 @@ import {
 import { buildMainContextMenuEntries } from './components/mainContextMenuBuilder';
 import { clearXtermInstance } from './components/XtermTerminal';
 import { createEmptyDraftThread, createSeedBootstrapState, GLOBAL_SPACE_ID, THEMES } from './data/seed';
+import { resolveSafeWorkspaceScanPath } from './lib/workspacePathGuard';
 import {
   appendComposerDraftAttachments,
   clearComposerDraft,
@@ -172,6 +173,11 @@ import {
   needsCapabilityConsent,
   parseExtensionDeepLink,
 } from './lib/extensionHostRuntime';
+import {
+  filterVisibleStreamItems,
+  hasVisibleAssistantContent,
+  sanitizeAssistantDisplayText,
+} from './lib/assistantSanitize';
 import { ipc, isTauriRuntime, openExternalUrl, setActiveRemoteHost, subscribeEvent } from './lib/ipc';
 import { formatMeshNetworkChannelSummary } from './lib/meshDisplay';
 import {
@@ -196,16 +202,6 @@ import {
   resolveActiveSessionModelConfig,
 } from './lib/queueModelConfig';
 import { summarizeNotificationText } from './lib/notificationPreview';
-import {
-  createFallbackNativeBot,
-  isNativeMascotBot,
-  mascotApplySuggestion,
-  mascotGetDashboard,
-  mascotQuickCreateBot,
-  mascotRefreshAiInsights,
-  mascotSetPetVisible,
-  mascotUndoAdaptation,
-} from './lib/mascotIpc';
 import {
   beginOptimisticStream,
   clearStreamBySession,
@@ -312,9 +308,6 @@ import type {
   GlobalAgent,
   HandoffThreadRequest,
   HookRunRecord,
-  MascotApplyRequest,
-  MascotDashboard,
-  MascotQuickBotRequest,
   PromptDeliveryPreference,
   QueuedSendNowMode,
   StarterPromptItem,
@@ -797,9 +790,7 @@ export default function App() {
   const [runningDiskGc, setRunningDiskGc] = useState(false);
   const [takingOverThreadId, setTakingOverThreadId] = useState<string | null>(null);
   const [takenOverLeaseByThread, setTakenOverLeaseByThread] = useState<Record<string, number>>({});
-  const [sharedBots, setSharedBots] = useState<SharedBotRecord[]>(() => [
-    createFallbackNativeBot(),
-  ]);
+  const [sharedBots, setSharedBots] = useState<SharedBotRecord[]>([]);
   const [loadingBots, setLoadingBots] = useState(false);
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
   const [botCreateNonce, setBotCreateNonce] = useState(0);
@@ -817,6 +808,8 @@ export default function App() {
   const [nativeSwarmPendingByThread, setNativeSwarmPendingByThread] = useState<Record<string, string>>({});
   const autoOpenedNativeSwarmThreadsRef = useRef<Set<string>>(new Set());
   const [threadFlags, setThreadFlags] = useState<Record<string, ThreadFlagsRecord>>({});
+  const threadFlagsRef = useRef<Record<string, ThreadFlagsRecord>>(threadFlags);
+  threadFlagsRef.current = threadFlags;
   const [checkpointsByThread, setCheckpointsByThread] = useState<Record<string, TurnCheckpointRecord[]>>({});
   const [workspaceFilesByRepo, setWorkspaceFilesByRepo] = useState<Record<string, string[]>>({});
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -832,24 +825,6 @@ export default function App() {
   const [triageInboxOpen, setTriageInboxOpen] = useState(false);
   const [swarmInspectorOpen, setSwarmInspectorOpen] = useState(false);
   const [recentBotRuns, setRecentBotRuns] = useState<BotRunRecord[]>([]);
-  const [mascotDashboard, setMascotDashboard] = useState<MascotDashboard | null>(null);
-  const mascotNativeBotRef = useRef<SharedBotRecord | null>(null);
-  mascotNativeBotRef.current = mascotDashboard?.nativeBot ?? null;
-  const ensureNativeMascotBotFirst = useCallback(
-    (incoming: SharedBotRecord[], prev: SharedBotRecord[]): SharedBotRecord[] => {
-      const nativeBot =
-        incoming.find((b) => isNativeMascotBot(b)) ??
-        prev.find((b) => isNativeMascotBot(b)) ??
-        mascotNativeBotRef.current ??
-        createFallbackNativeBot();
-      const others = incoming.filter((b) => !isNativeMascotBot(b));
-      return [nativeBot, ...others];
-    },
-    [],
-  );
-  const [loadingMascotDashboard, setLoadingMascotDashboard] = useState(false);
-  const [refreshingMascotAi, setRefreshingMascotAi] = useState(false);
-  const [mascotJustFinishedTick, setMascotJustFinishedTick] = useState(0);
   const [workspaceFilesChangedNonce, setWorkspaceFilesChangedNonce] = useState(0);
   const [filesSubModeRequest, setFilesSubModeRequest] = useState<{
     mode: 'tree' | 'search';
@@ -1077,90 +1052,104 @@ export default function App() {
   }, [settings.theme]);
 
   // Bootstrap from Tauri backend (or browser-dev localStorage fallback)
-  const applyBootstrapState = useCallback((boot: BootstrapState) => {
-    setSettings(
-      urlDeepLink.theme ? { ...boot.settings, theme: urlDeepLink.theme } : boot.settings,
-    );
-    setEngines(boot.engines);
-    setMcpHub(boot.mcpHub);
-    setRepos(boot.repos);
-    setGlobalAgents(boot.globalAgents);
-    setExtensions(boot.extensions);
-    const reconciledProjects = reconcileSettledSubagents(boot.projects);
-    setProjects(reconciledProjects);
-    setBootstrapSeq((n) => n + 1);
-    // Prune stale busy flags for threads that are already settled in the authoritative snapshot
-    if (busyThreadsRef.current.size > 0) {
-      let busyChanged = false;
-      for (const p of reconciledProjects) {
-        if (
-          busyThreadsRef.current.has(p.id) &&
-          p.threadSource === 'subagent' &&
-          isSettledDelegatedStatus(p.delegatedStatus) &&
-          p.projectState !== 'running'
-        ) {
-          busyThreadsRef.current.delete(p.id);
-          clearThreadStream(p.id);
-          busyChanged = true;
+  const applyBootstrapState = useCallback(
+    (
+      boot: BootstrapState,
+      hydration?: {
+        threadFlags?: Record<string, ThreadFlagsRecord>;
+        bots?: SharedBotRecord[];
+        preserveCurrentThread?: boolean;
+      },
+    ) => {
+      setSettings(
+        urlDeepLink.theme ? { ...boot.settings, theme: urlDeepLink.theme } : boot.settings,
+      );
+      setEngines(boot.engines);
+      setMcpHub(boot.mcpHub);
+      setRepos(boot.repos);
+      setGlobalAgents(boot.globalAgents);
+      setExtensions(boot.extensions);
+      const reconciledProjects = reconcileSettledSubagents(boot.projects);
+      setProjects(reconciledProjects);
+      setBootstrapSeq((n) => n + 1);
+      // Prune stale busy flags for threads that are already settled in the authoritative snapshot
+      if (busyThreadsRef.current.size > 0) {
+        let busyChanged = false;
+        for (const p of reconciledProjects) {
+          if (
+            busyThreadsRef.current.has(p.id) &&
+            p.threadSource === 'subagent' &&
+            isSettledDelegatedStatus(p.delegatedStatus) &&
+            p.projectState !== 'running'
+          ) {
+            busyThreadsRef.current.delete(p.id);
+            clearThreadStream(p.id);
+            busyChanged = true;
+          }
+        }
+        if (busyChanged) {
+          setBusyThreadIds(new Set(busyThreadsRef.current));
         }
       }
-      if (busyChanged) {
-        setBusyThreadIds(new Set(busyThreadsRef.current));
+
+      // Prefer configured default engine if ready, otherwise pick first ACP-ready engine on target host
+      const defaultInfo = boot.engines.find((e) => e.id === boot.settings.defaultEngine);
+      const firstReady = boot.engines.find((e) => e.enabled && e.supportsAcp);
+      const fallbackBootEngine =
+        defaultInfo?.enabled && defaultInfo?.supportsAcp
+          ? boot.settings.defaultEngine
+          : firstReady?.id ?? boot.settings.defaultEngine;
+
+      if (boot.repos.length > 0) {
+        setExpandedRepos((prev) => ({ ...prev, [boot.repos[0].id]: true }));
       }
-    }
 
-    // Prefer configured default engine if ready, otherwise pick first ACP-ready engine on target host
-    const defaultInfo = boot.engines.find((e) => e.id === boot.settings.defaultEngine);
-    const firstReady = boot.engines.find((e) => e.enabled && e.supportsAcp);
-    const fallbackBootEngine =
-      defaultInfo?.enabled && defaultInfo?.supportsAcp
-        ? boot.settings.defaultEngine
-        : firstReady?.id ?? boot.settings.defaultEngine;
-
-    if (boot.repos.length > 0) {
-      setExpandedRepos((prev) => ({ ...prev, [boot.repos[0].id]: true }));
-    }
-    if (boot.projects.length > 0) {
-      const first =
-        boot.projects.find(
-          (p) =>
-            p.threadSource !== 'subagent' &&
-            !p.id.includes('::swarm::') &&
-            !p.id.startsWith('side:'),
-        ) ?? boot.projects[0];
-      const firstBoundBot = findThreadBoundBot(first, sharedBotsRef.current, {
-        excludeSubagent: true,
+      const effectiveFlags = hydration?.threadFlags ?? threadFlagsRef.current;
+      const effectiveBots = hydration?.bots ?? sharedBotsRef.current;
+      const first = resolveStartupActiveThread({
+        projects: reconciledProjects,
+        threadFlags: effectiveFlags,
+        bots: effectiveBots,
+        currentThreadId: activeProjIdRef.current,
+        preserveCurrentThread: hydration?.preserveCurrentThread,
       });
-      const initialEngine =
-        firstBoundBot ||
-        first.threadSource === 'bot' ||
-        first.id.startsWith('bot-chat-') ||
-        first.id.startsWith('bot-thread-') ||
-        first.threadSource === 'subagent'
-          ? resolveBotChatInitialEngine({
-              thread: first,
-              boundBot: firstBoundBot,
-              selection: threadComposerOverridesRef.current[first.id],
-              fallbackEngine: fallbackBootEngine,
-            })
-          : fallbackBootEngine;
-      setLeadEngine(initialEngine);
-      setActiveProjId(first.id);
-      setActiveRepo(first.repo);
-      if (!urlDeepLink.stage) {
-        setOpenStageTabs([]);
-        setStageOpen(false);
+
+      if (first) {
+        const firstBoundBot = findThreadBoundBot(first, effectiveBots, {
+          excludeSubagent: true,
+        });
+        const initialEngine =
+          firstBoundBot ||
+          first.threadSource === 'bot' ||
+          first.id.startsWith('bot-chat-') ||
+          first.id.startsWith('bot-thread-') ||
+          first.threadSource === 'subagent'
+            ? resolveBotChatInitialEngine({
+                thread: first,
+                boundBot: firstBoundBot,
+                selection: threadComposerOverridesRef.current[first.id],
+                fallbackEngine: fallbackBootEngine,
+              })
+            : fallbackBootEngine;
+        setLeadEngine(initialEngine);
+        setActiveProjId(first.id);
+        setActiveRepo(first.repo);
+        if (!urlDeepLink.stage) {
+          setOpenStageTabs([]);
+          setStageOpen(false);
+        }
+      } else {
+        setLeadEngine(fallbackBootEngine);
+        setActiveRepo(boot.repos[0]?.id ?? GLOBAL_SPACE_ID);
+        setActiveProjId('draft-welcome');
+        if (!urlDeepLink.stage) {
+          setOpenStageTabs([]);
+          setStageOpen(false);
+        }
       }
-    } else {
-      setLeadEngine(fallbackBootEngine);
-      setActiveRepo(boot.repos[0]?.id ?? GLOBAL_SPACE_ID);
-      setActiveProjId('draft-welcome');
-      if (!urlDeepLink.stage) {
-        setOpenStageTabs([]);
-        setStageOpen(false);
-      }
-    }
-  }, [urlDeepLink.stage, urlDeepLink.theme]);
+    },
+    [urlDeepLink.stage, urlDeepLink.theme],
+  );
 
   const refreshRemoteHosts = useCallback(async () => {
     try {
@@ -1172,6 +1161,7 @@ export default function App() {
   }, []);
 
   const meshStatusSeqRef = useRef(0);
+  const sharedBotsSeqRef = useRef(0);
   const meshQuietRefreshInFlightRef = useRef(false);
   const meshQuietRefreshQueuedRef = useRef(false);
 
@@ -1180,6 +1170,37 @@ export default function App() {
     setMeshStatus(status);
     return true;
   }, []);
+
+  const commitSharedBots = useCallback(
+    (bots: SharedBotRecord[], seq: number, expectedHostId: string | null): boolean => {
+      if (seq < sharedBotsSeqRef.current || expectedHostId !== activeHostIdRef.current) {
+        return false;
+      }
+      sharedBotsRef.current = bots;
+      setSharedBots(bots);
+      return true;
+    },
+    [],
+  );
+
+  const patchSharedBots = useCallback(
+    (
+      expectedHostId: string | null,
+      updater: (prev: SharedBotRecord[]) => SharedBotRecord[],
+    ): boolean => {
+      if (expectedHostId !== activeHostIdRef.current) {
+        return false;
+      }
+      sharedBotsSeqRef.current += 1;
+      setSharedBots((prev) => {
+        const next = updater(prev);
+        sharedBotsRef.current = next;
+        return next;
+      });
+      return true;
+    },
+    [],
+  );
 
   const refreshMeshStatusQuiet = useCallback(async () => {
     if (meshQuietRefreshInFlightRef.current) {
@@ -1201,26 +1222,34 @@ export default function App() {
     }
   }, [commitMeshStatus]);
 
-  const refreshMeshAndBots = useCallback(async () => {
-    setLoadingMesh(true);
-    setLoadingBots(true);
-    const seq = ++meshStatusSeqRef.current;
-    try {
-      const [status, bots, disk, syncSnap] = await Promise.all([
-        ipc.meshGetStatus().catch(() => null),
-        ipc.listSharedBots().catch(() => []),
-        ipc.meshDiskBudgetStatus().catch(() => null),
-        ipc.meshSyncNow({ dryRun: true }).catch(() => null),
-      ]);
-      if (status) commitMeshStatus(status, seq);
-      setSharedBots((prev) => ensureNativeMascotBotFirst(bots, prev));
-      if (disk) setMeshDiskBudget(disk);
-      if (syncSnap) setMeshSyncStatus(syncSnap);
-    } finally {
-      setLoadingMesh(false);
-      setLoadingBots(false);
-    }
-  }, [commitMeshStatus]);
+  const refreshMeshAndBots = useCallback(
+    async (opts?: { skipBots?: boolean }) => {
+      const skipBots = Boolean(opts?.skipBots);
+      setLoadingMesh(true);
+      if (!skipBots) setLoadingBots(true);
+      const seq = ++meshStatusSeqRef.current;
+      const botsSeq = skipBots ? 0 : ++sharedBotsSeqRef.current;
+      const reqHostId = activeHostIdRef.current;
+      try {
+        const [status, bots, disk, syncSnap] = await Promise.all([
+          ipc.meshGetStatus().catch(() => null),
+          skipBots ? Promise.resolve(null) : ipc.listSharedBots().catch(() => null),
+          ipc.meshDiskBudgetStatus().catch(() => null),
+          ipc.meshSyncNow({ dryRun: true }).catch(() => null),
+        ]);
+        if (status) commitMeshStatus(status, seq);
+        if (!skipBots && Array.isArray(bots)) {
+          commitSharedBots(bots, botsSeq, reqHostId);
+        }
+        if (disk) setMeshDiskBudget(disk);
+        if (syncSnap) setMeshSyncStatus(syncSnap);
+      } finally {
+        setLoadingMesh(false);
+        if (!skipBots) setLoadingBots(false);
+      }
+    },
+    [commitMeshStatus, commitSharedBots],
+  );
 
   const handleRefreshMeshWithProbe = useCallback(async () => {
     setProbingMesh(true);
@@ -1229,6 +1258,8 @@ export default function App() {
       // Capture monotonic seq AFTER capability probe finishes so an event firing mid-probe
       // (which read stale pre-probe capabilities) cannot supersede the fresh post-probe snapshot.
       const seq = ++meshStatusSeqRef.current;
+      const botsSeq = ++sharedBotsSeqRef.current;
+      const reqHostId = activeHostIdRef.current;
       const [status, bots, disk, syncSnap] = await Promise.all([
         ipc.meshGetStatus(),
         ipc.listSharedBots(),
@@ -1238,7 +1269,7 @@ export default function App() {
       if (!commitMeshStatus(status, seq)) {
         void refreshMeshStatusQuiet();
       }
-      setSharedBots((prev) => ensureNativeMascotBotFirst(bots, prev));
+      commitSharedBots(bots, botsSeq, reqHostId);
       if (disk) setMeshDiskBudget(disk);
       if (syncSnap) setMeshSyncStatus(syncSnap);
       notify('已刷新设备网格状态与本机能力探测', 'emerald');
@@ -1247,7 +1278,7 @@ export default function App() {
     } finally {
       setProbingMesh(false);
     }
-  }, [commitMeshStatus, refreshMeshStatusQuiet]);
+  }, [commitMeshStatus, commitSharedBots, refreshMeshStatusQuiet]);
 
   const handleInitMeshIdentity = useCallback(async (meshName?: string): Promise<string[]> => {
     const seq = ++meshStatusSeqRef.current;
@@ -1472,9 +1503,10 @@ export default function App() {
 
   const handleRunSharedBot = useCallback(
     async (bot: SharedBotRecord): Promise<SharedBotRunResult | null> => {
+      const reqHostId = activeHostIdRef.current;
       try {
         const res = await ipc.runSharedBot(bot.id, null);
-        setSharedBots((prev) =>
+        patchSharedBots(reqHostId, (prev) =>
           prev.map((b) =>
             b.id === res.bot.id
               ? {
@@ -1496,41 +1528,60 @@ export default function App() {
         return null;
       }
     },
-    [],
+    [patchSharedBots],
   );
 
   const handleUpsertSharedBot = useCallback(
-    async (req: UpsertSharedBotRequest): Promise<SharedBotRecord> => {
+    async (
+      req: UpsertSharedBotRequest,
+      opts?: { silent?: boolean },
+    ): Promise<SharedBotRecord> => {
+      const reqHostId = activeHostIdRef.current;
       try {
         const saved = await ipc.upsertSharedBot(req);
-        setSharedBots((prev) => {
-          const exists = prev.some((b) => b.id === saved.id);
-          return exists ? prev.map((b) => (b.id === saved.id ? saved : b)) : [saved, ...prev];
+        patchSharedBots(reqHostId, (prev) => {
+          const normalized = saved.isSupervisor
+            ? prev.map((b) =>
+                b.id === saved.id || !b.isSupervisor ? b : { ...b, isSupervisor: false },
+              )
+            : prev;
+          const exists = normalized.some((b) => b.id === saved.id);
+          return exists
+            ? normalized.map((b) => (b.id === saved.id ? saved : b))
+            : [saved, ...normalized];
         });
-        notify(`已保存共享 BOT ${saved.handle}`, 'emerald');
+        if (!opts?.silent) {
+          notify(`已保存共享 BOT ${saved.handle}`, 'emerald');
+        }
         return saved;
       } catch (err) {
-        notify(`保存共享 BOT 失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+        if (!opts?.silent) {
+          notify(`保存共享 BOT 失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+        }
         throw err;
       }
     },
-    [],
+    [patchSharedBots],
   );
 
-  const handleDeleteSharedBot = useCallback(async (botId: string) => {
-    const target = sharedBotsRef.current.find((b) => b.id === botId);
-    if (isNativeMascotBot(target) || botId === 'keel-native-mascot') {
-      notify('「Keel (@keel)」是系统原生内置 Bot，不可删除', 'amber');
-      return;
-    }
-    try {
-      await ipc.deleteSharedBot(botId);
-      setSharedBots((prev) => prev.filter((b) => b.id !== botId));
-      notify('已移除 Bot', 'emerald');
-    } catch (err) {
-      notify(`删除 Bot 失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
-    }
-  }, []);
+  const handleUpsertSharedBotSilent = useCallback(
+    (req: UpsertSharedBotRequest) => handleUpsertSharedBot(req, { silent: true }),
+    [handleUpsertSharedBot],
+  );
+
+  const handleDeleteSharedBot = useCallback(
+    async (botId: string) => {
+      const reqHostId = activeHostIdRef.current;
+      try {
+        await ipc.deleteSharedBot(botId);
+        patchSharedBots(reqHostId, (prev) => prev.filter((b) => b.id !== botId));
+        notify('已移除 Bot', 'emerald');
+      } catch (err) {
+        notify(`删除 Bot 失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+      }
+    },
+    [patchSharedBots],
+  );
 
   const handleDeleteLegacyAgent = useCallback(async (agentId: string) => {
     try {
@@ -1859,6 +1910,7 @@ export default function App() {
           await refreshRemoteHosts();
         }
         setActiveRemoteHost(hostId);
+        activeHostIdRef.current = hostId;
         setActiveHostId(hostId);
         setOpenPreviewFiles([]);
         setActivePreviewFileId(null);
@@ -1870,8 +1922,27 @@ export default function App() {
         configSwitchSeqByThreadRef.current = {};
         configSwitchSeqByEngineRef.current = {};
         botDefaultSyncedThreadsRef.current.clear();
-        const boot = await ipc.bootstrapState();
-        applyBootstrapState(boot);
+        const botsSeq = ++sharedBotsSeqRef.current;
+        const [boot, flagsList, botsList] = await Promise.all([
+          ipc.bootstrapState(),
+          ipc.listThreadFlags().catch(() => null),
+          ipc.listSharedBots().catch(() => null),
+        ]);
+        if (hostId !== activeHostIdRef.current) return;
+        const nextFlags: Record<string, ThreadFlagsRecord> = {};
+        if (Array.isArray(flagsList)) {
+          for (const item of flagsList) {
+            nextFlags[item.threadId] = item;
+          }
+        }
+        threadFlagsRef.current = nextFlags;
+        setThreadFlags(nextFlags);
+        const nextBots = Array.isArray(botsList) ? botsList : [];
+        let resolvedBots = sharedBotsRef.current;
+        if (commitSharedBots(nextBots, botsSeq, hostId)) {
+          resolvedBots = nextBots;
+        }
+        applyBootstrapState(boot, { threadFlags: nextFlags, bots: resolvedBots });
         const hostLabel =
           hostId === null
             ? '本机'
@@ -1879,6 +1950,7 @@ export default function App() {
         notify(`已切换控制主机：${hostLabel}`, 'emerald');
       } catch (err) {
         setActiveRemoteHost(prevHostId);
+        activeHostIdRef.current = prevHostId;
         setActiveHostId(prevHostId);
         notify(`切换主机失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
         await refreshRemoteHosts();
@@ -1886,7 +1958,7 @@ export default function App() {
         setSwitchingHost(false);
       }
     },
-    [applyBootstrapState, refreshRemoteHosts, remoteHosts, switchingHost],
+    [applyBootstrapState, commitSharedBots, refreshRemoteHosts, remoteHosts, switchingHost],
   );
 
   const refreshEngineHealthInBackground = useCallback(async () => {
@@ -1910,8 +1982,18 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+    const reqHostId = activeHostIdRef.current;
+    const botsSeq = ++sharedBotsSeqRef.current;
+    setLoadingBots(true);
+    const flagsPromise = ipc.listThreadFlags().catch(() => null);
+    const botsPromise = ipc
+      .listSharedBots()
+      .catch(() => null)
+      .finally(() => {
+        if (alive) setLoadingBots(false);
+      });
     void refreshRemoteHosts();
-    void refreshMeshAndBots();
+    void refreshMeshAndBots({ skipBots: true });
     // Non-blocking startup engine probe: returns fast filesystem snapshot right away and emits `acp:engines_probed` when concurrent version probing finishes.
     void ipc
       .probeEnginesAsync()
@@ -1920,11 +2002,24 @@ export default function App() {
         setEngines(fastEngines);
       })
       .catch(() => {});
-    ipc
-      .bootstrapState()
-      .then((boot) => {
-        if (!alive) return;
-        applyBootstrapState(boot);
+    Promise.all([ipc.bootstrapState(), flagsPromise, botsPromise])
+      .then(([boot, flagsList, botsList]) => {
+        if (!alive || reqHostId !== activeHostIdRef.current) return;
+        let resolvedFlags = threadFlagsRef.current;
+        if (Array.isArray(flagsList)) {
+          const map: Record<string, ThreadFlagsRecord> = {};
+          for (const item of flagsList) {
+            map[item.threadId] = item;
+          }
+          resolvedFlags = map;
+          threadFlagsRef.current = map;
+          setThreadFlags(map);
+        }
+        let resolvedBots = sharedBotsRef.current;
+        if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, reqHostId)) {
+          resolvedBots = botsList;
+        }
+        applyBootstrapState(boot, { threadFlags: resolvedFlags, bots: resolvedBots });
         void refreshEngineHealthInBackground();
       })
       .catch(() => {
@@ -1936,7 +2031,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [applyBootstrapState, refreshRemoteHosts, refreshMeshAndBots, refreshEngineHealthInBackground]);
+  }, [applyBootstrapState, commitSharedBots, refreshRemoteHosts, refreshMeshAndBots, refreshEngineHealthInBackground]);
 
   // Subscribe to live mesh transport & peer status updates (e.g. SSH tunnel Connecting -> Ready)
   useEffect(() => {
@@ -2224,18 +2319,35 @@ export default function App() {
         (raw) => {
           if (disposed || !raw?.item?.id) return;
           const threadId = raw.threadId || activeProjIdRef.current;
-          const item = raw.item;
+          const rawItem = raw.item;
+          const item: StreamItem =
+            rawItem.type === 'assistant'
+              ? { ...rawItem, text: sanitizeAssistantDisplayText(rawItem.text) }
+              : rawItem;
+          const targetThread = projectsRef.current.find((p) => p.id === threadId);
+          const targetRepo = targetThread
+            ? reposRef.current.find((r) => r.id === targetThread.repo)
+            : undefined;
+          const skipGhostAssistant =
+            item.type === 'assistant' &&
+            !hasVisibleAssistantContent(item, {
+              artifacts: targetThread?.artifacts,
+              globalAgents: globalAgentsRef.current,
+              repoFirewall: Boolean(targetRepo?.firewall),
+            });
           if (item.type === 'assistant' && !busyThreadsRef.current.has(threadId)) {
             clearThreadStream(threadId);
           }
-          markRecentStreamIds(item.id);
+          if (!skipGhostAssistant) {
+            markRecentStreamIds(item.id);
+          }
           setProjects((prev) =>
             prev.map((p) => {
               if (p.id !== threadId) return p;
               const hasRunningWorkers = p.workers.some((w) => w.status === 'run');
               const settleRunning =
                 item.type === 'assistant' && p.projectState === 'running' && !hasRunningWorkers;
-              const alreadyHasItem = p.stream.some((s) => s.id === item.id);
+              const alreadyHasItem = skipGhostAssistant || p.stream.some((s) => s.id === item.id);
               if (alreadyHasItem && !settleRunning) return p;
               return {
                 ...p,
@@ -2244,7 +2356,7 @@ export default function App() {
               };
             }),
           );
-          if (threadId === activeProjIdRef.current) {
+          if (!skipGhostAssistant && threadId === activeProjIdRef.current) {
             scrollFeedToBottom();
           }
         },
@@ -2421,11 +2533,35 @@ export default function App() {
 
       const u19 = await subscribeEvent<{ hostId?: string }>('remote:host_replay_gap', (ev) => {
         if (disposed || !ev?.hostId) return;
-        if (ev.hostId === activeHostIdRef.current) {
-          void ipc
-            .bootstrapState()
-            .then((boot) => {
-              if (!disposed) applyBootstrapState(boot);
+        const targetHostId = ev.hostId;
+        if (targetHostId === activeHostIdRef.current) {
+          const botsSeq = ++sharedBotsSeqRef.current;
+          void Promise.all([
+            ipc.bootstrapState(),
+            ipc.listThreadFlags().catch(() => null),
+            ipc.listSharedBots().catch(() => null),
+          ])
+            .then(([boot, flagsList, botsList]) => {
+              if (disposed || targetHostId !== activeHostIdRef.current) return;
+              let resolvedFlags = threadFlagsRef.current;
+              if (Array.isArray(flagsList)) {
+                const map: Record<string, ThreadFlagsRecord> = {};
+                for (const item of flagsList) {
+                  map[item.threadId] = item;
+                }
+                resolvedFlags = map;
+                threadFlagsRef.current = map;
+                setThreadFlags(map);
+              }
+              let resolvedBots = sharedBotsRef.current;
+              if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, targetHostId)) {
+                resolvedBots = botsList;
+              }
+              applyBootstrapState(boot, {
+                threadFlags: resolvedFlags,
+                bots: resolvedBots,
+                preserveCurrentThread: true,
+              });
             })
             .catch(() => {});
         }
@@ -2572,11 +2708,13 @@ export default function App() {
       const u25 = await subscribeEvent<BotRunRecord>('bot:run_completed', (ev) => {
         if (disposed || !ev?.id) return;
         setRecentBotRuns((prev) => [ev, ...prev.filter((r) => r.id !== ev.id)].slice(0, 20));
+        const botsSeq = ++sharedBotsSeqRef.current;
+        const reqHostId = activeHostIdRef.current;
         void ipc
           .listSharedBots()
           .then((bots) => {
             if (!disposed) {
-              setSharedBots((prev) => ensureNativeMascotBotFirst(bots, prev));
+              commitSharedBots(bots, botsSeq, reqHostId);
             }
           })
           .catch(() => {});
@@ -3158,6 +3296,7 @@ export default function App() {
             ev.assistantItem.type === 'assistant'
               ? {
                   ...ev.assistantItem,
+                  text: sanitizeAssistantDisplayText(ev.assistantItem.text),
                   ...(capturedThought
                     ? {
                         thought: ev.assistantItem.thought || capturedThought.thought,
@@ -3171,14 +3310,27 @@ export default function App() {
                 }
               : ev.assistantItem;
 
-          const isEmptyCancelledReply =
-            ev.cancelled ||
-            (settledItem.type === 'assistant' &&
-              (!settledItem.text.trim() ||
-                settledItem.text.trim() === '(已取消当前生成)' ||
-                settledItem.text.trim() === '(已停止当前生成)'));
+          const isCancelMarkerText =
+            settledItem.type === 'assistant' &&
+            (settledItem.text.trim() === '(已取消当前生成)' ||
+              settledItem.text.trim() === '(已停止当前生成)');
+          const hasRealReplyText =
+            settledItem.type === 'assistant' &&
+            settledItem.text.trim().length > 0 &&
+            !isCancelMarkerText;
+          const isCancelledReply = Boolean(ev.cancelled) || isCancelMarkerText;
+          const targetRepoForVis = reposRef.current.find((r) => r.id === repoId);
+          const isEmptyGhostAssistant =
+            settledItem.type === 'assistant' &&
+            !hasVisibleAssistantContent(settledItem, {
+              artifacts: currentThread?.artifacts,
+              globalAgents: globalAgentsRef.current,
+              repoFirewall: Boolean(targetRepoForVis?.firewall),
+            });
+          const shouldSkipSettledItem =
+            isEmptyGhostAssistant || (isCancelledReply && !hasRealReplyText);
 
-          if (!isEmptyCancelledReply) {
+          if (!shouldSkipSettledItem) {
             markRecentStreamIds(settledItem.id);
           }
 
@@ -3191,27 +3343,28 @@ export default function App() {
                 ...(p.projectState === 'running' ? { projectState: 'ready' as const } : {}),
                 ...(p.threadSource === 'subagent' &&
                 p.delegatedStatus === 'failed' &&
-                !isEmptyCancelledReply
+                !isCancelledReply
                   ? { delegatedStatus: 'done' as const }
                   : {}),
                 acpSessionId: !meta?.isCrossTargetMention
                   ? ev.acpSessionId ?? p.acpSessionId
                   : p.acpSessionId,
                 acpEngine:
-                  !meta?.isCrossTargetMention && (ev.acpSessionId || !isEmptyCancelledReply)
+                  !meta?.isCrossTargetMention && (ev.acpSessionId || !isCancelledReply)
                     ? targetEngine
                     : p.acpEngine,
                 stream:
-                  isEmptyCancelledReply || exists ? p.stream : [...p.stream, settledItem],
+                  shouldSkipSettledItem || exists ? p.stream : [...p.stream, settledItem],
               };
-              if (!isEmptyCancelledReply && !exists) {
+              if (!shouldSkipSettledItem && !exists) {
                 void ipc.saveThread(next).catch(() => {});
               }
               return next;
             }),
           );
 
-          if (boundBot && !isEmptyCancelledReply && settledItem.type === 'assistant') {
+          if (boundBot && !shouldSkipSettledItem && settledItem.type === 'assistant') {
+            const reqHostId = activeHostIdRef.current;
             const summaryLine = summarizeNotificationText(settledItem.text, {
               maxChars: 100,
               fallback: '',
@@ -3236,14 +3389,16 @@ export default function App() {
                 lastSummary: summaryLine || boundBot.lastSummary,
               })
               .then((updated) => {
-                setSharedBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+                patchSharedBots(reqHostId, (prev) =>
+                  prev.map((b) => (b.id === updated.id ? updated : b)),
+                );
               })
               .catch(() => {});
           }
 
           const isPrimaryBotHome = Boolean(boundBot && boundBot.threadId === threadId);
           const eligibleForTitleSummary =
-            !isEmptyCancelledReply &&
+            !shouldSkipSettledItem &&
             !meta?.hadAssistantBefore &&
             Boolean(meta?.text || meta?.attachments?.length) &&
             !isPrimaryBotHome &&
@@ -3308,7 +3463,7 @@ export default function App() {
           }
 
           if (
-            !isEmptyCancelledReply &&
+            !shouldSkipSettledItem &&
             (activeProjIdRef.current !== threadId ||
               mainViewRef.current !== 'chat' ||
               (typeof document !== 'undefined' && !document.hasFocus()))
@@ -3319,7 +3474,7 @@ export default function App() {
           }
 
           if (
-            !isEmptyCancelledReply &&
+            !shouldSkipSettledItem &&
             extSettingsRef.current.desktopNotificationsEnabled &&
             typeof document !== 'undefined' &&
             !document.hasFocus()
@@ -4540,6 +4695,7 @@ export default function App() {
         : undefined) ??
       null;
 
+    const reqHostId = activeHostIdRef.current;
     try {
       await ipc.deleteThread(threadId);
     } catch {
@@ -4568,7 +4724,7 @@ export default function App() {
     applyThreadComposerOverride(threadId, undefined);
 
     if (deletedBot && deletedBot.threadId === threadId) {
-      setSharedBots((prev) =>
+      patchSharedBots(reqHostId, (prev) =>
         prev.map((b) => (b.id === deletedBot.id ? { ...b, threadId: null } : b)),
       );
       void ipc
@@ -6153,19 +6309,9 @@ export default function App() {
     }
   };
 
-  // Hydrate extended settings & thread pin/archive flags on boot
+  // Hydrate extended settings, recent Bot runs & pending structured questions on boot
   useEffect(() => {
     void hydrateExtSettingsFromBackend();
-    void ipc
-      .listThreadFlags()
-      .then((list) => {
-        const map: Record<string, ThreadFlagsRecord> = {};
-        for (const item of list) {
-          map[item.threadId] = item;
-        }
-        setThreadFlags(map);
-      })
-      .catch(() => {});
     void ipc
       .listBotRuns(null, 15)
       .then((runs) => {
@@ -6186,17 +6332,6 @@ export default function App() {
           }
           return next;
         });
-      })
-      .catch(() => {});
-    void mascotGetDashboard()
-      .then((dash) => {
-        setMascotDashboard(dash);
-        if (dash.nativeBot) {
-          setSharedBots((prev) => {
-            const others = prev.filter((b) => !isNativeMascotBot(b));
-            return [dash.nativeBot, ...others];
-          });
-        }
       })
       .catch(() => {});
   }, []);
@@ -6323,9 +6458,10 @@ export default function App() {
     threadFlags,
   ]);
 
-  // Live workspace file watcher tied to the active repository/worktree path
+  // Live workspace file watcher tied to the active repository/worktree path (never `$HOME` or macOS TCC dirs)
   const activeWatchedRepoPath =
-    proj.repo !== GLOBAL_SPACE_ID ? proj.worktreePath || activeRepoObj?.path || null : null;
+    resolveSafeWorkspaceScanPath(proj.repo, proj.worktreePath) ??
+    resolveSafeWorkspaceScanPath(proj.repo, activeRepoObj?.path);
   activeWatchedRepoPathRef.current = activeWatchedRepoPath;
 
   useEffect(() => {
@@ -6395,7 +6531,7 @@ export default function App() {
         .catch(() => {});
     }
 
-    const baseRepoPath = activeRepoObj?.path;
+    const baseRepoPath = resolveSafeWorkspaceScanPath(proj.repo, activeRepoObj?.path);
     if (baseRepoPath && !workspaceFilesByRepo[baseRepoPath]) {
       void ipc
         .workspaceListTree(baseRepoPath, 4, 400)
@@ -6762,17 +6898,31 @@ export default function App() {
     (threadId: string, msgIndex: number) => {
       const target = projectsRef.current.find((p) => p.id === threadId);
       if (!target) return;
+      const targetRepo = reposRef.current.find((r) => r.id === target.repo);
+      const visibleItems = filterVisibleStreamItems(target.stream, {
+        artifacts: target.artifacts,
+        globalAgents: globalAgentsRef.current,
+        repoFirewall: Boolean(targetRepo?.firewall),
+      });
+      const rawTargetItem = target.stream[msgIndex];
+      const mappedIdx = rawTargetItem
+        ? visibleItems.findIndex((s) => s.id === rawTargetItem.id)
+        : -1;
+      const targetIdx =
+        mappedIdx >= 0
+          ? mappedIdx
+          : Math.max(0, Math.min(msgIndex, visibleItems.length - 1));
       switchProject(target.id, target.repo);
       setMainView('chat');
       setGlobalSearchOpen(false);
       setTimeout(() => {
         if (streamListRef.current) {
-          streamListRef.current.scrollToIndex(msgIndex, { align: 'center', behavior: 'smooth' });
+          streamListRef.current.scrollToIndex(targetIdx, { align: 'center', behavior: 'smooth' });
           return;
         }
         const container = feedRef.current;
         if (!container) return;
-        const msgEl = container.querySelector<HTMLElement>(`[data-msg-index="${msgIndex}"]`);
+        const msgEl = container.querySelector<HTMLElement>(`[data-msg-index="${targetIdx}"]`);
         msgEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 120);
     },
@@ -7618,7 +7768,6 @@ export default function App() {
       { label: '设置 · 外观与主题', hint: '外观', run: () => { setCmdOpen(false); openSettingsView('appearance'); } },
       { label: '设置 · 通知与电源', hint: '通知', run: () => { setCmdOpen(false); openSettingsView('notifications'); } },
       { label: '设置 · 用量与费用', hint: '用量', run: () => { setCmdOpen(false); openSettingsView('usage'); } },
-      { label: '设置 · Keel 伙伴', hint: '@keel', run: () => { setCmdOpen(false); openSettingsView('keel'); } },
       { label: '设置 · Bot', hint: 'Bot', run: () => { setCmdOpen(false); openSettingsView('bots'); } },
       { label: '设置 · AI 供应商 (ACP)', hint: 'ACP', run: () => { setCmdOpen(false); openSettingsView('engines'); } },
       { label: '设置 · 多任务编排', hint: '编排', run: () => { setCmdOpen(false); openSettingsView('orchestration'); } },
@@ -7901,7 +8050,7 @@ export default function App() {
   );
 
   const activeBotForTodos = useMemo<SharedBotRecord | null>(
-    () => (activeChatBot && !isNativeMascotBot(activeChatBot) ? activeChatBot : null),
+    () => activeChatBot ?? null,
     [activeChatBot],
   );
 
@@ -8498,6 +8647,7 @@ export default function App() {
       if (existingBySlug) {
         const bound = ensureThreadBoundToBot(existingBySlug);
         if (bot.threadId !== bound.id && sharedBots.some((b) => b.id === bot.id)) {
+          const reqHostId = activeHostIdRef.current;
           void ipc
             .upsertSharedBot({
               id: bot.id,
@@ -8518,7 +8668,9 @@ export default function App() {
               isSupervisor: bot.isSupervisor,
             })
             .then((updated) => {
-              setSharedBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+              patchSharedBots(reqHostId, (prev) =>
+                prev.map((b) => (b.id === updated.id ? updated : b)),
+              );
             })
             .catch(() => {});
         }
@@ -8568,10 +8720,11 @@ export default function App() {
     // Persist primary threadId on the Bot when creating/re-anchoring its Home Chat (never overwrite for extra sessions)
     const isPersistedBot = sharedBots.some((b) => b.id === bot.id);
     if (!isExtraNewChat || !isPersistedBot) {
+      const reqHostId = activeHostIdRef.current;
       const nextThreadId = isExtraNewChat ? (bot.threadId ?? null) : id;
       void ipc
         .upsertSharedBot({
-          id: isPersistedBot || isNativeMascotBot(bot) ? bot.id : null,
+          id: isPersistedBot ? bot.id : null,
           name: bot.name,
           handle: bot.handle,
           description: bot.description,
@@ -8589,7 +8742,7 @@ export default function App() {
           isSupervisor: bot.isSupervisor,
         })
         .then((updated) => {
-          setSharedBots((prev) => {
+          patchSharedBots(reqHostId, (prev) => {
             const exists = prev.some((b) => b.id === updated.id);
             return exists ? prev.map((b) => (b.id === updated.id ? updated : b)) : [updated, ...prev];
           });
@@ -9120,187 +9273,6 @@ export default function App() {
     [activeQuestionSets],
   );
 
-  const hasPendingQuestionSet = pendingQuestionSets.length > 0;
-
-  // Trigger joyful mascot celebrate animation when the active thread finishes cleanly
-  const prevBusyForMascotRef = useRef<{ threadId: string; busy: boolean }>({
-    threadId: proj.id,
-    busy: isCurrentThreadBusy,
-  });
-  useEffect(() => {
-    const prev = prevBusyForMascotRef.current;
-    const finishedSameThread =
-      prev.threadId === proj.id && prev.busy && !isCurrentThreadBusy;
-    prevBusyForMascotRef.current = { threadId: proj.id, busy: isCurrentThreadBusy };
-    if (finishedSameThread && !activeTurnError && !lastAcpError) {
-      setMascotJustFinishedTick((n) => n + 1);
-      void mascotGetDashboard()
-        .then((dash) => setMascotDashboard(dash))
-        .catch(() => {});
-    }
-  }, [proj.id, isCurrentThreadBusy, activeTurnError, lastAcpError]);
-
-  const syncStateAfterMascotMutation = useCallback(async (dash?: MascotDashboard | null) => {
-    try {
-      await hydrateExtSettingsFromBackend();
-    } catch {
-      // ignore offline hydration errors
-    }
-    if (isTauriRuntime()) {
-      try {
-        const latestSettings = await ipc.getSettings();
-        setSettings(latestSettings);
-      } catch {
-        // ignore transient settings refresh failures
-      }
-      try {
-        const latestBots = await ipc.listSharedBots();
-        setSharedBots((prev) => ensureNativeMascotBotFirst(latestBots, prev));
-      } catch {
-        // ignore transient bot refresh failures
-      }
-    } else if (dash) {
-      const nextPerm = dash.profile.permissionMode;
-      if (nextPerm === 'supervised' || nextPerm === 'auto_edits' || nextPerm === 'full_access') {
-        setSettings((prev) => (prev.permissionMode === nextPerm ? prev : { ...prev, permissionMode: nextPerm }));
-      }
-    }
-  }, []);
-
-  const handleRefreshMascotDashboard = useCallback(() => {
-    setLoadingMascotDashboard(true);
-    void mascotGetDashboard()
-      .then((dash) => setMascotDashboard(dash))
-      .catch(() => {})
-      .finally(() => setLoadingMascotDashboard(false));
-  }, []);
-
-  const handleRefreshMascotAi = useCallback(async (force = true) => {
-    setRefreshingMascotAi(true);
-    try {
-      const dash = await mascotRefreshAiInsights(force);
-      setMascotDashboard(dash);
-      if (dash.aiInsight?.fallbackReason) {
-        notify(`已更新本地习惯画像（AI 深度分析暂不可用：${dash.aiInsight.fallbackReason}）`, 'amber');
-      } else {
-        notify('已刷新 Keel 习惯洞察', 'emerald');
-      }
-    } catch (err) {
-      notify(`刷新 Keel 洞察失败：${String(err)}`, 'amber');
-    } finally {
-      setRefreshingMascotAi(false);
-    }
-  }, []);
-
-  const handleApplyMascotSuggestion = useCallback(
-    async (req: MascotApplyRequest) => {
-      try {
-        const res = await mascotApplySuggestion(req);
-        setMascotDashboard(res.dashboard);
-        await syncStateAfterMascotMutation(res.dashboard);
-        notify(res.record.summary || `已应用：${req.title}`, 'emerald');
-      } catch (err) {
-        notify(`应用建议失败：${String(err)}`, 'amber');
-      }
-    },
-    [syncStateAfterMascotMutation],
-  );
-
-  const handleUndoMascotAdaptation = useCallback(
-    async (historyId: string) => {
-      try {
-        const res = await mascotUndoAdaptation(historyId);
-        setMascotDashboard(res.dashboard);
-        await syncStateAfterMascotMutation(res.dashboard);
-        notify('已撤销调节并恢复先前配置', 'emerald');
-      } catch (err) {
-        notify(`撤销失败：${String(err)}`, 'amber');
-      }
-    },
-    [syncStateAfterMascotMutation],
-  );
-
-  const handleQuickCreateMascotBot = useCallback(
-    async (req: MascotQuickBotRequest) => {
-      try {
-        const res = await mascotQuickCreateBot(req);
-        setMascotDashboard(res.dashboard);
-        setSharedBots((prev) => {
-          const exists = prev.some((b) => b.id === res.bot.id);
-          return exists ? prev.map((b) => (b.id === res.bot.id ? res.bot : b)) : [...prev, res.bot];
-        });
-        await syncStateAfterMascotMutation(res.dashboard);
-        notify(`已一键创建 Bot「${res.bot.name}」`, 'emerald');
-      } catch (err) {
-        notify(`快速创建 Bot 失败：${String(err)}`, 'amber');
-      }
-    },
-    [syncStateAfterMascotMutation],
-  );
-
-  const handleHideMascotPet = useCallback(async () => {
-    updateExtSettings({ showMascotPet: false });
-    setMascotDashboard((prev) => (prev ? { ...prev, petVisible: false } : prev));
-    try {
-      await mascotSetPetVisible(false);
-    } catch {
-      // local extSettings already updated
-    }
-    notify('已隐藏 Keel 挂件，可随时在「设置 → Keel 伙伴」重新开启', 'emerald');
-  }, [updateExtSettings]);
-
-  const handleOpenMascotChatRef = useRef<(initialMessage?: string) => void>(() => {});
-  handleOpenMascotChatRef.current = (initialMessage?: string) => {
-    const nativeBot =
-      sharedBotsRef.current.find((b) => isNativeMascotBot(b)) ??
-      mascotDashboard?.nativeBot ??
-      createFallbackNativeBot({ engine: leadEngine });
-    handleOpenBotChat(nativeBot, initialMessage ? { initialMessage } : undefined);
-  };
-
-  const handleOpenMascotChat = useCallback((initialMessage?: string) => {
-    handleOpenMascotChatRef.current(initialMessage);
-  }, []);
-
-  const composerMascotProps = useMemo<ComposerMascotProps>(
-    () => ({
-      visible: extSettings.showMascotPet !== false,
-      hasError: Boolean(activeTurnError || lastAcpError),
-      hasPendingAttention: Boolean(pendingPermission || pendingDecision || hasPendingQuestionSet),
-      justFinishedTick: mascotJustFinishedTick,
-      dashboard: mascotDashboard,
-      loadingDashboard: loadingMascotDashboard,
-      refreshingAi: refreshingMascotAi,
-      extSettings,
-      onPopoverOpen: handleRefreshMascotDashboard,
-      onRefreshAi: handleRefreshMascotAi,
-      onApplySuggestion: handleApplyMascotSuggestion,
-      onUndoAdaptation: handleUndoMascotAdaptation,
-      onQuickCreateBot: handleQuickCreateMascotBot,
-      onHidePet: handleHideMascotPet,
-      onOpenMascotChat: handleOpenMascotChat,
-    }),
-    [
-      extSettings,
-      activeTurnError,
-      lastAcpError,
-      pendingPermission,
-      pendingDecision,
-      hasPendingQuestionSet,
-      mascotJustFinishedTick,
-      mascotDashboard,
-      loadingMascotDashboard,
-      refreshingMascotAi,
-      handleRefreshMascotDashboard,
-      handleRefreshMascotAi,
-      handleApplyMascotSuggestion,
-      handleUndoMascotAdaptation,
-      handleQuickCreateMascotBot,
-      handleHideMascotPet,
-      handleOpenMascotChat,
-    ],
-  );
-
   const turnErrorFallbackEngines = useMemo<TurnErrorFallbackEngine[]>(() => {
     const failedEngine = activeTurnError?.engine ?? leadEngine;
     return engines
@@ -9371,6 +9343,15 @@ export default function App() {
   };
 
   const activeRepoFirewall = Boolean(activeRepoObj?.firewall);
+  const visibleStream = useMemo(
+    () =>
+      filterVisibleStreamItems(proj.stream, {
+        artifacts: proj.artifacts,
+        globalAgents,
+        repoFirewall: activeRepoFirewall,
+      }),
+    [proj.stream, proj.artifacts, globalAgents, activeRepoFirewall],
+  );
   const childByIdMap = useMemo(() => {
     const map = new Map<string, ProjectRun>();
     for (const p of projects) {
@@ -9751,42 +9732,58 @@ export default function App() {
         };
       });
 
-    const completed: TriageCompletedItem[] = topLevelProjects
-      .filter(
-        (p) =>
-          seenSessions[p.id] === false &&
-          !runningThreadIds.has(p.id) &&
-          !turnErrorByThread[p.id] &&
-          !threadFlags[p.id]?.archived &&
-          p.stream.some((it) => it.type === 'assistant' || it.type === 'auto_summary'),
-      )
-      .map((p) => {
-        const lastAssistant = [...p.stream].reverse().find((it) => it.type === 'assistant');
-        const lastSummary =
-          !lastAssistant
-            ? [...p.stream].reverse().find((it) => it.type === 'auto_summary')
-            : undefined;
-        const add = p.files.reduce((acc, f) => acc + (f.add || 0), 0);
-        const del = p.files.reduce((acc, f) => acc + (f.del || 0), 0);
-        return {
-          id: `done:${p.id}`,
-          threadId: p.id,
-          threadTitle: p.slug,
-          repoName: p.repo !== GLOBAL_SPACE_ID ? repoNameById.get(p.repo) ?? null : null,
-          engine: p.acpEngine ?? (lastAssistant && lastAssistant.type === 'assistant' ? lastAssistant.engine : null),
-          summary:
-            lastAssistant && lastAssistant.type === 'assistant'
-              ? summarizeNotificationText(lastAssistant.text, { maxChars: 96 })
-              : lastSummary && lastSummary.type === 'auto_summary'
-              ? summarizeNotificationText(lastSummary.headline, { maxChars: 96 })
-              : null,
-          filesChanged: p.files.length || null,
-          add: add || null,
-          del: del || null,
-          completedAt:
-            lastAssistant && 'time' in lastAssistant ? lastAssistant.time ?? null : null,
-        };
+    const completed: TriageCompletedItem[] = [];
+    for (const p of topLevelProjects) {
+      if (
+        seenSessions[p.id] !== false ||
+        runningThreadIds.has(p.id) ||
+        turnErrorByThread[p.id] ||
+        threadFlags[p.id]?.archived
+      ) {
+        continue;
+      }
+      let lastAssistant: Extract<StreamItem, { type: 'assistant' }> | undefined;
+      let lastSummary: Extract<StreamItem, { type: 'auto_summary' }> | undefined;
+      for (let i = p.stream.length - 1; i >= 0; i -= 1) {
+        const it = p.stream[i];
+        if (!lastAssistant && it.type === 'assistant' && hasVisibleAssistantContent(it)) {
+          lastAssistant = it;
+          break;
+        }
+        if (!lastSummary && it.type === 'auto_summary') {
+          lastSummary = it;
+        }
+      }
+      if (!lastAssistant && !lastSummary) continue;
+
+      const add = p.files.reduce((acc, f) => acc + (f.add || 0), 0);
+      const del = p.files.reduce((acc, f) => acc + (f.del || 0), 0);
+      let summary: string | null = null;
+      if (lastAssistant) {
+        const cleanText = sanitizeAssistantDisplayText(lastAssistant.text);
+        if (cleanText.trim()) {
+          summary = summarizeNotificationText(cleanText, { maxChars: 96 });
+        } else if (lastAssistant.toolCalls?.length) {
+          summary = `已执行 ${lastAssistant.toolCalls.length} 项操作`;
+        } else if (lastAssistant.thought?.trim()) {
+          summary = summarizeNotificationText(lastAssistant.thought, { maxChars: 96 });
+        }
+      } else if (lastSummary) {
+        summary = summarizeNotificationText(lastSummary.headline, { maxChars: 96 });
+      }
+      completed.push({
+        id: `done:${p.id}`,
+        threadId: p.id,
+        threadTitle: p.slug,
+        repoName: p.repo !== GLOBAL_SPACE_ID ? repoNameById.get(p.repo) ?? null : null,
+        engine: p.acpEngine ?? (lastAssistant ? lastAssistant.engine : null),
+        summary,
+        filesChanged: p.files.length || null,
+        add: add || null,
+        del: del || null,
+        completedAt: lastAssistant ? lastAssistant.time ?? null : null,
       });
+    }
 
     const botRuns: TriageBotRunItem[] = recentBotRuns.slice(0, 12).map((run) => ({
       id: run.id,
@@ -10461,7 +10458,7 @@ export default function App() {
                 startNewChat(projMenuRepo.id);
               }}
             >
-              <SquarePen size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+              <SquarePen size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
               <span className="menu-label">
                 <span className="menu-title">在此新开对话</span>
               </span>
@@ -10477,7 +10474,7 @@ export default function App() {
                   handleOpenPathInExternalEditor(targetPath);
                 }}
               >
-                <FolderOpen size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                <FolderOpen size={15} strokeWidth={1.6} color="var(--ink-secondary)" />
                 <span className="menu-label">
                   <span className="menu-title">在 {settings.defaultEditor || '编辑器'} 中打开</span>
                 </span>
@@ -10497,7 +10494,7 @@ export default function App() {
                     .catch(() => notify('复制项目路径失败', 'amber'));
                 }}
               >
-                <Copy size={15} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                <Copy size={15} strokeWidth={1.6} color="var(--ink-secondary)" />
                 <span className="menu-label">
                   <span className="menu-title">复制项目路径</span>
                 </span>
@@ -10512,7 +10509,7 @@ export default function App() {
               title="开启后，智能体不会把这个项目的内容记到其他项目"
               onClick={() => void handleToggleFirewall(projMenuRepo.id)}
             >
-              <Lock size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+              <Lock size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
               <span className="menu-label">
                 <span className="menu-title">记忆隔离</span>
               </span>
@@ -10527,7 +10524,7 @@ export default function App() {
               className="menu-row danger"
               onClick={() => void handleRemoveRepo(projMenuRepo.id)}
             >
-              <Trash size={15} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />
+              <Trash size={15} strokeWidth={1.6} color="var(--danger-ink)" />
               <span className="menu-label">
                 <span className="menu-title">从列表移除</span>
               </span>
@@ -10771,17 +10768,7 @@ export default function App() {
                 await ipc.desktopSetKeepAwake(enabled && (busyThreadIds.size > 0 || runningThreadIds.size > 0)).catch(() => {});
               }}
               bots={sharedBots}
-              mascotDashboard={mascotDashboard}
-              loadingMascotDashboard={loadingMascotDashboard}
-              refreshingMascotAi={refreshingMascotAi}
-              onRefreshMascotDashboard={handleRefreshMascotDashboard}
-              onRefreshMascotAi={handleRefreshMascotAi}
-              onUndoMascotAdaptation={handleUndoMascotAdaptation}
-              onOpenMascotChat={(initialMessage) => {
-                setSettingsTargetEngine(null);
-                setMainView('chat');
-                handleOpenMascotChat(initialMessage);
-              }}
+              onUpsertBot={handleUpsertSharedBotSilent}
               onOpenBots={() => {
                 setSettingsTargetEngine(null);
                 setBotCreateNonce(0);
@@ -10854,7 +10841,7 @@ export default function App() {
                         title="当前正在控制远端常驻主机 · 点击打开多端共联设置"
                         onClick={() => openSettingsView('remote')}
                       >
-                        <Server size={12} strokeWidth={1.6} trigger="none" />
+                        <Server size={12} strokeWidth={1.6} />
                         <span>
                           {remoteHosts.find((h) => h.endpointId === activeHostId)?.hostName ??
                             '远端主机'}
@@ -10872,7 +10859,7 @@ export default function App() {
                           openRightTab('subthread');
                         }}
                       >
-                        <ArrowLeft size={13} strokeWidth={1.7} trigger="none" />
+                        <ArrowLeft size={13} strokeWidth={1.7} />
                         <span>返回父对话</span>
                       </button>
                     )}
@@ -10886,11 +10873,7 @@ export default function App() {
                           setMainView('bots');
                         }}
                       >
-                        {isNativeMascotBot(activeChatBot) ? (
-                          <KeelMascotSvg size={15} />
-                        ) : (
-                          <EngineLogo engine={activeBotChatDisplay.engine} size={13} />
-                        )}
+                        <EngineLogo engine={activeBotChatDisplay.engine} size={13} />
                         <span>{activeChatBot.name}</span>
                         <span className="mono">{activeChatBot.handle}</span>
                       </button>
@@ -10900,7 +10883,7 @@ export default function App() {
                     </h1>
                     {needsDecisionHere ? (
                       <span className="decide-chip">
-                        <MessageCircleQuestion size={12} strokeWidth={1.6} trigger="none" />
+                        <MessageCircleQuestion size={12} strokeWidth={1.6} />
                         <span>需要你决定</span>
                       </span>
                     ) : isCurrentThreadBusy ? (
@@ -10910,7 +10893,6 @@ export default function App() {
                         className="run-icon"
                         color="var(--accent-signal)"
                         aria-label="工作中"
-                        trigger="none"
                       />
                     ) : proj.repo !== GLOBAL_SPACE_ID && activeRepoName ? (
                       <span className="head-status">{activeRepoName}</span>
@@ -10987,7 +10969,7 @@ export default function App() {
                           }
                         }}
                       >
-                        <FileDiff size={12.5} strokeWidth={1.65} trigger="none" />
+                        <FileDiff size={12.5} strokeWidth={1.65} />
                         <span>{activeDiffTotals.count} 文件</span>
                         <span className="head-diff-stat mono">
                           <span className="add">+{activeDiffTotals.add}</span>
@@ -11037,7 +11019,6 @@ export default function App() {
                           size={14}
                           strokeWidth={1.6}
                           color="var(--accent-signal)"
-                          trigger="none"
                         />
                         <span className="mesh-relay-text">
                           跨机接力 · 当前由「{activeRemoteLease.holderNodeName}」持有写租约
@@ -11060,10 +11041,9 @@ export default function App() {
                             size={12}
                             strokeWidth={1.7}
                             className="run-icon"
-                            trigger="none"
                           />
                         ) : (
-                          <Play size={11} strokeWidth={1.7} trigger="none" />
+                          <Play size={11} strokeWidth={1.7} />
                         )}
                         <span>
                           {takingOverThreadId === proj.id ? '接管中…' : '在本地继续执行'}
@@ -11078,12 +11058,12 @@ export default function App() {
                   <div className="feed-scroll" ref={feedRef}>
                   <VirtualizedStreamList
                     ref={streamListRef}
-                    items={proj.stream}
+                    items={visibleStream}
                     renderItem={renderVirtualizedStreamItem}
                     scrollContainerRef={feedRef}
                     innerClassName="feed-inner"
                     cacheScopeKey={proj.id}
-                    followSignal={`${proj.id}:${proj.stream.length}:${pendingQuestionSets.length}:${Boolean(activeTurnError)}:${Boolean(activeHandoff)}`}
+                    followSignal={`${proj.id}:${visibleStream.length}:${pendingQuestionSets.length}:${Boolean(activeTurnError)}:${Boolean(activeHandoff)}`}
                     hasMore={Boolean(activeStreamPageMeta?.hasMore)}
                     olderCount={
                       activeStreamPageMeta
@@ -11156,11 +11136,7 @@ export default function App() {
                             <div className="chat-empty bot-chat-welcome">
                               <div className="bot-chat-welcome-head">
                                 <span className="bot-chat-welcome-avatar">
-                                  {isNativeMascotBot(activeChatBot) ? (
-                                    <KeelMascotSvg size={22} />
-                                  ) : (
-                                    <EngineLogo engine={activeBotChatDisplay.engine} size={22} />
-                                  )}
+                                  <EngineLogo engine={activeBotChatDisplay.engine} size={22} />
                                 </span>
                                 <div>
                                   <h2 className="chat-empty-title">
@@ -11195,7 +11171,7 @@ export default function App() {
                               )}
                               <div className="empty-status-row">
                                 <span className="tag ok">
-                                  <BotMessageSquare size={12} strokeWidth={1.6} trigger="none" />
+                                  <BotMessageSquare size={12} strokeWidth={1.6} />
                                   <span>专属人设与记忆已自动加载</span>
                                 </span>
                                 <button
@@ -11206,7 +11182,7 @@ export default function App() {
                                     setMainView('bots');
                                   }}
                                 >
-                                  <Sliders size={13} strokeWidth={1.6} trigger="none" />
+                                  <Sliders size={13} strokeWidth={1.6} />
                                   <span>配置此 Bot</span>
                                 </button>
                               </div>
@@ -11389,11 +11365,11 @@ export default function App() {
                   </div>
                   <ChatScrollNavigator
                     scrollContainerRef={feedRef}
-                    stream={proj.stream}
+                    stream={visibleStream}
                     floating
                     onScrollToBottom={() => streamListRef.current?.scrollToBottom('smooth')}
                     onJumpToTurn={(turnId) => {
-                      const idx = proj.stream.findIndex((s) => s.id === turnId);
+                      const idx = visibleStream.findIndex((s) => s.id === turnId);
                       if (idx >= 0) {
                         streamListRef.current?.scrollToIndex(idx, {
                           align: 'start',
@@ -11558,7 +11534,6 @@ export default function App() {
                   defaultRepoForProposal={repos[0] ? { id: repos[0].id, name: repos[0].name } : null}
                   onGraduateProposal={handleGraduateChatToTask}
                   hideQuiescenceTray={stageOpen && stageTab === 'subthread'}
-                  mascot={composerMascotProps}
                 />
               </section>
 

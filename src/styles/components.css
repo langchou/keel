@@ -1779,24 +1779,19 @@
     color: var(--ink-primary);
   }
 
-  .thought-spark {
-    width: 15px;
-    height: 15px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+  .thought-status-icon {
     flex-shrink: 0;
     color: var(--ink-secondary);
-    transition: opacity 220ms var(--ease-out), color 140ms var(--ease-fast);
+    transition: opacity 160ms var(--ease-out), color 140ms var(--ease-fast);
   }
 
-  .thought-spark.settled {
-    opacity: 0.45;
+  .thought-status-icon.settled {
+    opacity: 0.6;
   }
 
-  .thought-trigger:not(.static):hover .thought-spark.settled,
-  .thought-disclosure.open .thought-spark.settled {
-    opacity: 0.85;
+  .thought-trigger:not(.static):hover .thought-status-icon.settled,
+  .thought-disclosure.open .thought-status-icon.settled {
+    opacity: 0.92;
     color: var(--ink-primary);
   }
 
@@ -1880,6 +1875,11 @@
     opacity: 0.76;
     user-select: none;
     transition: color 130ms var(--ease-fast), opacity 130ms var(--ease-fast);
+  }
+
+  .thought-disclosure + .turn-metrics-bar,
+  .tool-disclosure + .turn-metrics-bar {
+    margin-top: 0;
   }
 
   .msg-agent:hover .turn-metrics-bar,
@@ -2126,15 +2126,6 @@
     min-width: 0;
   }
 
-  .working-pulse-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--accent-signal);
-    flex-shrink: 0;
-    animation: keel-work-pulse 1.2s ease-in-out infinite;
-  }
-
   .working-status-copy {
     font-size: var(--t-ui);
     color: var(--ink-secondary);
@@ -2190,35 +2181,6 @@
     flex-shrink: 0;
     font-variant-numeric: tabular-nums;
     color: var(--ink-muted);
-  }
-
-  .working-progress-rail {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 2px;
-    background: rgb(var(--fg) / 0.06);
-    overflow: hidden;
-  }
-
-  .working-progress-bar {
-    display: block;
-    width: 34%;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent-signal);
-    animation: keel-work-sweep 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  }
-
-  @keyframes keel-work-pulse {
-    0%, 100% { opacity: 0.32; }
-    50% { opacity: 1; }
-  }
-
-  @keyframes keel-work-sweep {
-    0% { transform: translateX(-110%); }
-    100% { transform: translateX(340%); }
   }
 
   /* Autonomous Work Disclosure Line */
@@ -8840,16 +8802,6 @@
     color: var(--ink-secondary);
   }
 
-  .del-status-pill .thought-spark {
-    width: 12px;
-    height: 12px;
-  }
-
-  .del-status-pill .thought-spark svg {
-    width: 12px;
-    height: 12px;
-  }
-
   .del-status-pill.running {
     color: var(--ink-primary);
     background: var(--surface-panel);
@@ -9000,10 +8952,6 @@
     gap: 7px;
     min-width: 0;
     color: var(--ink-primary);
-  }
-
-  .quiescence-tray-left .thought-spark {
-    flex-shrink: 0;
   }
 
   .quiescence-tray-text {

@@ -343,9 +343,6 @@ pub async fn delete_shared_bot(
     state: State<'_, AppState>,
     bot_id: String,
 ) -> Result<(), String> {
-    if bot_id.trim() == crate::store::mesh_store::NATIVE_MASCOT_BOT_ID {
-        return Err(crate::store::mesh_store::NATIVE_MASCOT_DELETE_ERROR.to_string());
-    }
     let existing = state.store.get_shared_bot(&bot_id).ok().flatten();
     state
         .store

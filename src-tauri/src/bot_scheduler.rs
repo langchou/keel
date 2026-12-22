@@ -729,11 +729,7 @@ pub fn build_bot_chat_context(
         sections.push(format!("## Bot MEMORY.md\n{disk_mem}"));
     }
 
-    if bot.is_native || bot.id == crate::mascot::NATIVE_MASCOT_BOT_ID {
-        if let Some(mascot_ctx) = data_dir.and_then(crate::mascot::build_mascot_chat_injection) {
-            sections.push(mascot_ctx);
-        }
-    } else if bot.is_supervisor {
+    if bot.is_supervisor {
         sections.push(
             "## Supervisor Bot (研发主管总控协议)\n\
              你是用户指定的默认「研发主管 Bot」，作为用户跨项目、跨专职 Bot、跨设备的单一总控入口：\n\
@@ -1193,6 +1189,7 @@ pub async fn execute_bot_with_acp(
                     text: err_summary,
                     thought: None,
                     thought_sec: None,
+                    tool_calls: None,
                     artifact_id: None,
                     artifact_ids: None,
                     memory_refs: None,
@@ -2393,23 +2390,38 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn test_build_bot_chat_context_injects_live_mascot_habit_profile_for_keel() {
+    fn test_build_bot_chat_context_treats_custom_keel_bot_as_normal_bot() {
         let tmp = tempfile::TempDir::new().unwrap();
         let data_dir = tmp.path().join("keel-data");
         let store = Store::open_in_dir(data_dir).unwrap();
-        let native = store.ensure_native_mascot_bot().unwrap();
-        let repos = store.list_repos().unwrap();
+        let custom_keel = store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: None,
+                name: "Keel Chief".into(),
+                handle: "@keel".into(),
+                description: Some("用户自建的 @keel 主管 Bot".into()),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: None,
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(true),
+            })
+            .unwrap();
+        assert!(!custom_keel.is_native);
+        assert!(custom_keel.is_supervisor);
 
-        let ctx = build_bot_chat_context(Some(store.data_dir()), &native, None, &repos);
-        assert!(ctx.persona_prompt.contains("Keel (@keel)"));
-        assert!(!ctx.persona_prompt.contains("小龙骨"));
-        assert!(ctx
-            .persona_prompt
-            .contains("Live Keel User Habit Profile"));
-        assert!(ctx.persona_prompt.contains("ask_user_questions"));
-        assert!(ctx.persona_prompt.contains("keel_user_profile_snapshot"));
-        assert!(ctx.persona_prompt.contains("keel_apply_adaptation"));
-        assert!(ctx.persona_prompt.contains("keel_undo_adaptation"));
-        assert!(ctx.persona_prompt.contains("keel_create_bot_from_preset"));
+        let repos = store.list_repos().unwrap();
+        let ctx = build_bot_chat_context(Some(store.data_dir()), &custom_keel, None, &repos);
+        assert!(ctx.persona_prompt.contains("Supervisor Bot"));
+        assert!(!ctx.persona_prompt.contains("keel_user_profile_snapshot"));
+        assert!(!ctx.persona_prompt.contains("keel_apply_adaptation"));
+        assert!(!ctx.persona_prompt.contains("Live Keel User Habit Profile"));
     }
 }

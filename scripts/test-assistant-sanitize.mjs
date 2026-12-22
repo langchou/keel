@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   StreamingAssistantSanitizer,
+  filterVisibleStreamItems,
+  hasVisibleAssistantContent,
   isLeakedSystemWakeUserText,
+  isLegacyEmptyTurnPlaceholder,
   sanitizeAssistantDisplayText,
   trimEdgeBlankLines,
 } from '../src/lib/assistantSanitize.ts';
@@ -302,4 +307,221 @@ test('Round 3 P1 regressions: long >256B wake lines, backtick in inline metadata
   ].join('\n');
   assert.equal(sanitizeAssistantDisplayText(orphanGlued), '已处理评论。');
   assert.equal(streamInChunks(orphanGlued, 5), '已处理评论。');
+});
+
+test('#40 empty-turn legacy placeholder stripping preserves prose discussing the phrase', () => {
+  // Exact fullwidth & ASCII legacy placeholders (including surrounding whitespace) -> stripped to ''
+  for (const legacy of [
+    '（本轮未返回文本内容）',
+    '  （本轮未返回文本内容）\n',
+    '\u3000（本轮未返回文本内容）\t',
+    '(本轮未返回文本内容)',
+    '\n (本轮未返回文本内容) \r\n',
+  ]) {
+    assert.equal(isLegacyEmptyTurnPlaceholder(legacy), true, `expected match: ${JSON.stringify(legacy)}`);
+    assert.equal(sanitizeAssistantDisplayText(legacy), '');
+  }
+
+  // Real prose quoting or explaining the placeholder MUST stay 100% intact
+  for (const prose of [
+    '已移除「（本轮未返回文本内容）」占位文案。',
+    '修复前 client.rs 会返回（本轮未返回文本内容）',
+    '（本轮未返回文本内容）已在 #40 移除。',
+    'Normal assistant reply',
+  ]) {
+    assert.equal(isLegacyEmptyTurnPlaceholder(prose), false, `must not match prose: ${prose}`);
+    assert.equal(sanitizeAssistantDisplayText(prose), prose);
+  }
+
+  // Control characters must NOT be treated as trim whitespace (matches JS/Rust trim())
+  assert.equal(isLegacyEmptyTurnPlaceholder('\x00（本轮未返回文本内容）'), false);
+  assert.equal(isLegacyEmptyTurnPlaceholder('（本轮未返回文本内容）\x07'), false);
+
+  // Wake leak followed by legacy placeholder -> strips both cleanly to ''
+  const wakePlusLegacy = [
+    '[系统唤醒 · 子任务进展回报]',
+    '以下受委派的子任务线程有新进展，请审阅并决定下一步行动：',
+    '如需继续等待其余子任务，简要记录进展并直接结束本轮即可（无需轮询）。',
+    '（本轮未返回文本内容）',
+  ].join('\n');
+  assert.equal(sanitizeAssistantDisplayText(wakePlusLegacy), '');
+});
+
+test('#40 assistant visibility & stream filtering across Scenarios A/B/C/D', () => {
+  // Scenario A/B: thought-only or tool-only turns with empty text remain visible
+  assert.equal(
+    hasVisibleAssistantContent({ text: '', thought: '已分析改动范围' }),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({
+      text: '',
+      toolCalls: [{ id: 'tc-1', toolName: 'delegate_task', status: 'done' }],
+    }),
+    true,
+  );
+
+  // Scenario C: legacy DB row with placeholder + thought/tools remains visible (placeholder hidden)
+  assert.equal(
+    hasVisibleAssistantContent({
+      text: '（本轮未返回文本内容）',
+      thought: '思考了 20 秒',
+      toolCalls: [{ id: 'tc-1', toolName: 'delegate_task', status: 'done' }],
+    }),
+    true,
+  );
+
+  // Scenario C/D: placeholder-only or completely empty assistant row (even with metrics) is hidden
+  assert.equal(
+    hasVisibleAssistantContent({ text: '（本轮未返回文本内容）' }),
+    false,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({ text: '   \n  ', thought: '  ', toolCalls: [] }),
+    false,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({
+      text: '',
+      memoryWrite: { undone: true },
+    }),
+    false,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({
+      text: '',
+      memoryWrite: { undone: false },
+    }),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({
+      text: '',
+      artifactId: 'art-1',
+    }),
+    true,
+  );
+
+  // filterVisibleStreamItems returns original array reference when all items are visible
+  const cleanStream = [
+    { id: 'u1', type: 'user', text: 'hi' },
+    { id: 'a1', type: 'assistant', text: '', thought: 'ok' },
+  ];
+  assert.equal(filterVisibleStreamItems(cleanStream), cleanStream);
+
+  // Filters out Scenario C/D ghost rows while retaining user + valid tool/thought-only assistant rows
+  const mixedStream = [
+    { id: 'u1', type: 'user', text: '对比两个项目' },
+    { id: 'u2', type: 'user', text: '另外，把原生 keel 砍了' },
+    {
+      id: 'a-tool-only',
+      type: 'assistant',
+      text: '（本轮未返回文本内容）',
+      thought: '已思考 20s',
+      toolCalls: [{ id: 'tc-1', toolName: 'delegate_task', status: 'done' }],
+    },
+    { id: 'a-ghost-legacy', type: 'assistant', text: '（本轮未返回文本内容）' },
+    { id: 'a-ghost-empty', type: 'assistant', text: '   ' },
+    { id: 'del-1', type: 'delegation_card', slug: 'release' },
+  ];
+  assert.deepEqual(
+    filterVisibleStreamItems(mixedStream).map((it) => it.id),
+    ['u1', 'u2', 'a-tool-only', 'del-1'],
+  );
+});
+
+test('#40 UI renders no empty .msg-body wrapper and tightens disclosure spacing', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const rowSrc = fs.readFileSync(path.join(root, 'src/components/StreamItemRow.tsx'), 'utf8');
+  assert.ok(
+    rowSrc.includes('{hasDisplayText && (\n          <div className="msg-body">'),
+    'StreamItemRow must omit .msg-body completely when displayText is empty',
+  );
+  const subSrc = fs.readFileSync(path.join(root, 'src/components/ChildThreadStagePanel.tsx'), 'utf8');
+  assert.ok(
+    subSrc.includes('{hasDisplayText && (\n                          <div className="msg-body">'),
+    'ChildThreadStagePanel must omit .msg-body completely when displayText is empty',
+  );
+  const compCss = fs.readFileSync(path.join(root, 'src/styles/components.css'), 'utf8');
+  assert.ok(
+    compCss.includes('.tool-disclosure + .turn-metrics-bar'),
+    'components.css must tighten spacing between disclosure bar and metrics bar',
+  );
+  const actionCss = fs.readFileSync(path.join(root, 'src/styles/composer-chat-orca.css'), 'utf8');
+  assert.ok(
+    actionCss.includes('.tool-disclosure + .turn-action-bar.role-assistant'),
+    'composer-chat-orca.css must tighten spacing between disclosure bar and assistant action bar',
+  );
+
+  // P0-1 regression: cancelled turns WITH real partial reply text must NOT be skipped in App.tsx
+  const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('isEmptyGhostAssistant || (isCancelledReply && !hasRealReplyText)'),
+    'App.tsx must preserve cancelled turns that already produced partial reply text',
+  );
+
+  // P1-2 regression: VirtualizedStreamList defaultEstimateItemHeight uses O(1) isLegacyEmptyTurnPlaceholder
+  const vslSrc = fs.readFileSync(path.join(root, 'src/components/VirtualizedStreamList.tsx'), 'utf8');
+  assert.ok(
+    vslSrc.includes('isLegacyEmptyTurnPlaceholder(rawText)'),
+    'VirtualizedStreamList must use O(1) isLegacyEmptyTurnPlaceholder instead of full sanitizer',
+  );
+  assert.equal(
+    vslSrc.includes('sanitizeAssistantDisplayText'),
+    false,
+    'VirtualizedStreamList must not run full sanitizeAssistantDisplayText on every prefix-offset recalc',
+  );
+});
+
+test('#40 P1-1 context-aware visibility matches StreamItemRow firewall/artifact/memory rules', () => {
+  const ctxWithFirewall = {
+    artifacts: [{ id: 'art-live' }],
+    globalAgents: [
+      {
+        handle: '@chief',
+        memoryScope: 'global',
+        memoryItems: [{ id: 'mem-live' }],
+      },
+    ],
+    repoFirewall: true,
+  };
+  const ctxOpen = { ...ctxWithFirewall, repoFirewall: false };
+
+  // Stale/deleted memory ref & deleted artifact must be hidden when runtime context is passed
+  assert.equal(
+    hasVisibleAssistantContent({ author: '@chief', text: '', memoryRefs: ['mem-deleted'] }, ctxOpen),
+    false,
+  );
+  assert.equal(
+    hasVisibleAssistantContent({ author: '@chief', text: '', artifactId: 'art-deleted' }, ctxOpen),
+    false,
+  );
+  // Active memory ref visible when firewall is off, hidden when firewall is on
+  assert.equal(
+    hasVisibleAssistantContent({ author: '@chief', text: '', memoryRefs: ['mem-live'] }, ctxOpen),
+    true,
+  );
+  assert.equal(
+    hasVisibleAssistantContent(
+      { author: '@chief', text: '', memoryRefs: ['mem-live'] },
+      ctxWithFirewall,
+    ),
+    false,
+  );
+  // Active artifact still visible even under firewall
+  assert.equal(
+    hasVisibleAssistantContent({ author: '@chief', text: '', artifactId: 'art-live' }, ctxWithFirewall),
+    true,
+  );
+
+  const items = [
+    { id: 'u1', type: 'user', text: 'hi' },
+    { id: 'a-mem-only', type: 'assistant', author: '@chief', text: '', memoryRefs: ['mem-live'] },
+    { id: 'a-real', type: 'assistant', author: '@chief', text: 'ok' },
+  ];
+  assert.deepEqual(
+    filterVisibleStreamItems(items, ctxWithFirewall).map((x) => x.id),
+    ['u1', 'a-real'],
+  );
+  assert.equal(filterVisibleStreamItems(items, ctxOpen), items);
 });

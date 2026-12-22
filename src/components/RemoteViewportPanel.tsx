@@ -21,14 +21,14 @@ import {
   RotateCw,
   Server,
   ShieldAlert,
-  ShieldLock,
+  LockKeyhole,
   Sliders,
   Trash,
   Waypoints,
   WifiOff,
   X,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { keyboardCodeToHidUsage, keyboardModifiersMask } from '../lib/hidKeyMap';
 import { useImeGuard } from '../lib/ime';
 import { ipc, subscribeEvent } from '../lib/ipc';
@@ -1173,11 +1173,11 @@ export function RemoteViewportPanel({
         <div className="remote-topbar-left">
           <span className="remote-node-picker-icon" aria-hidden="true">
             {targetNode?.role.toLowerCase().includes('super') ? (
-              <Server size={14} strokeWidth={1.6} trigger="none" />
+              <Server size={14} strokeWidth={1.6} />
             ) : targetNode?.os.toLowerCase() === 'windows' ? (
-              <Monitor size={14} strokeWidth={1.6} trigger="none" />
+              <Monitor size={14} strokeWidth={1.6} />
             ) : (
-              <Laptop size={14} strokeWidth={1.6} trigger="none" />
+              <Laptop size={14} strokeWidth={1.6} />
             )}
           </span>
           <select
@@ -1230,9 +1230,9 @@ export function RemoteViewportPanel({
               onClick={() => void handleStartOrRequestView()}
             >
               {viewportBusy === 'view' || isWaitingRemoteConsent ? (
-                <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
               ) : (
-                <Play size={12} strokeWidth={1.7} trigger="none" />
+                <Play size={12} strokeWidth={1.7} />
               )}
               <span>
                 {isWaitingRemoteConsent
@@ -1253,9 +1253,9 @@ export function RemoteViewportPanel({
                   title="向对方申请键鼠控制（上限 15 分钟）"
                 >
                   {viewportBusy === 'control' ? (
-                    <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                    <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                   ) : (
-                    <Mouse size={12} strokeWidth={1.6} trigger="none" />
+                    <Mouse size={12} strokeWidth={1.6} />
                   )}
                   <span>控制</span>
                 </button>
@@ -1270,9 +1270,9 @@ export function RemoteViewportPanel({
                   title="收回键鼠控制，切回仅观摩模式"
                 >
                   {viewportBusy === 'downgrade' ? (
-                    <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                    <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                   ) : (
-                    <Eye size={12} strokeWidth={1.6} trigger="none" />
+                    <Eye size={12} strokeWidth={1.6} />
                   )}
                   <span>仅观摩</span>
                 </button>
@@ -1286,9 +1286,9 @@ export function RemoteViewportPanel({
                 title="立即断开远程桌面并释放全部按键 (⌘⇧Esc)"
               >
                 {viewportBusy === 'kill' ? (
-                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <Power size={12} strokeWidth={1.8} trigger="none" />
+                  <Power size={12} strokeWidth={1.8} />
                 )}
                 <span>断开</span>
               </button>
@@ -1301,9 +1301,9 @@ export function RemoteViewportPanel({
                 aria-label={isFullscreen ? '退出全屏' : '全屏查看'}
               >
                 {isFullscreen ? (
-                  <Minimize size={13} strokeWidth={1.7} trigger="none" />
+                  <Minimize size={13} strokeWidth={1.7} />
                 ) : (
-                  <Maximize size={13} strokeWidth={1.7} trigger="none" />
+                  <Maximize size={13} strokeWidth={1.7} />
                 )}
               </button>
             </>
@@ -1317,7 +1317,7 @@ export function RemoteViewportPanel({
               onClick={() => void handleEmergencyKill()}
               title="撤销当前会话授权"
             >
-              <Power size={12} strokeWidth={1.8} trigger="none" />
+              <Power size={12} strokeWidth={1.8} />
               <span>撤销</span>
             </button>
           )}
@@ -1332,7 +1332,7 @@ export function RemoteViewportPanel({
               title="更多选项"
               onClick={() => setToolsMenuOpen((v) => !v)}
             >
-              <Sliders size={13} strokeWidth={1.65} trigger="none" />
+              <Sliders size={13} strokeWidth={1.65} />
             </button>
 
             {toolsMenuOpen && (
@@ -1349,7 +1349,7 @@ export function RemoteViewportPanel({
                         void handleRequestKeyframe();
                       }}
                     >
-                      <RotateCw size={12} strokeWidth={1.7} trigger="none" />
+                      <RotateCw size={12} strokeWidth={1.7} />
                       <span>刷新关键帧 (PLI)</span>
                     </button>
                     <button
@@ -1362,7 +1362,7 @@ export function RemoteViewportPanel({
                         void handleStopStreamOnly();
                       }}
                     >
-                      <CircleStop size={12} strokeWidth={1.7} trigger="none" />
+                      <CircleStop size={12} strokeWidth={1.7} />
                       <span>仅暂停画面（保留授权）</span>
                     </button>
                     <button
@@ -1375,9 +1375,9 @@ export function RemoteViewportPanel({
                         setToolsMenuOpen(false);
                       }}
                     >
-                      <Eye size={12} strokeWidth={1.7} trigger="none" />
+                      <Eye size={12} strokeWidth={1.7} />
                       <span>显示性能统计 (HUD)</span>
-                      {showHudOverlay && <Check size={12} strokeWidth={2} className="remote-tools-check" trigger="none" />}
+                      {showHudOverlay && <Check size={12} strokeWidth={2} className="remote-tools-check" />}
                     </button>
                   </>
                 )}
@@ -1393,9 +1393,9 @@ export function RemoteViewportPanel({
                     void handleToggleSimLoss();
                   }}
                 >
-                  <Zap size={12} strokeWidth={1.7} trigger="none" />
+                  <Zap size={12} strokeWidth={1.7} />
                   <span>模拟 3% 丢包测试</span>
-                  {simLossEnabled && <Check size={12} strokeWidth={2} className="remote-tools-check" trigger="none" />}
+                  {simLossEnabled && <Check size={12} strokeWidth={2} className="remote-tools-check" />}
                 </button>
 
                 <div className="remote-tools-sep" />
@@ -1409,7 +1409,7 @@ export function RemoteViewportPanel({
                     onOpenMeshView();
                   }}
                 >
-                  <Waypoints size={12} strokeWidth={1.7} trigger="none" />
+                  <Waypoints size={12} strokeWidth={1.7} />
                   <span>设备网格与安全策略</span>
                 </button>
               </div>
@@ -1421,7 +1421,7 @@ export function RemoteViewportPanel({
       {/* Inline Error Bar (Only Visible When an Actual Error Occurs) */}
       {viewportError && (
         <div className="remote-inline-alert" role="alert">
-          <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" trigger="none" />
+          <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" />
           <div className="remote-tunnel-err-body">
             <span>{viewportError}</span>
             {isPolicyError && (
@@ -1440,7 +1440,7 @@ export function RemoteViewportPanel({
             aria-label="关闭提示"
             onClick={() => setViewportError(null)}
           >
-            <X size={11} strokeWidth={1.7} trigger="none" />
+            <X size={11} strokeWidth={1.7} />
           </button>
         </div>
       )}
@@ -1456,7 +1456,7 @@ export function RemoteViewportPanel({
           >
             {isRelayDegraded && (
               <div className="remote-floating-warn mono" role="status">
-                <WifiOff size={12} strokeWidth={1.7} trigger="none" />
+                <WifiOff size={12} strokeWidth={1.7} />
                 <span>中继降级 · 2.5 Mbps / 24fps</span>
               </div>
             )}
@@ -1473,7 +1473,7 @@ export function RemoteViewportPanel({
                     disabled={Boolean(viewportBusy)}
                     onClick={() => void handleRequestControl()}
                   >
-                    <Mouse size={12} strokeWidth={1.7} trigger="none" />
+                    <Mouse size={12} strokeWidth={1.7} />
                     <span>控制</span>
                   </button>
                 )}
@@ -1484,7 +1484,7 @@ export function RemoteViewportPanel({
                     disabled={Boolean(viewportBusy)}
                     onClick={() => void handleDowngradeToView()}
                   >
-                    <Eye size={12} strokeWidth={1.7} trigger="none" />
+                    <Eye size={12} strokeWidth={1.7} />
                     <span>仅观摩</span>
                   </button>
                 )}
@@ -1495,7 +1495,7 @@ export function RemoteViewportPanel({
                   onClick={() => void handleRequestKeyframe()}
                   title="刷新关键帧"
                 >
-                  <RotateCw size={11} strokeWidth={1.7} trigger="none" />
+                  <RotateCw size={11} strokeWidth={1.7} />
                 </button>
                 <button
                   type="button"
@@ -1503,7 +1503,7 @@ export function RemoteViewportPanel({
                   disabled={Boolean(viewportBusy)}
                   onClick={() => void handleEmergencyKill()}
                 >
-                  <Power size={12} strokeWidth={1.8} trigger="none" />
+                  <Power size={12} strokeWidth={1.8} />
                   <span>断开</span>
                 </button>
                 <button
@@ -1511,7 +1511,7 @@ export function RemoteViewportPanel({
                   className="btn secondary xs"
                   onClick={() => setIsFullscreen(false)}
                 >
-                  <Minimize size={12} strokeWidth={1.7} trigger="none" />
+                  <Minimize size={12} strokeWidth={1.7} />
                   <span>退出全屏</span>
                 </button>
               </div>
@@ -1543,7 +1543,7 @@ export function RemoteViewportPanel({
               <div className="remote-waiting-overlay" role="status">
                 {frameWaitTimedOut ? (
                   <>
-                    <ShieldAlert size={20} strokeWidth={1.6} color="#f59e0b" trigger="none" />
+                    <ShieldAlert size={20} strokeWidth={1.6} color="#f59e0b" />
                     <div className="remote-waiting-title">
                       已连上 {activeViewport.targetDisplayName}，但尚未收到视频帧
                     </div>
@@ -1557,7 +1557,7 @@ export function RemoteViewportPanel({
                         disabled={Boolean(viewportBusy)}
                         onClick={() => void handleRequestKeyframe()}
                       >
-                        <RotateCw size={12} strokeWidth={1.7} trigger="none" />
+                        <RotateCw size={12} strokeWidth={1.7} />
                         <span>重试拉取画面</span>
                       </button>
                       <button
@@ -1572,7 +1572,7 @@ export function RemoteViewportPanel({
                   </>
                 ) : (
                   <>
-                    <LoaderCircle size={18} strokeWidth={1.7} className="run-icon" trigger="none" />
+                    <LoaderCircle size={18} strokeWidth={1.7} className="run-icon" />
                     <div className="remote-waiting-title">
                       正在接收 {activeViewport.targetDisplayName} 实时画面…
                     </div>
@@ -1683,9 +1683,9 @@ export function RemoteViewportPanel({
             <div className="remote-viewport-center">
               <span className="remote-viewport-icon">
                 {isSuperNode ? (
-                  <ShieldLock size={22} strokeWidth={1.5} color="var(--ink-secondary)" trigger="none" />
+                  <LockKeyhole size={22} strokeWidth={1.5} color="var(--ink-secondary)" />
                 ) : (
-                  <MonitorPlay size={22} strokeWidth={1.5} color="var(--ink-secondary)" trigger="none" />
+                  <MonitorPlay size={22} strokeWidth={1.5} color="var(--ink-secondary)" />
                 )}
               </span>
               <div className="remote-viewport-title">
@@ -1712,9 +1712,9 @@ export function RemoteViewportPanel({
                   onClick={() => void handleStartOrRequestView()}
                 >
                   {viewportBusy === 'view' ? (
-                    <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
                   ) : (
-                    <Play size={13} strokeWidth={1.7} trigger="none" />
+                    <Play size={13} strokeWidth={1.7} />
                   )}
                   <span>{targetGrant ? '连接实时桌面' : '连接远端桌面'}</span>
                 </button>
@@ -1740,7 +1740,7 @@ export function RemoteViewportPanel({
           }}
         >
           <div className="remote-tunnel-title">
-            <Cable size={13} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+            <Cable size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
             <span>端口隧道</span>
             {nodeActiveTunnels.length > 0 && (
               <span className="remote-tunnel-count mono">{nodeActiveTunnels.length} 活跃</span>
@@ -1763,15 +1763,14 @@ export function RemoteViewportPanel({
                   size={11}
                   strokeWidth={1.6}
                   className={loadingTunnels ? 'run-icon' : ''}
-                  trigger="none"
                 />
               </button>
             )}
             <span className="remote-tunnel-chevron" aria-hidden="true">
               {tunnelsExpanded ? (
-                <ChevronDown size={13} strokeWidth={1.7} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.7} />
               ) : (
-                <ChevronUp size={13} strokeWidth={1.7} trigger="none" />
+                <ChevronUp size={13} strokeWidth={1.7} />
               )}
             </span>
           </div>
@@ -1781,7 +1780,7 @@ export function RemoteViewportPanel({
           <div className="remote-tunnel-drawer-body">
             {tunnelError && (
               <div className="remote-tunnel-error" role="alert">
-                <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" trigger="none" />
+                <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" />
                 <div className="remote-tunnel-err-body">
                   <span>{tunnelError}</span>
                   {isAllowlistError && (
@@ -1800,7 +1799,7 @@ export function RemoteViewportPanel({
                   aria-label="关闭错误提示"
                   onClick={() => setTunnelError(null)}
                 >
-                  <X size={11} strokeWidth={1.7} trigger="none" />
+                  <X size={11} strokeWidth={1.7} />
                 </button>
               </div>
             )}
@@ -1831,9 +1830,9 @@ export function RemoteViewportPanel({
                         >
                           <span>{url}</span>
                           {isCopied ? (
-                            <Check size={11} strokeWidth={1.8} color="var(--ok-ink)" trigger="none" />
+                            <Check size={11} strokeWidth={1.8} color="var(--ok-ink)" />
                           ) : (
-                            <Copy size={11} strokeWidth={1.6} trigger="none" />
+                            <Copy size={11} strokeWidth={1.6} />
                           )}
                         </button>
                       </div>
@@ -1847,7 +1846,7 @@ export function RemoteViewportPanel({
                           title={`在系统浏览器打开 ${url}`}
                           onClick={() => onOpenExternalUrl(url)}
                         >
-                          <ExternalLink size={12} strokeWidth={1.6} trigger="none" />
+                          <ExternalLink size={12} strokeWidth={1.6} />
                           <span>打开</span>
                         </button>
                       )}
@@ -1871,9 +1870,9 @@ export function RemoteViewportPanel({
                         onClick={() => void handleCloseTunnel(tun)}
                       >
                         {isBusy ? (
-                          <LoaderCircle size={11} strokeWidth={1.6} className="run-icon" trigger="none" />
+                          <LoaderCircle size={11} strokeWidth={1.6} className="run-icon" />
                         ) : (
-                          <Trash size={11} strokeWidth={1.6} trigger="none" />
+                          <Trash size={11} strokeWidth={1.6} />
                         )}
                       </button>
                     </div>
@@ -1919,7 +1918,7 @@ export function RemoteViewportPanel({
                           )
                         }
                       >
-                        <Trash size={11} strokeWidth={1.6} trigger="none" />
+                        <Trash size={11} strokeWidth={1.6} />
                       </button>
                     </div>
                   </div>
@@ -1955,9 +1954,9 @@ export function RemoteViewportPanel({
                 disabled={!remoteTargetDraft.trim() || busyKey === 'create' || !targetNode}
               >
                 {busyKey === 'create' ? (
-                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <Plus size={12} strokeWidth={1.7} trigger="none" />
+                  <Plus size={12} strokeWidth={1.7} />
                 )}
                 <span>{busyKey === 'create' ? '建立中…' : '开启'}</span>
               </button>

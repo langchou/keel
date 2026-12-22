@@ -587,6 +587,7 @@ async fn dispatch_host_call_inner(
             let bots: Vec<ExtBotSummary> = tokio::task::spawn_blocking(move || {
                 store.list_shared_bots().map(|list| {
                     list.into_iter()
+                        .filter(|b| !b.is_native)
                         .map(|b| ExtBotSummary {
                             id: b.id,
                             handle: b.handle,
@@ -768,7 +769,7 @@ fn resolve_target_bot(
         || trimmed.is_some_and(|t| t.eq_ignore_ascii_case("supervisor") || t == "总管");
 
     if is_supervisor_alias {
-        for bot in bots.iter().filter(|b| b.is_supervisor && !b.is_native) {
+        for bot in bots.iter().filter(|b| b.is_supervisor) {
             let revoked = store
                 .is_mesh_node_revoked(&bot.host_node_id)
                 .map_err(|e| ExtError::new("ERR_INTERNAL", format!("校验节点状态失败: {e}")))?;
@@ -790,7 +791,7 @@ fn resolve_target_bot(
             }
             return Ok(bot.clone());
         }
-        if let Some(revoked_sup) = bots.iter().find(|b| b.is_supervisor && !b.is_native) {
+        if let Some(revoked_sup) = bots.iter().find(|b| b.is_supervisor) {
             return Err(ExtError::new(
                 "ERR_NODE_REVOKED",
                 format!("目标总管 Bot '{}' 所在的 Mesh 节点已被吊销", revoked_sup.handle),
@@ -1639,5 +1640,98 @@ mod tests {
             blocked.error.unwrap().code,
             "ERR_CAPABILITY_RECONSENT_REQUIRED"
         );
+    }
+
+    #[tokio::test]
+    async fn test_bots_list_empty_on_fresh_store_and_returns_only_user_bots() {
+        let tmp = TempDir::new().unwrap();
+        let data_dir = tmp.path().join(".keel");
+        let store = Arc::new(Store::open_in_dir(data_dir.clone()).unwrap());
+        write_test_ext(&data_dir, "bots-list-ext");
+
+        let registry = Arc::new(ExtensionRegistry::with_secret_store(
+            store.clone(),
+            Arc::new(MemoryKeyringBackend::new()),
+        ));
+        registry
+            .toggle_extension(ExtToggleRequest {
+                ext_id: "bots-list-ext".into(),
+                installed: true,
+                approve_capabilities: true,
+            })
+            .unwrap();
+
+        let sink = Arc::new(RecordingEventSink::new());
+        let acp = Arc::new(AcpRouter::new(store.clone(), sink.clone()));
+        let queue = ThreadQueueCoordinator::new(store.clone(), acp, sink.clone());
+
+        // 1. Fresh store has zero bots
+        let empty_resp = dispatch_host_call(
+            &registry,
+            &queue,
+            sink.as_ref(),
+            ExtHostCallRequest {
+                ext_id: "bots-list-ext".into(),
+                caller: ExtCallerSurface::Worker,
+                request_id: "bl-1".into(),
+                method: "bots.list".into(),
+                params: json!({}),
+                user_gesture: false,
+            },
+        )
+        .await;
+        assert!(empty_resp.ok, "{:?}", empty_resp.error);
+        let empty_bots = empty_resp.result.unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            empty_bots.is_empty(),
+            "host_rpc bots.list must return [] on fresh store"
+        );
+
+        // 2. Adding a custom `@chief` supervisor returns only `@chief`
+        store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-chief".into()),
+                name: "总管".into(),
+                handle: "@chief".into(),
+                description: Some("Supervisor".into()),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("Local".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: None,
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(true),
+            })
+            .unwrap();
+
+        let filled_resp = dispatch_host_call(
+            &registry,
+            &queue,
+            sink.as_ref(),
+            ExtHostCallRequest {
+                ext_id: "bots-list-ext".into(),
+                caller: ExtCallerSurface::Worker,
+                request_id: "bl-2".into(),
+                method: "bots.list".into(),
+                params: json!({}),
+                user_gesture: false,
+            },
+        )
+        .await;
+        assert!(filled_resp.ok, "{:?}", filled_resp.error);
+        let bots = filled_resp.result.unwrap()["bots"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(bots.len(), 1);
+        assert_eq!(bots[0]["handle"].as_str(), Some("@chief"));
     }
 }

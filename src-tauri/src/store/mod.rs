@@ -80,7 +80,10 @@ impl Store {
         store.prune_unmodified_legacy_default_agents_once()?;
         store.prune_removed_browser_stage_extension_once()?;
         store.sync_agent_tomls_on_startup()?;
-        store.ensure_native_mascot_bot()?;
+        // NOTE(#33 onboarding): When `#33` (`backfill_onboarding_completed_if_existing_conn`) is
+        // merged here, it MUST run BEFORE `prune_native_keel_bot_once` so users whose only prior
+        // history was a non-empty native `@keel` chat still receive historical onboarding backfill.
+        store.prune_native_keel_bot_once()?;
 
         Ok(store)
     }
@@ -565,6 +568,11 @@ impl Store {
             bail!("repository name cannot be empty");
         }
         let expanded_path = expand_tilde_path(path.trim());
+        if crate::workspace::path_guard::is_unsafe_workspace_scan_root(Path::new(&expanded_path)) {
+            bail!(
+                "不能将系统根目录、用户主目录 ($HOME) 或 macOS 隐私媒体库目录添加为工作区仓库：{expanded_path}"
+            );
+        }
         let id = sanitize_slug(clean_name);
         let short = clean_name
             .chars()
@@ -4861,6 +4869,7 @@ skills = []
                 text: "任务全部完成".into(),
                 thought: None,
                 thought_sec: None,
+                tool_calls: None,
                 artifact_id: None,
                 artifact_ids: None,
                 memory_refs: None,

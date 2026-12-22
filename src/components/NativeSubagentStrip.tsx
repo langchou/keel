@@ -7,8 +7,9 @@ import {
   CircleCheck,
   CircleStop,
   Clock,
-} from 'kubai-icons-react/line';
-import { ThinkingSpark } from './LiveStreamView';
+  LoaderCircle,
+} from 'lucide-react';
+import { EntityMonogram } from './EntityMonogram';
 import '../styles/task-swarm-orca.css';
 
 export interface NativeSubagentRun {
@@ -123,12 +124,26 @@ export const NativeSubagentStrip = React.memo(function NativeSubagentStrip({
                 }}
               >
                 {isExpanded ? (
-                  <ChevronDown size={12} strokeWidth={1.8} trigger="none" />
+                  <ChevronDown size={12} strokeWidth={1.8} />
                 ) : (
-                  <ChevronRight size={12} strokeWidth={1.8} trigger="none" />
+                  <ChevronRight size={12} strokeWidth={1.8} />
                 )}
               </button>
 
+              <EntityMonogram
+                seed={run.slug || run.role || run.id}
+                label={run.role || run.title || run.slug}
+                size={16}
+                status={
+                  tone === 'running'
+                    ? 'working'
+                    : tone === 'done'
+                      ? 'done'
+                      : tone === 'failed'
+                        ? 'error'
+                        : 'idle'
+                }
+              />
               <span className="del-slim-prefix">子任务</span>
               <span className="del-slim-handle">{title}</span>
               {previewText && (
@@ -141,15 +156,15 @@ export const NativeSubagentStrip = React.memo(function NativeSubagentStrip({
               <div className="del-slim-right">
                 <span className={`del-slim-status ${tone}`}>
                   {tone === 'running' ? (
-                    <ThinkingSpark active />
+                    <LoaderCircle size={11} strokeWidth={1.85} className="run-icon" />
                   ) : tone === 'waiting' ? (
-                    <Clock size={11} strokeWidth={1.7} trigger="none" />
+                    <Clock size={11} strokeWidth={1.7} />
                   ) : tone === 'done' ? (
-                    <CircleCheck size={11} strokeWidth={1.7} trigger="none" />
+                    <CircleCheck size={11} strokeWidth={1.7} />
                   ) : tone === 'failed' ? (
-                    <CircleAlert size={11} strokeWidth={1.7} trigger="none" />
+                    <CircleAlert size={11} strokeWidth={1.7} />
                   ) : tone === 'cancelled' ? (
-                    <CircleStop size={11} strokeWidth={1.7} trigger="none" />
+                    <CircleStop size={11} strokeWidth={1.7} />
                   ) : null}
                   <span>
                     {label}
@@ -157,7 +172,7 @@ export const NativeSubagentStrip = React.memo(function NativeSubagentStrip({
                   </span>
                 </span>
                 {onSelectRun && (
-                  <ArrowUpRight size={12} strokeWidth={1.7} className="del-slim-arrow" trigger="none" />
+                  <ArrowUpRight size={12} strokeWidth={1.7} className="del-slim-arrow" />
                 )}
               </div>
             </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileCode, Folder, Image as ImageIcon, X } from 'kubai-icons-react/line';
+import { FileCode, Folder, Image as ImageIcon, X } from 'lucide-react';
 import {
   formatImagePlaceholder,
   isValidImageIndex,
@@ -71,7 +71,7 @@ export function AttachmentImageThumb({
   if (!src) {
     return (
       <span className={`${cls} placeholder`} aria-hidden="true">
-        <ImageIcon size={size === 'sm' ? 13 : 16} strokeWidth={1.6} trigger="none" />
+        <ImageIcon size={size === 'sm' ? 13 : 16} strokeWidth={1.6} />
         {badgeEl}
       </span>
     );
@@ -153,7 +153,7 @@ export const ComposerAttachmentsStrip = React.memo(function ComposerAttachmentsS
                 title={`移除图片 #${imageIndex}`}
                 onClick={() => onRemove(att.id)}
               >
-                <X size={11} strokeWidth={1.7} trigger="none" />
+                <X size={11} strokeWidth={1.7} />
               </button>
             </div>
           );
@@ -163,9 +163,9 @@ export const ComposerAttachmentsStrip = React.memo(function ComposerAttachmentsS
         return (
           <div className="att-chip file" key={att.id} title={`路径引用：${att.path}`}>
             {att.isDirectory ? (
-              <Folder size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <Folder size={13} strokeWidth={1.6} color="var(--ink-muted)" />
             ) : (
-              <FileCode size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <FileCode size={13} strokeWidth={1.6} color="var(--ink-muted)" />
             )}
             <span className="att-chip-path">{displayPath}</span>
             <button
@@ -175,7 +175,7 @@ export const ComposerAttachmentsStrip = React.memo(function ComposerAttachmentsS
               title="移除"
               onClick={() => onRemove(att.id)}
             >
-              <X size={11} strokeWidth={1.7} trigger="none" />
+              <X size={11} strokeWidth={1.7} />
             </button>
           </div>
         );
@@ -264,7 +264,7 @@ export function ImageLightboxModal({
               aria-label="关闭预览"
               onClick={onClose}
             >
-              <X size={14} strokeWidth={1.6} trigger="none" />
+              <X size={14} strokeWidth={1.6} />
             </button>
           </div>
         </div>
@@ -340,9 +340,9 @@ export function MessageAttachmentsRow({
               onClick={() => onOpenFile?.(att.path)}
             >
               {att.isDirectory ? (
-                <Folder size={12} strokeWidth={1.6} trigger="none" />
+                <Folder size={12} strokeWidth={1.6} />
               ) : (
-                <FileCode size={12} strokeWidth={1.6} trigger="none" />
+                <FileCode size={12} strokeWidth={1.6} />
               )}
               <span>{formatDisplayPath(att.path, repoPath)}</span>
             </button>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AtSign, Bot, Brain, Lock, Plus, Trash, X } from 'kubai-icons-react/line';
+import { AtSign, Bot, Brain, Lock, Plus, Trash, X } from 'lucide-react';
 import type { GlobalAgent, MemoryScope, RepoWorkspace } from '../types/ipc';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { SlidingIndicator } from './motion/SlidingIndicator';
@@ -40,7 +40,7 @@ export function AgentsView({
     <section className="main-panel" aria-label="智能体">
       <header className="panel-head">
         <div className="panel-head-left">
-          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <Bot size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <h1 className="panel-title">智能体</h1>
           <span className="tag mono">{globalAgents.length}</span>
         </div>
@@ -103,7 +103,7 @@ export function AgentsView({
                         className="mem-label"
                         title="关闭：无长期记忆；项目内：只记住当前项目；跨项目：在选定项目间共享记忆"
                       >
-                        <Brain size={14} strokeWidth={1.6} trigger="none" />
+                        <Brain size={14} strokeWidth={1.6} />
                         <span>记忆</span>
                       </span>
                       <div className="seg" role="radiogroup" aria-label={`${ag.handle} 记忆范围`}>
@@ -146,7 +146,7 @@ export function AgentsView({
                               title={r.firewall ? `${r.name} 已开启记忆隔离` : undefined}
                               onClick={() => void onToggleAgentMemProject(ag, r.id)}
                             >
-                              {r.firewall && <Lock size={12} strokeWidth={1.6} trigger="none" />}
+                              {r.firewall && <Lock size={12} strokeWidth={1.6} />}
                               <span>{r.name}</span>
                             </button>
                           );

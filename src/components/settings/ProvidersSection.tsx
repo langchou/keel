@@ -18,7 +18,7 @@ import {
   Terminal,
   Trash,
   Zap,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../../lib/ipc';
 import type {
   AcpLoginResult,
@@ -106,12 +106,12 @@ function isSecretKey(key: string): boolean {
 
 function renderPermissionShield(mode: PermissionMode) {
   if (mode === 'full_access') {
-    return <ShieldAlert size={14} strokeWidth={1.7} className="ks-shield-full" trigger="none" />;
+    return <ShieldAlert size={14} strokeWidth={1.7} className="ks-shield-full" />;
   }
   if (mode === 'auto_edits') {
-    return <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" trigger="none" />;
+    return <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" />;
   }
-  return <Shield size={14} strokeWidth={1.7} className="ks-shield-supervised" trigger="none" />;
+  return <Shield size={14} strokeWidth={1.7} className="ks-shield-supervised" />;
 }
 
 function getPermissionLabel(mode: PermissionMode): string {
@@ -544,7 +544,7 @@ export function ProvidersSection({
       const identity = [res.agentName, res.agentVersion].filter(Boolean).join(' ');
       return (
         <div className="ks-callout ok">
-          <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+          <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" />
           <div className="ks-row-copy">
             <span>
               ACP 握手通过 · {identity || res.command}
@@ -565,7 +565,7 @@ export function ProvidersSection({
     }
     return (
       <div className="ks-callout warn">
-        <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+        <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" />
         <div className="ks-row-copy">
           <span>{res.error || 'ACP 握手失败'}</span>
           {res.stderr && <pre className="acp-probe-stderr">{res.stderr}</pre>}
@@ -673,7 +673,7 @@ export function ProvidersSection({
                   onNotify?.(`已复制 ${meta.name} 安装命令`, 'emerald');
                 }}
               >
-                <Copy size={12} strokeWidth={1.6} trigger="none" />
+                <Copy size={12} strokeWidth={1.6} />
                 <span>复制安装</span>
               </button>
             )}
@@ -696,7 +696,7 @@ export function ProvidersSection({
               aria-expanded={isExpanded}
               onClick={() => setExpandedEngine((cur) => (cur === eid ? null : eid))}
             >
-              <ChevronRight size={15} strokeWidth={1.6} trigger="none" />
+              <ChevronRight size={15} strokeWidth={1.6} />
             </button>
           </div>
         </div>
@@ -731,7 +731,7 @@ export function ProvidersSection({
                   <option value="full_access">完全访问</option>
                 </select>
                 <span className="ks-native-select-chev" aria-hidden="true">
-                  <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                  <ChevronDown size={13} strokeWidth={1.6} />
                 </span>
               </div>
             </div>
@@ -819,7 +819,7 @@ export function ProvidersSection({
                     }))
                   }
                 >
-                  <Plus size={12} strokeWidth={1.6} trigger="none" />
+                  <Plus size={12} strokeWidth={1.6} />
                   <span>添加变量</span>
                 </button>
               </div>
@@ -869,9 +869,9 @@ export function ProvidersSection({
                           }
                         >
                           {masked ? (
-                            <Eye size={12} strokeWidth={1.6} trigger="none" />
+                            <Eye size={12} strokeWidth={1.6} />
                           ) : (
-                            <EyeOff size={12} strokeWidth={1.6} trigger="none" />
+                            <EyeOff size={12} strokeWidth={1.6} />
                           )}
                         </button>
                       )}
@@ -887,7 +887,7 @@ export function ProvidersSection({
                         }))
                       }
                     >
-                      <Trash size={12} strokeWidth={1.6} trigger="none" />
+                      <Trash size={12} strokeWidth={1.6} />
                     </button>
                   </div>
                 );
@@ -896,7 +896,7 @@ export function ProvidersSection({
 
             {info?.installHint && (
               <div className="acp-install-hint">
-                <Terminal size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <Terminal size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                 <span className="mono">{info.installHint}</span>
                 <button
                   type="button"
@@ -908,7 +908,7 @@ export function ProvidersSection({
                     onNotify?.('已复制安装命令', 'emerald');
                   }}
                 >
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                 </button>
               </div>
             )}
@@ -916,9 +916,9 @@ export function ProvidersSection({
             {eid === 'AGY' && agyDaemon && (
               <div className={`ks-callout ${agyDaemon.running ? 'ok' : ''}`}>
                 {agyDaemon.running ? (
-                  <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+                  <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" />
                 ) : (
-                  <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+                  <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" />
                 )}
                 <div className="ks-row-copy">
                   <span>
@@ -943,7 +943,6 @@ export function ProvidersSection({
                     size={12}
                     strokeWidth={1.6}
                     className={loadingAgyDaemon ? 'run-icon' : undefined}
-                    trigger="none"
                   />
                   <span>刷新</span>
                 </button>
@@ -953,9 +952,9 @@ export function ProvidersSection({
             {loginRes && (
               <div className={`ks-callout ${loginRes.ok ? 'ok' : 'warn'}`}>
                 {loginRes.ok ? (
-                  <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+                  <CircleCheck size={14} strokeWidth={1.7} className="ks-callout-icon" />
                 ) : (
-                  <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+                  <CircleAlert size={14} strokeWidth={1.7} className="ks-callout-icon" />
                 )}
                 <div className="ks-row-copy">
                   <span>{loginRes.message}</span>
@@ -992,9 +991,9 @@ export function ProvidersSection({
                     onClick={() => void runEngineLogin(eid)}
                   >
                     {isLoggingIn ? (
-                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                     ) : (
-                      <KeyRound size={13} strokeWidth={1.6} trigger="none" />
+                      <KeyRound size={13} strokeWidth={1.6} />
                     )}
                     <span>{isLoggingIn ? '启动登录…' : '一键登录'}</span>
                   </button>
@@ -1006,9 +1005,9 @@ export function ProvidersSection({
                   onClick={() => void runHandshakeTest(eid)}
                 >
                   {isTesting ? (
-                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                   ) : (
-                    <Zap size={13} strokeWidth={1.6} trigger="none" />
+                    <Zap size={13} strokeWidth={1.6} />
                   )}
                   <span>{isTesting ? '检测中…' : '测试连接'}</span>
                 </button>
@@ -1017,7 +1016,7 @@ export function ProvidersSection({
                   className="btn primary sm"
                   onClick={() => void saveOverride(eid)}
                 >
-                  <Check size={13} strokeWidth={1.7} trigger="none" />
+                  <Check size={13} strokeWidth={1.7} />
                   <span>保存</span>
                 </button>
               </div>
@@ -1055,7 +1054,7 @@ export function ProvidersSection({
               onClick={onReopenOnboarding}
               title="重新打开权限与供应商引导向导"
             >
-              <Zap size={12.5} strokeWidth={1.6} trigger="none" />
+              <Zap size={12.5} strokeWidth={1.6} />
               <span>启动引导</span>
             </button>
           )}
@@ -1083,7 +1082,7 @@ export function ProvidersSection({
                   <EngineLogo engine={settings.defaultEngine} size={15} />
                   <span>{defaultEngineMeta.name}</span>
                 </span>
-                <ChevronDown size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} color="var(--ink-muted)" />
               </button>
 
               {engineMenuOpen && (
@@ -1113,7 +1112,7 @@ export function ProvidersSection({
                         </span>
                         <span className="ks-select-option-hint">
                           {active ? (
-                            <Check size={13} strokeWidth={1.8} trigger="none" />
+                            <Check size={13} strokeWidth={1.8} />
                           ) : info?.installed ? (
                             '已安装'
                           ) : (
@@ -1151,7 +1150,7 @@ export function ProvidersSection({
                   {renderPermissionShield(currentPermMode)}
                   <span>{getPermissionLabel(currentPermMode)}</span>
                 </span>
-                <ChevronDown size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} color="var(--ink-muted)" />
               </button>
 
               {permMenuOpen && (
@@ -1181,7 +1180,7 @@ export function ProvidersSection({
                           {renderPermissionShield(opt.id)}
                           <span>{opt.label}</span>
                         </span>
-                        {active && <Check size={13} strokeWidth={1.8} trigger="none" />}
+                        {active && <Check size={13} strokeWidth={1.8} />}
                       </button>
                     );
                   })}
@@ -1207,7 +1206,7 @@ export function ProvidersSection({
             disabled={probing}
             onClick={() => void onRefreshEngines()}
           >
-            <RotateCw size={13} strokeWidth={1.6} className={probing ? 'run-icon' : undefined} trigger="none" />
+            <RotateCw size={13} strokeWidth={1.6} className={probing ? 'run-icon' : undefined} />
             <span>{probing ? '探测中…' : '刷新'}</span>
           </button>
         </div>
@@ -1240,7 +1239,6 @@ export function ProvidersSection({
                   size={14}
                   strokeWidth={1.6}
                   className={`ks-collapse-chev ${uninstalledOpen ? 'open' : ''}`}
-                  trigger="none"
                 />
                 <span className="ks-section-title">更多供应商</span>
                 <span className="ks-count-pill">{uninstalledEngines.length} 未安装</span>
@@ -1271,7 +1269,7 @@ export function ProvidersSection({
             className="btn secondary sm"
             onClick={() => setAddingCustom((v) => !v)}
           >
-            <Plus size={13} strokeWidth={1.6} trigger="none" />
+            <Plus size={13} strokeWidth={1.6} />
             <span>{addingCustom ? '取消' : '添加供应商'}</span>
           </button>
         </div>
@@ -1290,7 +1288,7 @@ export function ProvidersSection({
                   <div className="ks-row">
                     <div className="ks-engine-head-left">
                       <span className="ks-engine-tile">
-                        <Terminal size={15} strokeWidth={1.6} trigger="none" />
+                        <Terminal size={15} strokeWidth={1.6} />
                       </span>
                       <div className="ks-engine-copy">
                         <div className="ks-engine-title-row">
@@ -1311,9 +1309,9 @@ export function ProvidersSection({
                         onClick={() => void runCustomHandshakeTest(ca)}
                       >
                         {isTesting ? (
-                          <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" trigger="none" />
+                          <LoaderCircle size={12} strokeWidth={1.6} className="run-icon" />
                         ) : (
-                          <Zap size={12} strokeWidth={1.6} trigger="none" />
+                          <Zap size={12} strokeWidth={1.6} />
                         )}
                         <span>{isTesting ? '探测中…' : '探测'}</span>
                       </button>
@@ -1353,7 +1351,7 @@ export function ProvidersSection({
                             }, 3500);
                           }}
                         >
-                          <Trash size={13} strokeWidth={1.6} trigger="none" />
+                          <Trash size={13} strokeWidth={1.6} />
                         </button>
                       )}
                     </div>
@@ -1403,7 +1401,7 @@ export function ProvidersSection({
                   className="btn ghost xs"
                   onClick={() => setCustomEnvEntries((prev) => [...prev, { key: '', value: '' }])}
                 >
-                  <Plus size={12} strokeWidth={1.6} trigger="none" />
+                  <Plus size={12} strokeWidth={1.6} />
                   <span>添加环境变量</span>
                 </button>
                 <div className="ks-engine-panel-foot-right">
@@ -1415,7 +1413,7 @@ export function ProvidersSection({
                     取消
                   </button>
                   <button type="submit" className="btn primary sm">
-                    <Check size={13} strokeWidth={1.7} trigger="none" />
+                    <Check size={13} strokeWidth={1.7} />
                     <span>添加智能体</span>
                   </button>
                 </div>
@@ -1449,7 +1447,7 @@ export function ProvidersSection({
                     aria-label="删除变量"
                     onClick={() => setCustomEnvEntries((prev) => prev.filter((_, i) => i !== idx))}
                   >
-                    <Trash size={12} strokeWidth={1.6} trigger="none" />
+                    <Trash size={12} strokeWidth={1.6} />
                   </button>
                 </div>
               ))}

@@ -11,7 +11,7 @@ import {
   Search,
   Square,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../lib/ipc';
 import {
   closeWindow,
@@ -228,7 +228,7 @@ export function TitleBar({
             >
               {installingUpdate ? (
                 <>
-                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                   <span>
                     更新中
                     {updateProgressPercent != null && Number.isFinite(updateProgressPercent)
@@ -239,13 +239,13 @@ export function TitleBar({
               ) : readyToRestartVersion ? (
                 <>
                   <span className="update-pill-dot" aria-hidden="true" />
-                  <RotateCw size={12} strokeWidth={1.7} trigger="none" />
+                  <RotateCw size={12} strokeWidth={1.7} />
                   <span>已下载 v{readyToRestartVersion.replace(/^v/i, '')} · 重启更新</span>
                 </>
               ) : (
                 <>
                   <span className="update-pill-dot" aria-hidden="true" />
-                  <Download size={12} strokeWidth={1.7} trigger="none" />
+                  <Download size={12} strokeWidth={1.7} />
                   <span>发现新版本 v{updateAvailableVersion?.replace(/^v/i, '')}</span>
                 </>
               )}
@@ -325,7 +325,7 @@ export function TitleBar({
                 onPointerDown={stopInteractiveDrag}
                 onClick={() => void minimizeWindow()}
               >
-                <Minus size={14} strokeWidth={1.6} trigger="none" />
+                <Minus size={14} strokeWidth={1.6} />
               </button>
               <button
                 type="button"
@@ -337,9 +337,9 @@ export function TitleBar({
                 onClick={() => void toggleMaximizeWindow()}
               >
                 {isMaximized ? (
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                 ) : (
-                  <Square size={12} strokeWidth={1.6} trigger="none" />
+                  <Square size={12} strokeWidth={1.6} />
                 )}
               </button>
               <button
@@ -351,7 +351,7 @@ export function TitleBar({
                 onPointerDown={stopInteractiveDrag}
                 onClick={() => void closeWindow()}
               >
-                <X size={14} strokeWidth={1.6} trigger="none" />
+                <X size={14} strokeWidth={1.6} />
               </button>
             </div>
           </>

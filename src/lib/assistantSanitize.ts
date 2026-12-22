@@ -1166,15 +1166,187 @@ export function isLeakedSystemWakeUserText(raw: string): boolean {
   return false;
 }
 
+const LEGACY_EMPTY_TURN_PLACEHOLDER_FULL = '（本轮未返回文本内容）';
+const LEGACY_EMPTY_TURN_PLACEHOLDER_ASCII = '(本轮未返回文本内容)';
+
+function isTrimWhitespaceCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+function hasNonWhitespaceChar(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    if (!isTrimWhitespaceCode(s.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` iff the entire trimmed assistant text is the deprecated empty-turn fallback
+ * placeholder literal (`（本轮未返回文本内容）` / `(本轮未返回文本内容)`).
+ * O(1) zero-allocation reject for normal messages; normal prose merely discussing or quoting
+ * the phrase is strictly preserved.
+ */
+export function isLegacyEmptyTurnPlaceholder(raw: string): boolean {
+  if (!raw) return false;
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isTrimWhitespaceCode(raw.charCodeAt(start))) start += 1;
+  while (end > start && isTrimWhitespaceCode(raw.charCodeAt(end - 1))) end -= 1;
+  if (end - start !== LEGACY_EMPTY_TURN_PLACEHOLDER_FULL.length) return false;
+  const trimmed = start === 0 && end === raw.length ? raw : raw.slice(start, end);
+  return (
+    trimmed === LEGACY_EMPTY_TURN_PLACEHOLDER_FULL ||
+    trimmed === LEGACY_EMPTY_TURN_PLACEHOLDER_ASCII
+  );
+}
+
 /**
  * Full-text display sanitizer for persisted assistant messages and snapshot hydration.
  * Ultra-fast O(N) zero-allocation passthrough when no sensitive markers are present.
  */
 export function sanitizeAssistantDisplayText(raw: string): string {
-  if (!raw || !mightContainLeakedMarkers(raw)) {
+  if (!raw) return raw;
+  if (isLegacyEmptyTurnPlaceholder(raw)) return '';
+  if (!mightContainLeakedMarkers(raw)) {
     return raw;
   }
   const s = new StreamingAssistantSanitizer();
   const out = s.push(raw) + s.finish();
-  return s.strippedAny ? trimEdgeBlankLines(out) : out;
+  const cleaned = s.strippedAny ? trimEdgeBlankLines(out) : out;
+  return isLegacyEmptyTurnPlaceholder(cleaned) ? '' : cleaned;
+}
+
+export interface AssistantVisibilityInput {
+  author?: string | null;
+  text?: string | null;
+  thought?: string | null;
+  toolCalls?: readonly unknown[] | null;
+  artifactId?: string | null;
+  artifactIds?: readonly string[] | null;
+  memoryRefs?: readonly string[] | null;
+  memoryWrite?: { undone?: boolean } | null;
+}
+
+export interface AssistantVisibilityContext {
+  artifacts?: readonly { id: string }[] | null;
+  globalAgents?: readonly {
+    handle: string;
+    memoryScope?: string;
+    globalMemoryEnabled?: boolean;
+    memoryItems: readonly { id: string }[];
+  }[] | null;
+  repoFirewall?: boolean;
+}
+
+function hasVisibleArtifacts(
+  item: AssistantVisibilityInput,
+  ctx?: AssistantVisibilityContext,
+): boolean {
+  const ids = item.artifactIds ?? (item.artifactId ? [item.artifactId] : []);
+  if (ids.length === 0) return false;
+  if (!ctx?.artifacts) {
+    return ids.some((id) => Boolean(id && id.trim().length > 0));
+  }
+  if (ctx.artifacts.length === 0) return false;
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (ctx.artifacts.some((a) => a.id === id)) return true;
+  }
+  return false;
+}
+
+function hasVisibleMemory(
+  item: AssistantVisibilityInput,
+  ctx?: AssistantVisibilityContext,
+): boolean {
+  const hasRawRefs = Boolean(item.memoryRefs && item.memoryRefs.length > 0);
+  const hasRawWrite = Boolean(item.memoryWrite && !item.memoryWrite.undone);
+  if (!hasRawRefs && !hasRawWrite) return false;
+  if (!ctx) return true;
+  if (ctx.repoFirewall) return false;
+  if (!ctx.globalAgents) return true;
+  const agent = ctx.globalAgents.find((g) => g.handle === item.author);
+  if (!agent) return false;
+  const agentScope = agent.memoryScope ?? (agent.globalMemoryEnabled ? 'global' : 'project');
+  if (hasRawWrite && agentScope !== 'off') return true;
+  if (hasRawRefs && agentScope === 'global' && item.memoryRefs) {
+    for (let i = 0; i < item.memoryRefs.length; i += 1) {
+      const refId = item.memoryRefs[i];
+      if (agent.memoryItems.some((m) => m.id === refId)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns `true` iff an assistant turn has at least one visible body section (non-empty sanitized
+ * reply text, chain-of-thought, tool call summary, linked artifact, or active memory note).
+ * Checks O(1) fields first and avoids allocating trimmed copies on large clean replies.
+ * When `ctx` is passed, mirrors `StreamItemRow`'s exact runtime artifact/memory visibility rules
+ * so virtualized/plain feeds never render zero-height rows with phantom gaps.
+ */
+export function hasVisibleAssistantContent(
+  item: AssistantVisibilityInput,
+  ctx?: AssistantVisibilityContext,
+): boolean {
+  if (item.toolCalls && item.toolCalls.length > 0) {
+    return true;
+  }
+  if (item.thought && hasNonWhitespaceChar(item.thought)) {
+    return true;
+  }
+  if (item.text) {
+    if (!isLegacyEmptyTurnPlaceholder(item.text)) {
+      if (!mightContainLeakedMarkers(item.text)) {
+        if (hasNonWhitespaceChar(item.text)) return true;
+      } else if (hasNonWhitespaceChar(sanitizeAssistantDisplayText(item.text))) {
+        return true;
+      }
+    }
+  }
+  if (hasVisibleArtifacts(item, ctx)) {
+    return true;
+  }
+  if (hasVisibleMemory(item, ctx)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Filter out truly empty / legacy-placeholder-only ghost assistant rows before list virtualization
+ * so neither plain flex gaps nor virtualized height estimates reserve blank slots.
+ * Strict single-pass scan; returns the original array reference when all items are visible.
+ */
+export function filterVisibleStreamItems<T extends { type: string }>(
+  stream: readonly T[],
+  ctx?: AssistantVisibilityContext,
+): readonly T[] {
+  let out: T[] | null = null;
+  for (let i = 0; i < stream.length; i += 1) {
+    const item = stream[i];
+    const visible =
+      item.type !== 'assistant' ||
+      hasVisibleAssistantContent(item as unknown as AssistantVisibilityInput, ctx);
+    if (!visible) {
+      if (out === null) {
+        out = stream.slice(0, i);
+      }
+    } else if (out !== null) {
+      out.push(item);
+    }
+  }
+  return out ?? stream;
 }

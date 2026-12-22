@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, LoaderCircle } from 'kubai-icons-react/line';
+import { Check, LoaderCircle } from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 
 export const DEFAULT_DISK_BUDGET_MIN_GB = 2;
@@ -443,13 +443,13 @@ export function DiskBudgetSlider({
       >
         {saveState === 'saving' && (
           <>
-            <LoaderCircle size={11} strokeWidth={1.7} className="run-icon" trigger="none" />
+            <LoaderCircle size={11} strokeWidth={1.7} className="run-icon" />
             <span>保存中…</span>
           </>
         )}
         {saveState === 'saved' && (
           <>
-            <Check size={11} strokeWidth={1.8} trigger="none" />
+            <Check size={11} strokeWidth={1.8} />
             <span>已保存</span>
           </>
         )}

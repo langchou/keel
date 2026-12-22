@@ -6,9 +6,9 @@ import {
   Power,
   ShieldAlert,
   ShieldCheck,
-  ShieldLock,
+  LockKeyhole,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../lib/ipc';
 import { formatMeshPathKindLabel } from '../lib/meshDisplay';
 import type {
@@ -392,9 +392,9 @@ export function DesktopConsentGuard({
           <div className="desktop-guard-left">
             <div className="desktop-guard-title">
               {isControlMode ? (
-                <ShieldAlert size={14} strokeWidth={1.8} trigger="none" />
+                <ShieldAlert size={14} strokeWidth={1.8} />
               ) : (
-                <Eye size={14} strokeWidth={1.8} trigger="none" />
+                <Eye size={14} strokeWidth={1.8} />
               )}
               <span>
                 {isControlMode ? '远程控制中 · 敏感操作已锁定' : '仅观摩模式'}
@@ -407,7 +407,7 @@ export function DesktopConsentGuard({
                 {primaryGrant.peerShortFingerprint}
               </span>
               <span className="desktop-guard-pill mono" title="本次会话授权剩余有效期">
-                <Clock size={11} strokeWidth={1.7} trigger="none" />
+                <Clock size={11} strokeWidth={1.7} />
                 <span>{formatMmSs(grantRemainingSecs)}</span>
               </span>
 
@@ -439,9 +439,9 @@ export function DesktopConsentGuard({
                 title="立即收回键鼠控制权限，退回只读观摩并解除 GuardMode"
               >
                 {busyAction === 'downgrade' ? (
-                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <Eye size={12} strokeWidth={1.7} trigger="none" />
+                  <Eye size={12} strokeWidth={1.7} />
                 )}
                 <span>暂停控制</span>
               </button>
@@ -455,9 +455,9 @@ export function DesktopConsentGuard({
               title={`立即撤销全部远程桌面授权、切断媒体流并释放按键（全局快捷键 ${hotkeyLabel}）`}
             >
               {busyAction === 'kill' ? (
-                <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
               ) : (
-                <Power size={12} strokeWidth={1.8} trigger="none" />
+                <Power size={12} strokeWidth={1.8} />
               )}
               <span>立即断开 ({hotkeyLabel})</span>
             </button>
@@ -476,14 +476,14 @@ export function DesktopConsentGuard({
           <div className="desktop-consent-modal">
             <div className="desktop-consent-head">
               <div className="desktop-consent-title" id="desktop-consent-modal-title">
-                <ShieldLock size={16} strokeWidth={1.7} trigger="none" />
+                <LockKeyhole size={16} strokeWidth={1.7} />
                 <span>本机三重锁确认 · 远程桌面请求</span>
                 {pendingRequests.length > 1 && (
                   <span className="desktop-guard-pill mono">1 / {pendingRequests.length}</span>
                 )}
               </div>
               <span className="desktop-consent-timer mono">
-                <Clock size={12} strokeWidth={1.7} trigger="none" />
+                <Clock size={12} strokeWidth={1.7} />
                 <span>{pendingRemainingSecs > 0 ? `${pendingRemainingSecs}s` : '已超时'}</span>
               </span>
             </div>
@@ -550,7 +550,7 @@ export function DesktopConsentGuard({
                 role="alert"
                 style={{ margin: '10px 18px 0', borderRadius: 'var(--r-ctl)' }}
               >
-                <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" trigger="none" />
+                <ShieldAlert size={13} strokeWidth={1.7} className="remote-tunnel-err-icon" />
                 <div className="remote-tunnel-err-body">
                   <span>{modalError}</span>
                 </div>
@@ -560,7 +560,7 @@ export function DesktopConsentGuard({
                   aria-label="关闭提示"
                   onClick={() => setModalError(null)}
                 >
-                  <X size={11} strokeWidth={1.7} trigger="none" />
+                  <X size={11} strokeWidth={1.7} />
                 </button>
               </div>
             )}
@@ -573,9 +573,9 @@ export function DesktopConsentGuard({
                 onClick={() => void handleRespondConsent(topPending, 'deny')}
               >
                 {busyAction === 'consent-deny' ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <X size={13} strokeWidth={1.7} trigger="none" />
+                  <X size={13} strokeWidth={1.7} />
                 )}
                 <span>拒绝</span>
               </button>
@@ -587,9 +587,9 @@ export function DesktopConsentGuard({
                 onClick={() => void handleRespondConsent(topPending, 'view_only')}
               >
                 {busyAction === 'consent-view_only' ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
                 ) : (
-                  <Eye size={13} strokeWidth={1.7} trigger="none" />
+                  <Eye size={13} strokeWidth={1.7} />
                 )}
                 <span>仅允许观摩</span>
               </button>
@@ -602,9 +602,9 @@ export function DesktopConsentGuard({
                   onClick={() => void handleRespondConsent(topPending, 'control')}
                 >
                   {busyAction === 'consent-control' ? (
-                    <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
                   ) : (
-                    <ShieldCheck size={13} strokeWidth={1.7} trigger="none" />
+                    <ShieldCheck size={13} strokeWidth={1.7} />
                   )}
                   <span>允许观摩与控制 (≤15m)</span>
                 </button>

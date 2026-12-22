@@ -7,7 +7,7 @@ import {
   Search,
   ShieldAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { detectModKey } from '../lib/window';
 import { DialogShell } from './motion/Overlays';
@@ -197,13 +197,13 @@ export function buildShortcutCategories(modKey: '⌘' | 'Ctrl'): ShortcutCategor
 function CategoryIcon({ id }: { id: ShortcutCategoryId }) {
   switch (id) {
     case 'nav':
-      return <Compass size={13} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />;
+      return <Compass size={13} strokeWidth={1.65} color="var(--ink-secondary)" />;
     case 'chat':
-      return <MessageSquare size={13} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />;
+      return <MessageSquare size={13} strokeWidth={1.65} color="var(--ink-secondary)" />;
     case 'files':
-      return <FileCode size={13} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />;
+      return <FileCode size={13} strokeWidth={1.65} color="var(--ink-secondary)" />;
     case 'mesh':
-      return <ShieldAlert size={13} strokeWidth={1.65} color="var(--danger-ink)" trigger="none" />;
+      return <ShieldAlert size={13} strokeWidth={1.65} color="var(--danger-ink)" />;
   }
 }
 
@@ -507,7 +507,7 @@ export function ShortcutsModal({
 
       <div className="sc-head">
         <div className="sc-head-left">
-          <Keyboard size={16} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />
+          <Keyboard size={16} strokeWidth={1.65} color="var(--ink-secondary)" />
           <span className="sc-head-title">快捷键速查</span>
           <span className="sc-platform-pill">
             {isMac ? 'macOS · ⌘' : 'Windows / Linux · Ctrl'}
@@ -524,7 +524,7 @@ export function ShortcutsModal({
       </div>
 
       <div className="sc-filter-bar">
-        <Search size={13} strokeWidth={1.65} color="var(--ink-muted)" trigger="none" />
+        <Search size={13} strokeWidth={1.65} color="var(--ink-muted)" />
         <input
           ref={filterRef}
           className="sc-filter-input"
@@ -545,7 +545,7 @@ export function ShortcutsModal({
             onClick={() => setFilter('')}
             aria-label="清空筛选"
           >
-            <X size={12} strokeWidth={1.8} trigger="none" />
+            <X size={12} strokeWidth={1.8} />
           </button>
         )}
       </div>

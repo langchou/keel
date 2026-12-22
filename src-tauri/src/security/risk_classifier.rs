@@ -625,6 +625,482 @@ fn is_code_exec_interpreter(cmd: &str) -> bool {
         )
 }
 
+/// Normalizes a raw CLI/tool path token for root/home/TCC classification:
+/// trims whitespace & quotes, strips `file://` URI scheme, normalizes `\` -> `/`, collapses
+/// duplicate `/`, and lexically resolves internal `.` and `..` segments while preserving
+/// leading `/`, `~`, `$HOME`, `${HOME}`, or Windows drive prefixes.
+fn normalize_path_for_tcc_check(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches(['"', '\'']);
+    if s.is_empty() {
+        return String::new();
+    }
+
+    // Strip `file://` or `file://localhost` URI prefix (ASCII case-insensitive, byte-safe for UTF-8).
+    if s.as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"file://"))
+    {
+        let rest = &s[7..];
+        if rest
+            .as_bytes()
+            .get(..10)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"localhost/"))
+        {
+            s = &rest[9..];
+        } else {
+            s = rest;
+        }
+        // Handle `file:///C:/Users/...` -> `C:/Users/...`
+        let b = s.as_bytes();
+        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            s = &s[1..];
+        }
+    }
+
+    let mut collapsed = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for ch in s.chars() {
+        let c = if ch == '\\' { '/' } else { ch };
+        if c == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(c);
+            prev_slash = false;
+        }
+    }
+
+    // Preserve prefix anchor so lexical `..` resolution cannot erase `/`, `~`, `$HOME`, `${HOME}`, or `C:`.
+    // Always match ASCII prefixes on byte slices so multi-byte UTF-8 tokens never panic on slice bounds.
+    let (prefix, rest): (&str, &str) = if let Some(r) = collapsed.strip_prefix('/') {
+        ("/", r)
+    } else if collapsed == "~" || collapsed.starts_with("~/") {
+        ("~", collapsed.strip_prefix("~/").unwrap_or(""))
+    } else if collapsed.eq_ignore_ascii_case("$HOME") {
+        ("$HOME", "")
+    } else if collapsed
+        .as_bytes()
+        .get(..6)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"$HOME/"))
+    {
+        ("$HOME", &collapsed[6..])
+    } else if collapsed.eq_ignore_ascii_case("${HOME}") {
+        ("${HOME}", "")
+    } else if collapsed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"${HOME}/"))
+    {
+        ("${HOME}", &collapsed[8..])
+    } else {
+        let b = collapsed.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let tail = collapsed[2..].strip_prefix('/').unwrap_or(&collapsed[2..]);
+            (&collapsed[..2], tail)
+        } else {
+            ("", collapsed.as_str())
+        }
+    };
+
+    let has_anchor = !prefix.is_empty();
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(last) = stack.last() {
+                if *last != ".." {
+                    stack.pop();
+                    continue;
+                }
+            }
+            if !has_anchor {
+                stack.push("..");
+            }
+        } else {
+            stack.push(seg);
+        }
+    }
+
+    if prefix == "/" {
+        if stack.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{}", stack.join("/"))
+        }
+    } else if !prefix.is_empty() {
+        if stack.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}/{}", stack.join("/"))
+        }
+    } else {
+        stack.join("/")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TccPathClass {
+    Safe,
+    /// Non-strict `~/Library/...` developer subpaths (e.g. `~/Library/Logs`, `~/Library/Caches`).
+    SoftHomeLibrary,
+    /// macOS TCC-prompting privacy/media paths (`~/Music`, `~/Pictures`, `~/Movies`, exact `~/Library`,
+    /// `~/Library/{Calendars,Reminders,Application Support/AddressBook}`, `*.musiclibrary`, `*.photoslibrary`, etc.).
+    StrictTcc,
+    /// User home root (`/Users/<user>`, `/home/<user>`, `C:/Users/<user>`, `~`, `$HOME`, `/Users`, `/home`,
+    /// including wildcard expansions like `~/*`, `$HOME/*`, `/Users/<user>/*`).
+    HomeRoot,
+    /// Filesystem root (`/`, `/*`, `/**`, `C:`, `C:/*`).
+    FsRoot,
+}
+
+impl TccPathClass {
+    fn is_strict_tcc_media(self) -> bool {
+        matches!(self, Self::StrictTcc)
+    }
+
+    fn is_any_tcc_media(self) -> bool {
+        matches!(self, Self::StrictTcc | Self::SoftHomeLibrary)
+    }
+
+    fn is_root_home_or_strict_tcc(self) -> bool {
+        matches!(self, Self::FsRoot | Self::HomeRoot | Self::StrictTcc)
+    }
+
+    fn is_root_home_or_any_tcc(self) -> bool {
+        !matches!(self, Self::Safe)
+    }
+}
+
+/// Single-pass classifier for filesystem roots, `$HOME` roots (including `~/*` / `$HOME/*` /
+/// `/Users/<user>/*` glob forms), and macOS TCC media/library paths.
+fn classify_tcc_path(raw: &str) -> TccPathClass {
+    let norm = normalize_path_for_tcc_check(raw);
+    if norm.is_empty() {
+        return TccPathClass::Safe;
+    }
+    let lower = norm.to_ascii_lowercase();
+
+    // Strip a trailing `/*` or `/**` wildcard segment so `~/*`, `$HOME/*`, `/Users/<user>/*`,
+    // `C:/*`, and `~/Library/*` are classified identically to their parent root.
+    let base = lower
+        .strip_suffix("/**")
+        .or_else(|| lower.strip_suffix("/*"))
+        .unwrap_or(&lower);
+    let base = if base.is_empty() && lower.starts_with('/') {
+        "/"
+    } else {
+        base
+    };
+
+    if base == "/" {
+        return TccPathClass::FsRoot;
+    }
+    let base_bytes = base.as_bytes();
+    if base_bytes.len() == 2 && base_bytes[0].is_ascii_alphabetic() && base_bytes[1] == b':' {
+        return TccPathClass::FsRoot;
+    }
+
+    if matches!(base, "~" | "$home" | "${home}" | "/users" | "/home") {
+        return TccPathClass::HomeRoot;
+    }
+    for prefix in ["/users/", "/home/"] {
+        if let Some(rest) = base.strip_prefix(prefix) {
+            if !rest.is_empty() && !rest.contains('/') {
+                return TccPathClass::HomeRoot;
+            }
+        }
+    }
+    if base_bytes.len() >= 8
+        && base_bytes[0].is_ascii_alphabetic()
+        && base_bytes.get(1..8) == Some(b":/users")
+    {
+        let tail = &base[8..];
+        if tail.is_empty()
+            || (tail.starts_with('/') && !tail[1..].is_empty() && !tail[1..].contains('/'))
+        {
+            return TccPathClass::HomeRoot;
+        }
+    }
+
+    for seg in lower.split('/') {
+        if let Some((_, ext)) = seg.rsplit_once('.') {
+            if crate::workspace::path_guard::MACOS_TCC_MEDIA_BUNDLE_EXTENSIONS.contains(&ext) {
+                return TccPathClass::StrictTcc;
+            }
+        }
+    }
+
+    let lower_bytes = lower.as_bytes();
+    let home_relative_rest = lower
+        .strip_prefix("~/")
+        .or_else(|| lower.strip_prefix("$home/"))
+        .or_else(|| lower.strip_prefix("${home}/"))
+        .or_else(|| {
+            lower
+                .strip_prefix("/users/")
+                .and_then(|after_users| after_users.split_once('/').map(|(_, rest)| rest))
+        })
+        .or_else(|| {
+            if lower_bytes.len() > 9
+                && lower_bytes[0].is_ascii_alphabetic()
+                && lower_bytes.get(1..9) == Some(b":/users/")
+            {
+                lower[9..].split_once('/').map(|(_, rest)| rest)
+            } else {
+                None
+            }
+        });
+
+    if let Some(rest) = home_relative_rest {
+        let trimmed_rest = rest
+            .strip_suffix("/**")
+            .or_else(|| rest.strip_suffix("/*"))
+            .unwrap_or(rest)
+            .trim_end_matches('/');
+        let first_seg = trimmed_rest.split('/').next().unwrap_or("");
+        if matches!(first_seg, "music" | "pictures" | "movies") {
+            return TccPathClass::StrictTcc;
+        }
+        if trimmed_rest == "library" {
+            return TccPathClass::StrictTcc;
+        }
+        for lib_sub in [
+            "library/calendars",
+            "library/reminders",
+            "library/application support/addressbook",
+        ] {
+            if trimmed_rest == lib_sub
+                || trimmed_rest
+                    .strip_prefix(lib_sub)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            {
+                return TccPathClass::StrictTcc;
+            }
+        }
+        if first_seg == "library" {
+            return TccPathClass::SoftHomeLibrary;
+        }
+    }
+
+    TccPathClass::Safe
+}
+
+/// Extracts path targets for `rg`, `ag`, `ack`, `grep`, `egrep`, `fgrep` without misclassifying
+/// the search pattern (`positional[0]` or `-e <pattern>`) as a filesystem path.
+fn extract_grep_like_target_paths(args: &[String]) -> Vec<&str> {
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut has_explicit_pattern = false;
+    let mut after_double_dash = false;
+    let mut i = 0usize;
+
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if after_double_dash {
+            positionals.push(tok);
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if let Some(long_raw) = tok.strip_prefix("--") {
+            let (name, has_eq) = match long_raw.split_once('=') {
+                Some((n, _)) => (n, true),
+                None => (long_raw, false),
+            };
+            if name == "files" {
+                // `rg --files [PATH ...]` takes no `<PATTERN>`; every positional arg is a target path.
+                has_explicit_pattern = true;
+                i += 1;
+                continue;
+            }
+            if matches!(name, "regexp" | "file") {
+                has_explicit_pattern = true;
+                i += if has_eq { 1 } else { 2 };
+                continue;
+            }
+            if !has_eq
+                && matches!(
+                    name,
+                    "glob"
+                        | "iglob"
+                        | "type"
+                        | "type-not"
+                        | "type-add"
+                        | "type-clear"
+                        | "max-count"
+                        | "max-depth"
+                        | "max-filesize"
+                        | "after-context"
+                        | "before-context"
+                        | "context"
+                        | "color"
+                        | "colors"
+                        | "engine"
+                        | "sort"
+                        | "sortr"
+                        | "encoding"
+                        | "threads"
+                        | "ignore-file"
+                        | "include"
+                        | "exclude"
+                        | "exclude-dir"
+                        | "exclude-from"
+                        | "label"
+                        | "devices"
+                        | "directories"
+                        | "binary-files"
+                        | "replace"
+                        | "pre"
+                        | "pre-glob"
+                )
+            {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 {
+            let bytes = &tok.as_bytes()[1..];
+            let mut consumes_next = false;
+            for (bi, &ch) in bytes.iter().enumerate() {
+                if matches!(ch, b'e' | b'f') {
+                    has_explicit_pattern = true;
+                    // If `e`/`f` is the last char in this cluster, its value is `args[i + 1]`.
+                    // Otherwise the remainder of this token is the inline pattern/file value.
+                    consumes_next = bi + 1 == bytes.len();
+                    break;
+                }
+                if matches!(
+                    ch,
+                    b'g' | b't' | b'T' | b'm' | b'A' | b'B' | b'C' | b'd' | b'j'
+                ) {
+                    consumes_next = bi + 1 == bytes.len();
+                    break;
+                }
+            }
+            i += if consumes_next { 2 } else { 1 };
+            continue;
+        }
+        positionals.push(tok);
+        i += 1;
+    }
+
+    if has_explicit_pattern {
+        positionals
+    } else if positionals.len() > 1 {
+        positionals.split_off(1)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Extracts path targets for `fd` (both `--search-path`/`--base-directory` flags and positional
+/// path arguments after `<pattern>`) without misclassifying `<pattern>` as a target path.
+fn extract_fd_target_paths(args: &[String]) -> Vec<&str> {
+    let mut explicit_paths: Vec<&str> = Vec::new();
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut after_double_dash = false;
+    let mut i = 0usize;
+
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if after_double_dash {
+            positionals.push(tok);
+            i += 1;
+            continue;
+        }
+        if tok == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if let Some(v) = tok
+            .strip_prefix("--search-path=")
+            .or_else(|| tok.strip_prefix("--base-directory="))
+        {
+            explicit_paths.push(v);
+            i += 1;
+            continue;
+        }
+        if matches!(tok, "--search-path" | "--base-directory") {
+            if let Some(next) = args.get(i + 1) {
+                explicit_paths.push(next.as_str());
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        if matches!(tok, "-x" | "-X" | "--exec" | "--exec-batch") {
+            // Skip exec command tokens until `;` (or end of args).
+            i += 1;
+            while i < args.len() && args[i] != ";" && args[i] != "\\;" {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(long_raw) = tok.strip_prefix("--") {
+            let (name, has_eq) = match long_raw.split_once('=') {
+                Some((n, _)) => (n, true),
+                None => (long_raw, false),
+            };
+            if !has_eq
+                && matches!(
+                    name,
+                    "max-depth"
+                        | "min-depth"
+                        | "exact-depth"
+                        | "type"
+                        | "extension"
+                        | "exclude"
+                        | "color"
+                        | "threads"
+                        | "size"
+                        | "changed-within"
+                        | "changed-before"
+                        | "owner"
+                        | "format"
+                        | "max-results"
+                        | "path-separator"
+                        | "ignore-file"
+                )
+            {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 {
+            let bytes = &tok.as_bytes()[1..];
+            let mut consumes_next = false;
+            for (bi, &ch) in bytes.iter().enumerate() {
+                if matches!(ch, b'd' | b't' | b'e' | b'E' | b'c' | b'j' | b'S' | b'o') {
+                    consumes_next = bi + 1 == bytes.len();
+                    break;
+                }
+            }
+            i += if consumes_next { 2 } else { 1 };
+            continue;
+        }
+        positionals.push(tok);
+        i += 1;
+    }
+
+    if positionals.len() > 1 {
+        explicit_paths.extend_from_slice(&positionals[1..]);
+    }
+    explicit_paths
+}
+
 fn is_sensitive_or_system_path(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -632,11 +1108,12 @@ fn is_sensitive_or_system_path(raw: &str) -> bool {
     }
     let lower = trimmed.to_ascii_lowercase();
 
-    // Root / wildcards / home root
+    // Root / wildcards / home root / macOS TCC media & library dirs
     if matches!(
         trimmed,
         "/" | "/*" | "/**" | "~" | "~/" | "$HOME" | "${HOME}" | "$HOME/" | "${HOME}/"
-    ) {
+    ) || classify_tcc_path(trimmed).is_root_home_or_any_tcc()
+    {
         return true;
     }
 
@@ -743,6 +1220,16 @@ impl EvalAcc {
         if !r.is_empty() && !self.reasons.contains(&r) {
             self.reasons.push(r);
         }
+    }
+
+    fn record_hard_confirm(
+        &mut self,
+        level: CommandRiskLevel,
+        score: u8,
+        reason: impl Into<String>,
+    ) {
+        self.record(level, score, reason);
+        self.requires_hard_confirmation = true;
     }
 
     fn push_segment(&mut self, seg: String) {
@@ -1407,6 +1894,31 @@ fn classify_single_command(
             classify_find(args, depth, acc);
         }
         "fd" => {
+            let fd_targets = extract_fd_target_paths(args);
+            let mut fd_scans_strict = false;
+            let mut fd_scans_soft = false;
+            for p in fd_targets {
+                let cls = classify_tcc_path(p);
+                if cls.is_root_home_or_strict_tcc() {
+                    fd_scans_strict = true;
+                    break;
+                } else if cls.is_root_home_or_any_tcc() {
+                    fd_scans_soft = true;
+                }
+            }
+            if fd_scans_strict {
+                acc.record_hard_confirm(
+                    CommandRiskLevel::WorkspaceWrite,
+                    75,
+                    "`fd` scans filesystem root, `$HOME` root, or macOS TCC-protected privacy directory",
+                );
+            } else if fd_scans_soft {
+                acc.record(
+                    CommandRiskLevel::WorkspaceWrite,
+                    60,
+                    "`fd` scans `$HOME/Library` directory",
+                );
+            }
             if flags.short.contains(&'x')
                 || flags.short.contains(&'X')
                 || flags.long.contains("exec")
@@ -1417,9 +1929,16 @@ fn classify_single_command(
                     55,
                     "`fd` executes command on matched entries",
                 );
-            } else {
+            } else if !fd_scans_strict && !fd_scans_soft {
                 acc.record(CommandRiskLevel::ReadOnly, 10, "Read-only file search via `fd`");
             }
+        }
+        "mdfind" => {
+            acc.record(
+                CommandRiskLevel::WorkspaceWrite,
+                55,
+                "`mdfind` queries macOS Spotlight metadata index (may trigger TCC checks)",
+            );
         }
         "sed" => {
             if flags.short.contains(&'i') || flags.long.contains("in-place") {
@@ -1579,6 +2098,87 @@ fn classify_single_command(
                     88,
                     format!("Reads highly sensitive credential material via `{base}`"),
                 );
+            } else if matches!(
+                base,
+                "cat"
+                    | "head"
+                    | "tail"
+                    | "less"
+                    | "more"
+                    | "bat"
+                    | "base64"
+                    | "ls"
+                    | "ll"
+                    | "la"
+                    | "dir"
+                    | "tree"
+                    | "du"
+                    | "rg"
+                    | "ag"
+                    | "ack"
+                    | "grep"
+                    | "egrep"
+                    | "fgrep"
+            ) {
+                let is_grep_like =
+                    matches!(base, "rg" | "ag" | "ack" | "grep" | "egrep" | "fgrep");
+                let is_recursive_scan = matches!(base, "tree" | "du" | "rg" | "ag" | "ack")
+                    || (matches!(base, "grep" | "egrep" | "fgrep" | "ls" | "ll" | "la" | "dir")
+                        && (flags.short.contains(&'r')
+                            || flags.short.contains(&'R')
+                            || flags.long.contains("recursive")));
+
+                let grep_targets = if is_grep_like {
+                    extract_grep_like_target_paths(args)
+                } else {
+                    Vec::new()
+                };
+                let target_iter: Box<dyn Iterator<Item = &str> + '_> = if is_grep_like {
+                    Box::new(grep_targets.into_iter())
+                } else {
+                    Box::new(flags.positional.iter().map(String::as_str))
+                };
+
+                let mut hit_strict_media = false;
+                let mut hit_recursive_root_or_home = false;
+                let mut hit_soft_library = false;
+                for p in target_iter {
+                    let cls = classify_tcc_path(p);
+                    if cls.is_strict_tcc_media() {
+                        hit_strict_media = true;
+                        break;
+                    } else if is_recursive_scan && cls.is_root_home_or_strict_tcc() {
+                        hit_recursive_root_or_home = true;
+                    } else if cls.is_any_tcc_media() {
+                        hit_soft_library = true;
+                    }
+                }
+
+                if hit_strict_media {
+                    acc.record_hard_confirm(
+                        CommandRiskLevel::WorkspaceWrite,
+                        75,
+                        format!("`{base}` targets macOS TCC-protected privacy/media directory"),
+                    );
+                } else if hit_recursive_root_or_home {
+                    acc.record_hard_confirm(
+                        CommandRiskLevel::WorkspaceWrite,
+                        75,
+                        format!("Recursive `{base}` scans `$HOME` root or filesystem root"),
+                    );
+                } else if hit_soft_library {
+                    acc.record(
+                        CommandRiskLevel::WorkspaceWrite,
+                        60,
+                        format!("`{base}` targets `$HOME/Library` path"),
+                    );
+                } else {
+                    acc.record(
+                        CommandRiskLevel::ReadOnly,
+                        10,
+                        format!("Read-only inspection command `{base}`"),
+                    );
+                }
             } else {
                 acc.record(
                     CommandRiskLevel::ReadOnly,
@@ -2065,7 +2665,8 @@ fn classify_infra_tool(base: &str, flags: &ParsedFlags, acc: &mut EvalAcc) {
 }
 
 fn classify_find(args: &[String], depth: usize, acc: &mut EvalAcc) {
-    if args.iter().any(|a| a == "-delete") {
+    let has_delete = args.iter().any(|a| a == "-delete");
+    if has_delete {
         let touches_sys = args.iter().any(|a| is_sensitive_or_system_path(a));
         acc.record(
             if touches_sys {
@@ -2075,6 +2676,90 @@ fn classify_find(args: &[String], depth: usize, acc: &mut EvalAcc) {
             },
             if touches_sys { 96 } else { 58 },
             "`find -delete` removes matched files",
+        );
+    }
+
+    // Always collect `find` search root paths (even when `-exec` / `-delete` is present) so
+    // `find /Users/dev -exec grep foo {} +` cannot slip through as ReadOnly.
+    // Supports macOS BSD `getopt("EHLPXdf:sx")` bundled flags (`-LE`, `-Lx`), attached `-f<path>`,
+    // separate `-f <path>`, and `--`.
+    let mut search_roots: Vec<&str> = Vec::new();
+    let mut ridx = 0usize;
+    let mut after_double_dash = false;
+    while ridx < args.len() {
+        let tok = args[ridx].as_str();
+        if !after_double_dash {
+            if tok == "--" {
+                after_double_dash = true;
+                ridx += 1;
+                continue;
+            }
+            if tok.starts_with('-') && tok.len() > 1 {
+                let bytes = &tok.as_bytes()[1..];
+                let mut valid_bundle = true;
+                let mut f_pos: Option<usize> = None;
+                for (bi, &ch) in bytes.iter().enumerate() {
+                    if ch == b'f' {
+                        f_pos = Some(bi);
+                        break;
+                    }
+                    if !matches!(ch, b'E' | b'H' | b'L' | b'P' | b'X' | b'd' | b's' | b'x') {
+                        valid_bundle = false;
+                        break;
+                    }
+                }
+                if valid_bundle {
+                    if let Some(pos) = f_pos {
+                        let attached = &tok[1 + pos + 1..];
+                        if !attached.is_empty() {
+                            search_roots.push(attached);
+                            ridx += 1;
+                            continue;
+                        }
+                        if let Some(next) = args.get(ridx + 1) {
+                            search_roots.push(next.as_str());
+                            ridx += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    ridx += 1;
+                    continue;
+                }
+            }
+            if tok.starts_with('-') || tok == "(" || tok == "!" {
+                break;
+            }
+        } else if tok.starts_with('-') || tok == "(" || tok == "!" {
+            break;
+        }
+        search_roots.push(tok);
+        ridx += 1;
+    }
+
+    let mut scans_strict_home_or_tcc = false;
+    let mut scans_soft_library = false;
+    for root in &search_roots {
+        let cls = classify_tcc_path(root);
+        if cls.is_root_home_or_strict_tcc() {
+            scans_strict_home_or_tcc = true;
+            break;
+        } else if cls.is_root_home_or_any_tcc() {
+            scans_soft_library = true;
+        }
+    }
+    let scans_home_or_tcc = scans_strict_home_or_tcc || scans_soft_library;
+    if scans_strict_home_or_tcc {
+        acc.record_hard_confirm(
+            CommandRiskLevel::WorkspaceWrite,
+            75,
+            "`find` traverses filesystem root, `$HOME` root, or macOS TCC-protected privacy/media directory",
+        );
+    } else if scans_soft_library {
+        acc.record(
+            CommandRiskLevel::WorkspaceWrite,
+            60,
+            "`find` traverses `$HOME/Library` directory",
         );
     }
 
@@ -2099,7 +2784,7 @@ fn classify_find(args: &[String], depth: usize, acc: &mut EvalAcc) {
         i += 1;
     }
 
-    if !found_exec && !args.iter().any(|a| a == "-delete") {
+    if !found_exec && !has_delete && !scans_home_or_tcc {
         acc.record(CommandRiskLevel::ReadOnly, 10, "Read-only file traversal via `find`");
     }
 }
@@ -2176,7 +2861,31 @@ pub fn classify_tool_call(tool_name: &str, command_or_args: &str) -> CommandRisk
 
     let path_candidate = extract_json_field_str(
         payload,
-        &["path", "filePath", "file_path", "targetFile", "target_file", "uri"],
+        &[
+            "path",
+            "filePath",
+            "file_path",
+            "targetFile",
+            "target_file",
+            "uri",
+            "directory",
+            "dir",
+            "root",
+            "rootPath",
+            "root_path",
+            "searchPath",
+            "search_path",
+            "searchDirectory",
+            "search_directory",
+            "directoryPath",
+            "directory_path",
+            "basePath",
+            "base_path",
+            "cwd",
+            "SearchDirectory",
+            "SearchPath",
+            "DirectoryPath",
+        ],
     )
     .unwrap_or_else(|| payload.to_string());
 
@@ -2212,11 +2921,24 @@ pub fn classify_tool_call(tool_name: &str, command_or_args: &str) -> CommandRisk
             || lower_path.contains(".kube")
             || lower_path.contains(".keel/mesh-vault")
             || lower_path.contains("/etc/shadow");
+        let tcc_cls = classify_tcc_path(&path_candidate);
         if touches_secret {
             acc.record(
                 CommandRiskLevel::DestructiveOrPrivilege,
                 88,
                 format!("Tool `{tool_name}` accesses sensitive credential directory"),
+            );
+        } else if tcc_cls.is_root_home_or_strict_tcc() {
+            acc.record(
+                CommandRiskLevel::DestructiveOrPrivilege,
+                85,
+                format!("Tool `{tool_name}` accesses filesystem root, `$HOME` root, or macOS TCC-protected privacy/media path"),
+            );
+        } else if tcc_cls.is_any_tcc_media() {
+            acc.record(
+                CommandRiskLevel::WorkspaceWrite,
+                60,
+                format!("Tool `{tool_name}` accesses `$HOME/Library` path"),
             );
         } else {
             acc.record(
@@ -2473,5 +3195,188 @@ mod tests {
 
         let write_ok = classify_tool_call("write_file", r#"{"path":"src/lib.rs"}"#);
         assert_eq!(write_ok.level, CommandRiskLevel::WorkspaceWrite);
+    }
+
+    #[test]
+    fn test_home_root_and_macos_tcc_scans_are_flagged_not_blindly_readonly() {
+        // `$HOME` root, `/` root, and strict macOS TCC privacy/media traversals must NOT be
+        // silently auto-approved — even in AutoEdits / FullAccess (requires_hard_confirmation = true).
+        for cmd in [
+            "wc -l /Users/dev/code/keel/src/components/SettingsView.tsx ; find /Users/dev/code/keel/src -type f ; find /tmp /private/tmp /Users/dev -maxdepth 3 -iname '*t3code*' -o -iname '*orca*' 2>/dev/null | head -n 40",
+            "find /Users/dev -maxdepth 3 -iname '*t3code*'",
+            "find /Users/dev -maxdepth 3 -exec grep -l foo {} +",
+            "find ~ -exec echo {} \\;",
+            "find ~/Pictures -exec ls -la {} +",
+            "find -L /Users/dev -maxdepth 3 -name foo",
+            "find -LE /Users/dev -maxdepth 2 -name foo",
+            "find -Lx ~ -name foo",
+            "find -E ~ -regex '.*foo'",
+            "find -P $HOME -maxdepth 2",
+            "find -x ~/Pictures -type f",
+            "find -f /Users/dev -maxdepth 2",
+            "find -f/Users/dev -maxdepth 2",
+            "find -Lf /Users/dev -maxdepth 2",
+            "find -Lf/Users/dev -maxdepth 2",
+            "find -ELf~ -maxdepth 2",
+            "find -- /Users/dev -maxdepth 2",
+            "find \"$HOME/\" -maxdepth 2",
+            "find \"${HOME}/\" -maxdepth 2",
+            "find ~/* -maxdepth 2",
+            "find $HOME/* -maxdepth 2",
+            "find /Users/dev/* -maxdepth 2",
+            "find /Users/dev -name node_modules -prune -o -print",
+            "find ~/Music -name .git -prune -o -print",
+            "find /Users/dev/code/.. -maxdepth 2",
+            "find /Users/dev/./Music -type f",
+            "find ~/code/../Pictures -type f",
+            "find //Users//dev/. -maxdepth 2",
+            "find ~//Pictures -type f",
+            "find 'C:\\Users\\alice' -maxdepth 2",
+            "find C:/Users/alice -maxdepth 2",
+            "find ~/Library -maxdepth 2",
+            "fd t3code /Users/dev",
+            "fd --search-path=/Users/dev foo",
+            "fd --base-directory=~ foo",
+            "fd --search-path=/Users/dev -x echo {}",
+            "rg foo ~",
+            "rg foo ~/*",
+            "rg --files ~",
+            "rg --files /Users/dev",
+            "rg --files ~/Pictures",
+            "rg -e \"$HOME\" ~",
+            "rg -g '*.rs' foo ~",
+            "rg foo ~/./Pictures",
+            "rg foo ~/Pictures",
+            "grep -r foo /Users/dev",
+            "grep -rn -e \"$HOME\" /Users/dev",
+            "tree ~",
+            "du -sh ~/Pictures",
+            "ls -R ~",
+            "ls ~/./Music",
+            "ls ~/Music",
+            "ls ~/Library/Calendars",
+            "ls '~/Library/Application Support/AddressBook'",
+            "cat '~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite'",
+        ] {
+            let res = classify_shell_command(cmd);
+            assert!(
+                res.level >= CommandRiskLevel::WorkspaceWrite,
+                "expected elevated risk for `{cmd}`, got {:?} ({:?})",
+                res.level,
+                res.reasons
+            );
+            assert!(
+                res.requires_hard_confirmation && should_hard_block_destructive(&res, true),
+                "expected hard confirmation guard for `{cmd}`, got {:?}",
+                res
+            );
+        }
+
+        // `mdfind` and non-strict `~/Library/<dev>` reads are not blindly ReadOnly,
+        // but avoid false hard-blocking in AutoEdits/FullAccess.
+        for soft_cmd in [
+            "mdfind -name t3code",
+            "cat ~/Library/Logs/keel.log",
+            "ls ~/Library/Caches",
+        ] {
+            let res = classify_shell_command(soft_cmd);
+            assert_eq!(
+                res.level,
+                CommandRiskLevel::WorkspaceWrite,
+                "expected WorkspaceWrite for `{soft_cmd}`, got {:?} ({:?})",
+                res.level,
+                res.reasons
+            );
+            assert!(
+                !res.requires_hard_confirmation,
+                "unexpected hard-block for `{soft_cmd}`: {:?}",
+                res
+            );
+        }
+
+        // Scoped repository searches, search patterns containing `$HOME`/`/`/`~/Music`,
+        // and multi-byte UTF-8 / CJK paths remain ReadOnly with zero panics.
+        for safe_cmd in [
+            "find /Users/dev/code/keel -maxdepth 3 -name '*.rs'",
+            "find -L /Users/dev/code/keel -maxdepth 3 -name '*.rs'",
+            "find src -name '*.rs'",
+            "fd main /Users/dev/code/keel",
+            "fd '/' src",
+            "rg fn src",
+            "rg --files src",
+            "rg '$HOME' src-tauri/src",
+            "rg '/' src/router.ts",
+            "rg '~/Music' src-tauri/src",
+            "rg -e '$HOME' src-tauri/src",
+            "rg '中文搜索' src",
+            "cat '文档名称.md'",
+            "cat 'a中文测试'",
+            "cat '中文测试目录'",
+            "grep -rn foo src",
+            "grep -rn '$HOME' src",
+            "ls -la /Users/dev/code/keel",
+            "cat README.md",
+        ] {
+            let res = classify_shell_command(safe_cmd);
+            assert_eq!(
+                res.level,
+                CommandRiskLevel::ReadOnly,
+                "expected ReadOnly for scoped repo command `{safe_cmd}`, got {:?} ({:?})",
+                res.level,
+                res.reasons
+            );
+            assert!(!res.requires_hard_confirmation);
+        }
+
+        // Tool reads into filesystem root, `$HOME`, or strict macOS TCC privacy/media dirs are hard-flagged
+        for (tool, payload) in [
+            ("list_dir", r#"{"path":"/"}"#),
+            ("list_dir", r#"{"path":"~/"}"#),
+            ("list_dir", r#"{"path":"/Users/dev/code/.."}"#),
+            ("list_dir", r#"{"path":"C:\\Users\\alice"}"#),
+            ("list_dir", r#"{"rootPath":"/Users/dev"}"#),
+            ("list_dir", r#"{"directory_path":"~/*"}"#),
+            ("find_by_name", r#"{"SearchDirectory":"/Users/dev"}"#),
+            ("find_by_name", r#"{"search_directory":"/Users/dev"}"#),
+            ("read_file", r#"{"path":"/Users/dev/code/../Music/foo"}"#),
+            ("read_file", r#"{"uri":"file:///Users/dev/Music/foo"}"#),
+            ("read_file", r#"{"path":"/Users/dev/Music/Library.musiclibrary/db"}"#),
+            ("list_dir", r#"{"path":"~/Library/Calendars"}"#),
+            (
+                "read_file",
+                r#"{"path":"~/Pictures/Photos Library.photoslibrary/database/Photos.sqlite"}"#,
+            ),
+        ] {
+            let assessed = classify_tool_call(tool, payload);
+            assert_eq!(
+                assessed.level,
+                CommandRiskLevel::DestructiveOrPrivilege,
+                "expected DestructiveOrPrivilege for {tool}({payload}), got {:?}",
+                assessed.level
+            );
+            assert!(assessed.requires_hard_confirmation);
+        }
+
+        // Normalized filesystem-root mutations (`///`, `/tmp/..`, `C:/`) remain DestructiveOrPrivilege
+        for root_mut in ["mv foo ///", "rm /tmp/..", "echo x > C:/"] {
+            let assessed = classify_shell_command(root_mut);
+            assert_eq!(
+                assessed.level,
+                CommandRiskLevel::DestructiveOrPrivilege,
+                "expected DestructiveOrPrivilege for `{root_mut}`, got {:?}",
+                assessed.level
+            );
+            assert!(assessed.requires_hard_confirmation);
+        }
+
+        // Non-ASCII CJK tool reads must never panic on UTF-8 boundaries
+        let cjk_read = classify_tool_call("read_file", r#"{"path":"文档/说明.md"}"#);
+        assert_eq!(cjk_read.level, CommandRiskLevel::ReadOnly);
+        assert!(!cjk_read.requires_hard_confirmation);
+
+        // Non-strict `~/Library/Logs` tool read stays WorkspaceWrite without false Destructive escalation
+        let dev_log_read = classify_tool_call("read_file", r#"{"path":"~/Library/Logs/keel.log"}"#);
+        assert_eq!(dev_log_read.level, CommandRiskLevel::WorkspaceWrite);
+        assert!(!dev_log_read.requires_hard_confirmation);
     }
 }

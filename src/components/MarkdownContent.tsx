@@ -11,7 +11,7 @@ import {
   Table,
   Workflow,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   highlightCodeHtml,
   parseTodoLinkRef,
@@ -943,12 +943,12 @@ function MathBlockView({ expr }: { expr: string }) {
       >
         {copied ? (
           <>
-            <Check size={11} strokeWidth={1.7} trigger="none" />
+            <Check size={11} strokeWidth={1.7} />
             <span>已复制</span>
           </>
         ) : (
           <>
-            <Copy size={11} strokeWidth={1.6} trigger="none" />
+            <Copy size={11} strokeWidth={1.6} />
             <span>LaTeX</span>
           </>
         )}
@@ -2263,7 +2263,7 @@ function MermaidBlockView({ code }: { code: string }) {
     <div className="md-mermaid-card">
       <div className="md-mermaid-head">
         <span className="md-mermaid-title">
-          <Workflow size={13} strokeWidth={1.6} trigger="none" />
+          <Workflow size={13} strokeWidth={1.6} />
           <span>mermaid · {parsed.diagramLabel}</span>
         </span>
 
@@ -2277,7 +2277,7 @@ function MermaidBlockView({ code }: { code: string }) {
               disabled={!hasVisualDiagram}
               onClick={() => setViewMode('diagram')}
             >
-              <Workflow size={11} strokeWidth={1.6} trigger="none" />
+              <Workflow size={11} strokeWidth={1.6} />
               <span>流程图视图</span>
             </button>
             <button
@@ -2287,7 +2287,7 @@ function MermaidBlockView({ code }: { code: string }) {
               className={`md-mermaid-seg-btn ${effectiveMode === 'source' ? 'active' : ''}`}
               onClick={() => setViewMode('source')}
             >
-              <Code size={11} strokeWidth={1.6} trigger="none" />
+              <Code size={11} strokeWidth={1.6} />
               <span>源码</span>
             </button>
           </div>
@@ -2300,12 +2300,12 @@ function MermaidBlockView({ code }: { code: string }) {
           >
             {copied ? (
               <>
-                <Check size={12} strokeWidth={1.7} trigger="none" />
+                <Check size={12} strokeWidth={1.7} />
                 <span>已复制</span>
               </>
             ) : (
               <>
-                <Copy size={12} strokeWidth={1.6} trigger="none" />
+                <Copy size={12} strokeWidth={1.6} />
                 <span>复制</span>
               </>
             )}
@@ -2519,7 +2519,7 @@ function renderLinkToken(
   if (href === STREAMING_FILE_HREF) {
     return (
       <span key={key} className="md-file-link" aria-busy="true">
-        <FileText size={12} strokeWidth={1.6} trigger="none" />
+        <FileText size={12} strokeWidth={1.6} />
         <span>{children}</span>
       </span>
     );
@@ -2532,7 +2532,6 @@ function renderLinkToken(
           size={11}
           strokeWidth={1.7}
           className="md-link-ext-icon"
-          trigger="none"
         />
       </span>
     );
@@ -2584,7 +2583,7 @@ function renderLinkToken(
         title={cb.onOpenFile ? `在右侧栏查看 ${labelText}` : labelText}
         onClick={() => cb.onOpenFile?.(localPath)}
       >
-        <FileText size={12} strokeWidth={1.6} trigger="none" />
+        <FileText size={12} strokeWidth={1.6} />
         <span>{children}</span>
       </button>
     );
@@ -2609,7 +2608,6 @@ function renderLinkToken(
           size={11}
           strokeWidth={1.7}
           className="md-link-ext-icon"
-          trigger="none"
         />
       </a>
     );
@@ -2848,12 +2846,12 @@ function CodeBlockView({
         >
           {copied ? (
             <>
-              <Check size={12} strokeWidth={1.7} trigger="none" />
+              <Check size={12} strokeWidth={1.7} />
               <span>已复制</span>
             </>
           ) : (
             <>
-              <Copy size={12} strokeWidth={1.6} trigger="none" />
+              <Copy size={12} strokeWidth={1.6} />
               <span>复制</span>
             </>
           )}
@@ -3255,12 +3253,12 @@ function MarkdownTableView({
             >
               {copiedMode === 'md' ? (
                 <>
-                  <Check size={12} strokeWidth={1.75} trigger="none" />
+                  <Check size={12} strokeWidth={1.75} />
                   <span>已复制</span>
                 </>
               ) : (
                 <>
-                  <Copy size={12} strokeWidth={1.6} trigger="none" />
+                  <Copy size={12} strokeWidth={1.6} />
                   <span>复制</span>
                 </>
               )}
@@ -3272,7 +3270,7 @@ function MarkdownTableView({
               title="宽屏展开查看表格"
               aria-label="宽屏展开查看表格"
             >
-              <Maximize size={12} strokeWidth={1.6} trigger="none" />
+              <Maximize size={12} strokeWidth={1.6} />
               <span>展开</span>
             </button>
           </div>
@@ -3298,7 +3296,7 @@ function MarkdownTableView({
             >
               <div className="md-table-modal-head">
                 <div className="md-table-modal-title-group">
-                  <Table size={14} strokeWidth={1.65} trigger="none" />
+                  <Table size={14} strokeWidth={1.65} />
                   <span className="md-table-modal-title">表格视图</span>
                   <span className="md-table-modal-meta">
                     {rowCount} 行 · {colCount} 列
@@ -3312,12 +3310,12 @@ function MarkdownTableView({
                   >
                     {copiedMode === 'md' ? (
                       <>
-                        <Check size={12} strokeWidth={1.75} trigger="none" />
+                        <Check size={12} strokeWidth={1.75} />
                         <span>已复制 Markdown</span>
                       </>
                     ) : (
                       <>
-                        <Copy size={12} strokeWidth={1.6} trigger="none" />
+                        <Copy size={12} strokeWidth={1.6} />
                         <span>复制 Markdown</span>
                       </>
                     )}
@@ -3330,12 +3328,12 @@ function MarkdownTableView({
                   >
                     {copiedMode === 'tsv' ? (
                       <>
-                        <Check size={12} strokeWidth={1.75} trigger="none" />
+                        <Check size={12} strokeWidth={1.75} />
                         <span>已复制表格</span>
                       </>
                     ) : (
                       <>
-                        <Copy size={12} strokeWidth={1.6} trigger="none" />
+                        <Copy size={12} strokeWidth={1.6} />
                         <span>复制为表格</span>
                       </>
                     )}
@@ -3347,7 +3345,7 @@ function MarkdownTableView({
                     aria-label="关闭表格视图"
                     title="关闭 (Esc)"
                   >
-                    <X size={14} strokeWidth={1.7} trigger="none" />
+                    <X size={14} strokeWidth={1.7} />
                   </button>
                 </div>
               </div>
@@ -3490,7 +3488,7 @@ function renderBlockToken(
                 {item.task ? (
                   <span className="md-task">
                     <span className={`md-task-box ${item.checked ? 'checked' : ''}`}>
-                      {item.checked && <Check size={10} strokeWidth={2} trigger="none" />}
+                      {item.checked && <Check size={10} strokeWidth={2} />}
                     </span>
                     <span className="md-task-body">{content}</span>
                   </span>

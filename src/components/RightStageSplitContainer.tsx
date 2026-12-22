@@ -12,7 +12,7 @@ import {
   RotateCcw,
   Terminal,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { isExtensionStageTab, type BuiltinStageTab, type StageTab } from '../types/ipc';
 import '../styles/orca-inbox-split.css';
 
@@ -583,9 +583,9 @@ export function RightStageSplitContainer({
                 onClick={() => onToggleSplit(!splitOpen)}
               >
                 {splitOpen ? (
-                  <PanelBottomClose size={13} strokeWidth={1.7} trigger="none" />
+                  <PanelBottomClose size={13} strokeWidth={1.7} />
                 ) : (
-                  <PanelBottomOpen size={13} strokeWidth={1.7} trigger="none" />
+                  <PanelBottomOpen size={13} strokeWidth={1.7} />
                 )}
                 <span>分屏终端</span>
               </button>
@@ -627,7 +627,7 @@ export function RightStageSplitContainer({
           >
             <div className="ois-split-terminal-bar">
               <div className="ois-split-terminal-title">
-                <Terminal size={12} strokeWidth={1.75} trigger="none" />
+                <Terminal size={12} strokeWidth={1.75} />
                 <span>{terminalTitle}</span>
                 <span className="ois-split-ratio-pill">
                   {topPct}/{bottomPct}
@@ -643,7 +643,7 @@ export function RightStageSplitContainer({
                     title="复位 60/40"
                     onClick={handleResetRatio}
                   >
-                    <RotateCcw size={12} strokeWidth={1.7} trigger="none" />
+                    <RotateCcw size={12} strokeWidth={1.7} />
                   </button>
                 )}
                 <button
@@ -653,14 +653,14 @@ export function RightStageSplitContainer({
                   title="收起分屏终端"
                   onClick={() => onToggleSplit(false)}
                 >
-                  <X size={12} strokeWidth={1.75} trigger="none" />
+                  <X size={12} strokeWidth={1.75} />
                 </button>
               </div>
             </div>
             <div className="ois-split-terminal-body">
               {terminalPane ?? (
                 <div className="ois-state-box">
-                  <Terminal size={18} strokeWidth={1.5} trigger="none" />
+                  <Terminal size={18} strokeWidth={1.5} />
                   <span>分屏终端已就绪</span>
                 </div>
               )}

@@ -1605,7 +1605,12 @@ impl MobileRpcDispatcher {
                 }
             }
             let redactor = HostPathRedactor::from_store_and_extras(&data_dir, &repos, &extra_paths);
-            let shared_bots = store.list_shared_bots().unwrap_or_default();
+            let shared_bots: Vec<_> = store
+                .list_shared_bots()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|b| !b.is_native)
+                .collect();
             let global_agents = store.list_global_agents().unwrap_or_default();
             let mesh_nodes = store.list_mesh_nodes(None).unwrap_or_default();
 
@@ -1744,7 +1749,10 @@ impl MobileRpcDispatcher {
                 } else {
                     bot.last_summary
                         .as_deref()
-                        .map(|s| truncate_chars(&redactor.scrub_text(s), MAX_SNIPPET_CHARS))
+                        .map(|s| {
+                            let clean = crate::acp::sanitize::sanitize_assistant_text(s);
+                            truncate_chars(&redactor.scrub_text(&clean), MAX_SNIPPET_CHARS)
+                        })
                         .unwrap_or_default()
                 };
 
@@ -1963,6 +1971,9 @@ impl MobileRpcDispatcher {
                 for (seq, payload_json) in raw_entries {
                     if let Ok(mut item) = serde_json::from_str::<StreamItem>(&payload_json) {
                         sanitize_stream_item(&mut item, &redactor);
+                        if is_empty_ghost_assistant_item(&item) {
+                            continue;
+                        }
                         items.push(MobileStreamEntry { seq, item });
                     }
                 }
@@ -4544,13 +4555,40 @@ pub fn align_image_placeholders(user_text: &str, attachments: &mut [PromptAttach
 
 fn extract_snippet_from_message_json(raw_json: &str) -> String {
     if let Ok(val) = serde_json::from_str::<Value>(raw_json) {
-        if let Some(text) = val
+        let is_assistant = val
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case("assistant"));
+        if let Some(raw_text) = val
             .get("text")
             .or_else(|| val.get("summary"))
             .or_else(|| val.get("title"))
             .and_then(Value::as_str)
         {
-            return text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let cleaned = if is_assistant {
+                crate::acp::sanitize::sanitize_assistant_text(raw_text)
+            } else {
+                raw_text.to_string()
+            };
+            let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !normalized.is_empty() {
+                return normalized;
+            }
+        }
+        if is_assistant {
+            if let Some(thought) = val.get("thought").and_then(Value::as_str) {
+                let safe_thought = crate::security::redact_secrets(thought).redacted_text;
+                let normalized = safe_thought.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !normalized.is_empty() {
+                    return normalized;
+                }
+            }
+            if let Some(calls) = val.get("toolCalls").and_then(Value::as_array) {
+                if !calls.is_empty() {
+                    return format!("已执行 {} 项操作", calls.len());
+                }
+            }
+            return String::new();
         }
     }
     // Truncated JSON fallback: extract `"text":"..."` substring if > 4096 bytes.
@@ -4575,6 +4613,9 @@ fn extract_snippet_from_message_json(raw_json: &str) -> String {
                 break;
             }
             out.push(ch);
+        }
+        if crate::acp::sanitize::is_legacy_empty_turn_placeholder(&out) {
+            return String::new();
         }
         return out.split_whitespace().collect::<Vec<_>>().join(" ");
     }
@@ -4794,6 +4835,30 @@ fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
+fn is_empty_ghost_assistant_item(item: &StreamItem) -> bool {
+    match item {
+        StreamItem::Assistant {
+            text,
+            thought,
+            tool_calls,
+            artifact_id,
+            artifact_ids,
+            memory_refs,
+            memory_write,
+            ..
+        } => {
+            text.trim().is_empty()
+                && thought.as_deref().is_none_or(|s| s.trim().is_empty())
+                && tool_calls.as_ref().is_none_or(Vec::is_empty)
+                && artifact_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                && artifact_ids.as_ref().is_none_or(Vec::is_empty)
+                && memory_refs.as_ref().is_none_or(Vec::is_empty)
+                && memory_write.as_ref().is_none_or(|m| m.undone)
+        }
+        _ => false,
+    }
+}
+
 fn sanitize_stream_item(item: &mut StreamItem, redactor: &HostPathRedactor) {
     match item {
         StreamItem::User {
@@ -4809,11 +4874,30 @@ fn sanitize_stream_item(item: &mut StreamItem, redactor: &HostPathRedactor) {
         StreamItem::Assistant {
             text,
             thought,
+            tool_calls,
             memory_write,
             ..
         } => {
-            *text = redactor.scrub_text(text);
-            *thought = redactor.scrub_opt(thought.take());
+            let clean = crate::acp::sanitize::sanitize_assistant_text(text);
+            *text = redactor.scrub_text(&clean);
+            *thought = thought.take().and_then(|t| {
+                let safe = crate::security::redact_secrets(&t).redacted_text;
+                redactor.scrub_opt(Some(safe))
+            });
+            if let Some(calls) = tool_calls.as_mut() {
+                for call in calls.iter_mut() {
+                    let safe_name = crate::security::redact_secrets(&call.tool_name).redacted_text;
+                    call.tool_name = redactor.scrub_text(&safe_name);
+                    call.target = call.target.take().and_then(|t| {
+                        let safe = crate::security::redact_secrets(&t).redacted_text;
+                        redactor.scrub_opt(Some(safe))
+                    });
+                    call.summary = call.summary.take().and_then(|s| {
+                        let safe = crate::security::redact_secrets(&s).redacted_text;
+                        redactor.scrub_opt(Some(safe))
+                    });
+                }
+            }
             if let Some(mw) = memory_write.as_mut() {
                 mw.text = redactor.scrub_text(&mw.text);
             }
@@ -5639,7 +5723,49 @@ mod tests {
         let dispatcher = MobileRpcDispatcher::new(&kernel);
         let caller = mobile_caller(&[MeshScope::Read, MeshScope::Interact, MeshScope::Approve]);
 
-        // 1. list_bots returns seeded/registered bots with deterministic `bot-direct:*` or bound threadId
+        // 1a. Empty DB returns zero bots (no pre-seeded native `@keel` bot)
+        let empty_bots_resp = dispatcher
+            .dispatch(
+                &caller,
+                MobileRpcInnerRequest {
+                    id: "b0".into(),
+                    method: "list_bots".into(),
+                    params: json!({}),
+                },
+            )
+            .await;
+        assert!(empty_bots_resp.ok, "{:?}", empty_bots_resp.error);
+        let empty_bots = empty_bots_resp.result.as_ref().unwrap()["bots"]
+            .as_array()
+            .unwrap();
+        assert!(
+            empty_bots.is_empty(),
+            "fresh store must return empty bots list on mobile RPC"
+        );
+
+        // 1b. Register a user-created `@chief` supervisor bot and verify `list_bots` returns it
+        kernel
+            .store
+            .upsert_shared_bot(crate::types::UpsertSharedBotRequest {
+                id: None,
+                name: "研发主管".into(),
+                handle: "@chief".into(),
+                description: Some("Supervisor bot for mobile RPC test".into()),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: None,
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(true),
+            })
+            .expect("create @chief test bot");
+
         let bots_resp = dispatcher
             .dispatch(
                 &caller,
@@ -5652,7 +5778,8 @@ mod tests {
             .await;
         assert!(bots_resp.ok, "{:?}", bots_resp.error);
         let bots = bots_resp.result.as_ref().unwrap()["bots"].as_array().unwrap();
-        assert!(!bots.is_empty(), "expected at least one seeded bot");
+        assert_eq!(bots.len(), 1, "expected exactly the registered @chief bot");
+        assert_eq!(bots[0]["handle"].as_str(), Some("@chief"));
         let first_bot_tid = bots[0]["threadId"].as_str().unwrap().to_string();
 
         // Loading stream for `bot-direct:*` auto-creates the thread cleanly
@@ -6379,6 +6506,104 @@ mod tests {
         assert_eq!(
             bad_ref_dec.error.as_ref().map(|e| e.code.as_str()),
             Some(ERR_NOT_FOUND)
+        );
+    }
+
+    #[test]
+    fn mobile_stream_sanitizes_legacy_placeholder_tool_paths_secrets_and_ghost_rows() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let repo_dir = dir.path().join("secret-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let redactor = HostPathRedactor::from_store_and_extras(
+            dir.path(),
+            &[],
+            &[repo_dir.display().to_string()],
+        );
+
+        // 1. tool_calls tool_name/target/summary + thought redact BOTH secrets AND host paths
+        let mut tool_item = StreamItem::Assistant {
+            id: "a-sec".into(),
+            engine: EngineId::Agy,
+            author: Some("研发主管".into()),
+            badge: None,
+            time: "10:41".into(),
+            text: "（本轮未返回文本内容）".into(),
+            thought: Some(format!(
+                "Checking {} with token sk-1234567890abcdefghijklmnop",
+                repo_dir.join(".env").display()
+            )),
+            thought_sec: Some(5),
+            tool_calls: Some(vec![crate::types::ToolCallSummary {
+                id: "tc-1".into(),
+                tool_name: format!("Read {}", repo_dir.join(".env").display()),
+                target: Some(format!(
+                    "{} Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+                    repo_dir.display()
+                )),
+                status: "error".into(),
+                summary: Some(format!(
+                    "failed reading {} key=sk-9876543210zyxwvutsrqponmlk",
+                    repo_dir.join("secrets.yml").display()
+                )),
+                duration_ms: None,
+                time: Some("10:41:00".into()),
+            }]),
+            artifact_id: None,
+            artifact_ids: None,
+            memory_refs: None,
+            memory_write: None,
+            metrics: None,
+        };
+
+        sanitize_stream_item(&mut tool_item, &redactor);
+        assert!(!is_empty_ghost_assistant_item(&tool_item));
+        let serialized = serde_json::to_string(&tool_item).unwrap();
+        assert!(!serialized.contains("本轮未返回文本内容"));
+        assert!(!serialized.contains("sk-1234567890abcdefghijklmnop"));
+        assert!(!serialized.contains("sk-9876543210zyxwvutsrqponmlk"));
+        assert!(!serialized.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+        assert!(
+            !serialized.contains(&repo_dir.display().to_string()),
+            "host path must not leak via tool_name/target/summary: {serialized}"
+        );
+
+        // 2. Placeholder-only assistant item becomes empty ghost and is excluded
+        let mut ghost_item = StreamItem::Assistant {
+            id: "a-ghost".into(),
+            engine: EngineId::Agy,
+            author: Some("研发主管".into()),
+            badge: None,
+            time: "10:42".into(),
+            text: "（本轮未返回文本内容）".into(),
+            thought: None,
+            thought_sec: None,
+            tool_calls: None,
+            artifact_id: None,
+            artifact_ids: None,
+            memory_refs: None,
+            memory_write: None,
+            metrics: None,
+        };
+        sanitize_stream_item(&mut ghost_item, &redactor);
+        assert!(is_empty_ghost_assistant_item(&ghost_item));
+
+        // 3. Thread list snippet extraction never exposes legacy placeholder
+        let legacy_ghost_json = serde_json::to_string(&json!({
+            "type": "assistant",
+            "text": "（本轮未返回文本内容）"
+        }))
+        .unwrap();
+        assert_eq!(extract_snippet_from_message_json(&legacy_ghost_json), "");
+
+        let legacy_tool_json = serde_json::to_string(&json!({
+            "type": "assistant",
+            "text": "（本轮未返回文本内容）",
+            "toolCalls": [{"id": "tc-1", "toolName": "delegate_task", "status": "done"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            extract_snippet_from_message_json(&legacy_tool_json),
+            "已执行 1 项操作"
         );
     }
 }

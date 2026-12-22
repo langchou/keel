@@ -11,7 +11,7 @@ import {
   TriangleAlert,
   User,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { ipc, openExternalUrl } from '../lib/ipc';
 import type { AccountServerProviders, AccountStateSnapshot } from '../types/ipc';
@@ -177,7 +177,7 @@ export function AccountModal({
     <DialogShell open={open} onClose={onClose} width={440} ariaLabel="登录 Keel 账号">
       <div className="modal-head">
         <span className="modal-head-title">
-          <User size={16} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+          <User size={16} strokeWidth={1.6} color="var(--ink-secondary)" />
           <span>登录 Keel 账号</span>
         </span>
         <button type="button" className="icon-btn action-icon" onClick={onClose} aria-label="关闭">
@@ -193,7 +193,7 @@ export function AccountModal({
         {account?.oauthPending ? (
           <div className="am-oauth-wait" role="status">
             <div className="am-oauth-wait-head">
-              <LoaderCircle className="run-icon" size={16} strokeWidth={1.8} trigger="none" />
+              <LoaderCircle className="run-icon" size={16} strokeWidth={1.8} />
               <span>请在浏览器中完成 Google 授权…</span>
             </div>
             <p className="am-sub">
@@ -210,7 +210,7 @@ export function AccountModal({
                     }
                   }}
                 >
-                  <ExternalLink size={13} strokeWidth={1.6} trigger="none" />
+                  <ExternalLink size={13} strokeWidth={1.6} />
                   <span>重新打开浏览器链接</span>
                 </button>
               )}
@@ -242,7 +242,7 @@ export function AccountModal({
             {googleHint && (
               <div className="ha-banner warn" role="status">
                 <span className="ha-banner-icon" aria-hidden="true">
-                  <Info size={14} strokeWidth={1.6} trigger="none" />
+                  <Info size={14} strokeWidth={1.6} />
                 </span>
                 <span>{googleHint}</span>
               </div>
@@ -260,7 +260,7 @@ export function AccountModal({
                   disabled={isWorking}
                   onClick={() => void handleDevLogin()}
                 >
-                  <Sparkles size={13} strokeWidth={1.6} trigger="none" />
+                  <Sparkles size={13} strokeWidth={1.6} />
                   <span>本地开发一键登录（模拟 Google 账号）</span>
                 </button>
               </div>
@@ -343,7 +343,7 @@ export function AccountModal({
               {errorMsg && (
                 <div className="ha-banner danger" role="alert">
                   <span className="ha-banner-icon" aria-hidden="true">
-                    <TriangleAlert size={14} strokeWidth={1.6} trigger="none" />
+                    <TriangleAlert size={14} strokeWidth={1.6} />
                   </span>
                   <span>{errorMsg}</span>
                 </div>
@@ -357,7 +357,7 @@ export function AccountModal({
               >
                 {submitting ? (
                   <>
-                    <LoaderCircle className="run-icon" size={14} strokeWidth={1.7} trigger="none" />
+                    <LoaderCircle className="run-icon" size={14} strokeWidth={1.7} />
                     <span>{mode === 'register' ? '注册中…' : '登录中…'}</span>
                   </>
                 ) : (
@@ -377,7 +377,7 @@ export function AccountModal({
             onClick={() => setServerOpen((v) => !v)}
           >
             <span className="am-server-toggle-left">
-              <Globe size={13} strokeWidth={1.6} trigger="none" />
+              <Globe size={13} strokeWidth={1.6} />
               <span>账号服务器设置</span>
             </span>
             <span className="am-server-toggle-left">
@@ -387,9 +387,9 @@ export function AccountModal({
                 <span className="ha-pill">未检测</span>
               )}
               {serverOpen ? (
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               ) : (
-                <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronRight size={13} strokeWidth={1.6} />
               )}
             </span>
           </button>
@@ -412,9 +412,9 @@ export function AccountModal({
                   onClick={() => void handleProbeAndSaveServer(true)}
                 >
                   {probingServer ? (
-                    <LoaderCircle className="run-icon" size={13} strokeWidth={1.7} trigger="none" />
+                    <LoaderCircle className="run-icon" size={13} strokeWidth={1.7} />
                   ) : (
-                    <Check size={13} strokeWidth={1.7} trigger="none" />
+                    <Check size={13} strokeWidth={1.7} />
                   )}
                   <span>连接检测</span>
                 </button>
@@ -424,9 +424,9 @@ export function AccountModal({
                 <div className={`ha-banner ${probeResult.ok ? 'ok' : 'danger'}`} role="status">
                   <span className="ha-banner-icon" aria-hidden="true">
                     {probeResult.ok ? (
-                      <Check size={14} strokeWidth={1.7} trigger="none" />
+                      <Check size={14} strokeWidth={1.7} />
                     ) : (
-                      <TriangleAlert size={14} strokeWidth={1.6} trigger="none" />
+                      <TriangleAlert size={14} strokeWidth={1.6} />
                     )}
                   </span>
                   <span>

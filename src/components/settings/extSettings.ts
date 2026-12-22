@@ -76,7 +76,6 @@ export interface KeelExtSettings {
   terminalShell: TerminalShellPref;
   desktopNotificationsEnabled: boolean;
   keepAwakeWhileRunning: boolean;
-  showMascotPet: boolean;
 
   /* Git & Worktree */
   defaultBaseBranch: string;
@@ -131,7 +130,6 @@ export const DEFAULT_EXT_SETTINGS: KeelExtSettings = {
   terminalShell: 'system',
   desktopNotificationsEnabled: true,
   keepAwakeWhileRunning: false,
-  showMascotPet: true,
 
   defaultBaseBranch: 'main',
   worktreeRootStrategy: 'repo_hidden',
@@ -178,10 +176,6 @@ function mergeExtSettings(parsed: Partial<KeelExtSettings> | Partial<ExtendedApp
       typeof parsed.keepAwakeWhileRunning === 'boolean'
         ? parsed.keepAwakeWhileRunning
         : DEFAULT_EXT_SETTINGS.keepAwakeWhileRunning,
-    showMascotPet:
-      typeof parsed.showMascotPet === 'boolean'
-        ? parsed.showMascotPet
-        : DEFAULT_EXT_SETTINGS.showMascotPet,
   };
 }
 

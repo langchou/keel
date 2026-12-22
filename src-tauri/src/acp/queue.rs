@@ -1480,8 +1480,7 @@ impl ThreadQueueCoordinator {
         let is_ephemeral = card.thread_id.starts_with("side:")
             || card.thread_id.contains("::swarm::")
             || card.thread_id.starts_with("review::")
-            || card.thread_id.starts_with("titlegen::")
-            || card.thread_id.starts_with("mascot::analyze::");
+            || card.thread_id.starts_with("titlegen::");
         let item_id = format!("u-{}", card.id);
         if !is_ephemeral {
             if let Ok(Some(thread)) = self.store.get_thread(&card.thread_id) {
@@ -1633,16 +1632,42 @@ impl ThreadQueueCoordinator {
 
         match result {
             Ok(resp) => {
-                let was_cancelled = match &resp.assistant_item {
-                    StreamItem::Assistant { text, .. } => {
-                        let t = text.trim();
-                        t.is_empty() || t == "(已取消当前生成)" || t == "(已停止当前生成)"
+                let was_cancelled = resp.cancelled
+                    || match &resp.assistant_item {
+                        StreamItem::Assistant { text, .. } => {
+                            let t = text.trim();
+                            t == "(已取消当前生成)" || t == "(已停止当前生成)"
+                        }
+                        _ => false,
+                    };
+                let has_visible_assistant_content = match &resp.assistant_item {
+                    StreamItem::Assistant {
+                        text,
+                        thought,
+                        tool_calls,
+                        artifact_id,
+                        artifact_ids,
+                        memory_refs,
+                        memory_write,
+                        ..
+                    } => {
+                        let clean_text = crate::acp::sanitize::sanitize_assistant_text(text);
+                        !clean_text.trim().is_empty()
+                            || thought.as_deref().is_some_and(|s| !s.trim().is_empty())
+                            || tool_calls.as_ref().is_some_and(|v| !v.is_empty())
+                            || artifact_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                            || artifact_ids.as_ref().is_some_and(|v| !v.is_empty())
+                            || memory_refs.as_ref().is_some_and(|v| !v.is_empty())
+                            || memory_write.as_ref().is_some_and(|m| !m.undone)
                     }
-                    _ => false,
+                    _ => true,
                 };
                 let _ = self.store.queue_complete_card(&thread_id, &card_id);
 
-                if card.source == QueuedMessageSource::AgentWake && !was_cancelled {
+                if card.source == QueuedMessageSource::AgentWake
+                    && !was_cancelled
+                    && has_visible_assistant_content
+                {
                     self.events.emit_json(
                         "swarm:stream_item",
                         json!({
@@ -4354,6 +4379,229 @@ for line in sys.stdin:
         assert_eq!(snap.active_model, None);
         assert_eq!(snap.active_effort, None);
         assert_eq!(snap.steering_capability, SteeringCapability::QueueOnly);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_mid_turn_steered_tool_only_turn_not_marked_cancelled_or_placeholder() -> Result<()>
+    {
+        let Ok(python_bin) = which::which("python3") else {
+            return Ok(());
+        };
+        let tmp = tempfile::tempdir()?;
+        let script_path = tmp.path().join("mock_steer_tool_only.py");
+        let script = r####"
+import json, sys, threading, time
+
+lock = threading.Lock()
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+pending_turn = {"id": None}
+
+def finish_turn_without_text(req_id):
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-steer-empty",
+            "update": {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "收到中途补充，直接派发子任务"}
+            }
+        }
+    })
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-steer-empty",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-1",
+                "title": "delegate_task",
+                "status": "in_progress"
+            }
+        }
+    })
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "s-steer-empty",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-1",
+                "title": "delegate_task",
+                "status": "completed"
+            }
+        }
+    })
+    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "mock-steer-tool-only", "version": "1.0"},
+                "agentCapabilities": {"_meta": {"sessionSteering": True}}
+            }
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s-steer-empty"}})
+    elif method == "session/prompt":
+        pending_turn["id"] = req_id
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s-steer-empty",
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "开始对比分析..."}
+                }
+            }
+        })
+    elif method == "_session/steering":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": "injected"}})
+        if pending_turn["id"] is not None:
+            rid = pending_turn["id"]
+            pending_turn["id"] = None
+            threading.Thread(target=finish_turn_without_text, args=(rid,), daemon=True).start()
+    elif req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"####;
+        std::fs::write(&script_path, script)?;
+
+        let store = Arc::new(Store::open_in_dir(tmp.path().join("keel-data"))?);
+        let mut settings = store.get_settings()?;
+        settings.acp_overrides.insert(
+            "AGY".to_string(),
+            AcpEngineOverride {
+                engine_id: EngineId::Agy,
+                enabled: true,
+                binary_path: python_bin.to_string_lossy().to_string(),
+                extra_args: vec!["-u".to_string(), script_path.to_string_lossy().to_string()],
+                env: HashMap::new(),
+            },
+        );
+        store.update_settings(settings)?;
+
+        let tid = "thread-steer-tool-only";
+        store.create_thread(crate::types::CreateThreadRequest {
+            id: Some(tid.into()),
+            slug: "steer-tool-only".into(),
+            repo: "global".into(),
+            ..Default::default()
+        })?;
+
+        let events = RecordingEventSink::new();
+        let acp = Arc::new(AcpRouter::new(store.clone(), events.clone()));
+        let coord = ThreadQueueCoordinator::new(store.clone(), acp.clone(), events.clone());
+        coord.attach_acp_hooks().await;
+
+        let r1 = coord
+            .enqueue_prompt(EnqueueThreadPromptRequest {
+                thread_id: tid.into(),
+                engine: EngineId::Agy,
+                text: "对比两个项目".into(),
+                client_operation_id: Some("card-main".into()),
+                source: QueuedMessageSource::User,
+                delivery: PromptDeliveryPreference::Auto,
+                mention: None,
+                cwd: Some(tmp.path().display().to_string()),
+                agent_handle: None,
+                custom_agent_id: None,
+                attachments: vec![],
+                model_override: None,
+                effort_override: None,
+                skip_orchestration_hint: true,
+                steer_into_turn_id: None,
+                firewall_tainted: false,
+            })
+            .await?;
+        assert_eq!(r1.status, "dispatched");
+
+        let wait_busy = std::time::Instant::now() + Duration::from_secs(5);
+        while !acp.is_thread_busy(tid).await && std::time::Instant::now() < wait_busy {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(acp.is_thread_busy(tid).await);
+
+        let r_steer = coord
+            .enqueue_prompt(EnqueueThreadPromptRequest {
+                thread_id: tid.into(),
+                engine: EngineId::Agy,
+                text: "另外，把原生keel砍了。".into(),
+                client_operation_id: Some("card-steer".into()),
+                source: QueuedMessageSource::User,
+                delivery: PromptDeliveryPreference::SteerNow,
+                mention: None,
+                cwd: Some(tmp.path().display().to_string()),
+                agent_handle: None,
+                custom_agent_id: None,
+                attachments: vec![],
+                model_override: None,
+                effort_override: None,
+                skip_orchestration_hint: true,
+                steer_into_turn_id: None,
+                firewall_tainted: false,
+            })
+            .await?;
+        assert_eq!(r_steer.status, "steered");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut main_finished: Option<Value> = None;
+        while std::time::Instant::now() < deadline {
+            for payload in events.events_named("acp:turn_finished") {
+                if payload.get("cardId").and_then(Value::as_str) == Some("card-main") {
+                    main_finished = Some(payload);
+                    break;
+                }
+            }
+            if main_finished.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let fin = main_finished.expect("expected main turn acp:turn_finished event");
+        assert_eq!(
+            fin.get("cancelled").and_then(Value::as_bool),
+            Some(false),
+            "steered tool/thinking-only turn must NOT be misclassified as cancelled: {fin}"
+        );
+        let assistant = fin.get("assistantItem").expect("expected assistantItem payload");
+        assert_eq!(
+            assistant.get("text").and_then(Value::as_str),
+            Some(""),
+            "must emit empty text instead of legacy placeholder: {assistant}"
+        );
+        assert!(
+            assistant
+                .get("thought")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("收到中途补充")),
+            "thought must be preserved: {assistant}"
+        );
+        assert_eq!(
+            assistant
+                .get("toolCalls")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1),
+            "toolCalls must be preserved: {assistant}"
+        );
         Ok(())
     }
 }

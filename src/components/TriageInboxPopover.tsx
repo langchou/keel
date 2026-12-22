@@ -13,7 +13,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { FAST_EXIT, SPRING_SNAPPY } from '../lib/motion';
 import type { EngineId } from '../types/ipc';
@@ -380,7 +380,7 @@ export function TriageInboxPopover({
         title={badgeCount > 0 ? `收件箱 · ${badgeCount} 项待处理` : '收件箱'}
         onClick={() => setOpen(!isOpen)}
       >
-        <Inbox size={14} strokeWidth={1.65} trigger="none" />
+        <Inbox size={14} strokeWidth={1.65} />
         <AnimatePresence mode="popLayout" initial={false}>
           {badgeCount > 0 && (
             <m.span
@@ -405,7 +405,7 @@ export function TriageInboxPopover({
       >
         <div className="ois-inbox-head">
           <div className="ois-inbox-head-title">
-            <Inbox size={14} strokeWidth={1.7} trigger="none" />
+            <Inbox size={14} strokeWidth={1.7} />
             <span>收件箱</span>
             <span className="ois-inbox-head-count">
               {totalEntries > 0 ? `${totalEntries} 条` : '已清空'}
@@ -422,9 +422,9 @@ export function TriageInboxPopover({
                 }}
               >
                 {markingAll ? (
-                  <LoaderCircle size={12} strokeWidth={1.8} trigger="none" className="ois-spin" />
+                  <LoaderCircle size={12} strokeWidth={1.8} className="ois-spin" />
                 ) : (
-                  <CheckCheck size={12} strokeWidth={1.7} trigger="none" />
+                  <CheckCheck size={12} strokeWidth={1.7} />
                 )}
                 <span>全部已阅</span>
               </button>
@@ -436,7 +436,7 @@ export function TriageInboxPopover({
               title="关闭 (Esc)"
               onClick={() => setOpen(false)}
             >
-              <X size={13} strokeWidth={1.7} trigger="none" />
+              <X size={13} strokeWidth={1.7} />
             </button>
           </div>
         </div>
@@ -481,7 +481,7 @@ export function TriageInboxPopover({
         <div className="ois-inbox-scroll">
           {totalEntries === 0 ? (
             <div className="ois-inbox-empty">
-              <CircleCheck size={20} strokeWidth={1.5} trigger="none" />
+              <CircleCheck size={20} strokeWidth={1.5} />
               <div className="ois-inbox-empty-title">收件箱已清空</div>
               <div className="ois-inbox-empty-sub">暂无待审批、异常中断、待验收或 Bot 动态</div>
             </div>
@@ -491,7 +491,7 @@ export function TriageInboxPopover({
                 <section className="ois-inbox-section" aria-label="待审批">
                   <div className="ois-inbox-sec-head">
                     <span className="ois-inbox-sec-title tone-warn">
-                      <ShieldAlert size={12} strokeWidth={1.8} trigger="none" />
+                      <ShieldAlert size={12} strokeWidth={1.8} />
                       <span>待审批 · Needs You</span>
                     </span>
                     <span className="ois-inbox-sec-count">{approvals.length}</span>
@@ -598,11 +598,10 @@ export function TriageInboxPopover({
                                       <LoaderCircle
                                         size={11}
                                         strokeWidth={1.8}
-                                        trigger="none"
                                         className="ois-spin"
                                       />
                                     ) : (
-                                      <Check size={11} strokeWidth={1.9} trigger="none" />
+                                      <Check size={11} strokeWidth={1.9} />
                                     )}
                                     <span>允许</span>
                                   </button>
@@ -619,7 +618,7 @@ export function TriageInboxPopover({
                                       );
                                     }}
                                   >
-                                    <ShieldCheck size={11} strokeWidth={1.8} trigger="none" />
+                                    <ShieldCheck size={11} strokeWidth={1.8} />
                                     <span>总是允许此前缀</span>
                                   </button>
 
@@ -634,7 +633,7 @@ export function TriageInboxPopover({
                                       );
                                     }}
                                   >
-                                    <X size={11} strokeWidth={1.8} trigger="none" />
+                                    <X size={11} strokeWidth={1.8} />
                                     <span>拒绝</span>
                                   </button>
                                 </>
@@ -644,7 +643,7 @@ export function TriageInboxPopover({
                                   className="ois-btn tone-primary"
                                   onClick={() => handleJumpApproval(item)}
                                 >
-                                  <ArrowUpRight size={11} strokeWidth={1.8} trigger="none" />
+                                  <ArrowUpRight size={11} strokeWidth={1.8} />
                                   <span>{jumpCtaLabel}</span>
                                 </button>
                               )}
@@ -661,7 +660,7 @@ export function TriageInboxPopover({
                 <section className="ois-inbox-section" aria-label="异常中断">
                   <div className="ois-inbox-sec-head">
                     <span className="ois-inbox-sec-title tone-danger">
-                      <CircleAlert size={12} strokeWidth={1.8} trigger="none" />
+                      <CircleAlert size={12} strokeWidth={1.8} />
                       <span>异常中断</span>
                     </span>
                     <span className="ois-inbox-sec-count">{interrupted.length}</span>
@@ -716,11 +715,10 @@ export function TriageInboxPopover({
                                   <LoaderCircle
                                     size={11}
                                     strokeWidth={1.8}
-                                    trigger="none"
                                     className="ois-spin"
                                   />
                                 ) : (
-                                  <RotateCw size={11} strokeWidth={1.8} trigger="none" />
+                                  <RotateCw size={11} strokeWidth={1.8} />
                                 )}
                                 <span>跳转并重试</span>
                               </button>
@@ -744,7 +742,7 @@ export function TriageInboxPopover({
                 <section className="ois-inbox-section" aria-label="已完成待验收">
                   <div className="ois-inbox-sec-head">
                     <span className="ois-inbox-sec-title tone-ok">
-                      <CircleCheck size={12} strokeWidth={1.8} trigger="none" />
+                      <CircleCheck size={12} strokeWidth={1.8} />
                       <span>已完成待验收</span>
                     </span>
                     <span className="ois-inbox-sec-count">{completed.length}</span>
@@ -799,7 +797,7 @@ export function TriageInboxPopover({
                                 className="ois-btn tone-primary"
                                 onClick={() => handleJump(item.threadId)}
                               >
-                                <Eye size={11} strokeWidth={1.8} trigger="none" />
+                                <Eye size={11} strokeWidth={1.8} />
                                 <span>查看</span>
                               </button>
                               {onMarkRead && (
@@ -817,11 +815,10 @@ export function TriageInboxPopover({
                                     <LoaderCircle
                                       size={11}
                                       strokeWidth={1.8}
-                                      trigger="none"
                                       className="ois-spin"
                                     />
                                   ) : (
-                                    <Check size={11} strokeWidth={1.8} trigger="none" />
+                                    <Check size={11} strokeWidth={1.8} />
                                   )}
                                   <span>标为已阅</span>
                                 </button>
@@ -839,7 +836,7 @@ export function TriageInboxPopover({
                 <section className="ois-inbox-section" aria-label="Bot 动态">
                   <div className="ois-inbox-sec-head">
                     <span className="ois-inbox-sec-title">
-                      <BotMessageSquare size={12} strokeWidth={1.8} trigger="none" />
+                      <BotMessageSquare size={12} strokeWidth={1.8} />
                       <span>Bot 动态</span>
                     </span>
                     <span className="ois-inbox-sec-count">{botRuns.length}</span>
@@ -888,7 +885,6 @@ export function TriageInboxPopover({
                                   <LoaderCircle
                                     size={10}
                                     strokeWidth={1.9}
-                                    trigger="none"
                                     className="ois-spin"
                                   />
                                 )}
@@ -907,7 +903,7 @@ export function TriageInboxPopover({
                                   className="ois-btn tone-ghost"
                                   onClick={handleOpenBot}
                                 >
-                                  <ArrowUpRight size={11} strokeWidth={1.8} trigger="none" />
+                                  <ArrowUpRight size={11} strokeWidth={1.8} />
                                   <span>前往 Bot 对话</span>
                                 </button>
                               </div>

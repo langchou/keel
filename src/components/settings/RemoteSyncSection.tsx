@@ -15,7 +15,7 @@ import {
   Smartphone,
   Trash,
   Unplug,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { ipc } from '../../lib/ipc';
 import type {
@@ -228,7 +228,7 @@ export function RemoteSyncSection({
             className="btn ghost xs"
             onClick={() => void onRefreshRemoteHosts()}
           >
-            <RotateCw size={12} strokeWidth={1.6} trigger="none" />
+            <RotateCw size={12} strokeWidth={1.6} />
             <span>刷新状态</span>
           </button>
         </div>
@@ -262,9 +262,9 @@ export function RemoteSyncSection({
                 disabled={pairingBusy || !pairUriDraft.trim()}
               >
                 {pairingBusy ? (
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                 ) : (
-                  <Link size={13} strokeWidth={1.6} trigger="none" />
+                  <Link size={13} strokeWidth={1.6} />
                 )}
                 <span>{pairingBusy ? '配对中…' : '配对连接'}</span>
               </button>
@@ -281,7 +281,7 @@ export function RemoteSyncSection({
             <div className={`remote-host-row ${activeHostId === null ? 'active' : ''}`}>
               <div className="remote-host-main">
                 <span className="remote-host-dot ok" aria-hidden="true" />
-                <Laptop size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                <Laptop size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                 <div className="remote-host-copy">
                   <div className="remote-host-name-row">
                     <span className="remote-host-name">本机</span>
@@ -326,7 +326,7 @@ export function RemoteSyncSection({
                         }`}
                         aria-hidden="true"
                       />
-                      <Server size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                      <Server size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                       <div className="remote-host-copy">
                         <div className="remote-host-name-row">
                           <span className="remote-host-name">{host.hostName}</span>
@@ -359,7 +359,7 @@ export function RemoteSyncSection({
                           className="btn ghost sm"
                           onClick={() => void handleDisconnectRemote(host)}
                         >
-                          <Unplug size={13} strokeWidth={1.6} trigger="none" />
+                          <Unplug size={13} strokeWidth={1.6} />
                           <span>断开</span>
                         </button>
                       ) : (
@@ -373,7 +373,6 @@ export function RemoteSyncSection({
                             size={13}
                             strokeWidth={1.6}
                             className={isBusy ? 'run-icon' : ''}
-                            trigger="none"
                           />
                           <span>重连</span>
                         </button>
@@ -399,7 +398,7 @@ export function RemoteSyncSection({
                             }, 3500);
                           }}
                         >
-                          <Trash size={13} strokeWidth={1.6} trigger="none" />
+                          <Trash size={13} strokeWidth={1.6} />
                         </button>
                       )}
                     </div>
@@ -416,7 +415,7 @@ export function RemoteSyncSection({
         <div className="setting-group-head">
           <div className="setting-group-title">共享本机（作为可被接入的宿主机）</div>
           <span className={`tag ${p2pStatus?.running ? 'ok' : ''}`}>
-            <Radio size={11} strokeWidth={1.6} trigger="none" />
+            <Radio size={11} strokeWidth={1.6} />
             <span>{p2pStatus?.running ? '共享运行中' : '未开启'}</span>
           </span>
         </div>
@@ -436,9 +435,9 @@ export function RemoteSyncSection({
               onClick={() => void handleToggleSharing()}
             >
               {togglingShare ? (
-                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
               ) : (
-                <Power size={13} strokeWidth={1.6} trigger="none" />
+                <Power size={13} strokeWidth={1.6} />
               )}
               <span>{p2pStatus?.running ? '停止共享' : '开启共享'}</span>
             </button>
@@ -488,9 +487,9 @@ export function RemoteSyncSection({
                         onClick={() => copyText('eid', p2pStatus.endpointId!, 'Endpoint ID')}
                       >
                         {copiedKey === 'eid' ? (
-                          <Check size={12} strokeWidth={1.7} color="var(--ok-ink)" trigger="none" />
+                          <Check size={12} strokeWidth={1.7} color="var(--ok-ink)" />
                         ) : (
-                          <Copy size={12} strokeWidth={1.6} trigger="none" />
+                          <Copy size={12} strokeWidth={1.6} />
                         )}
                       </button>
                     )}
@@ -517,7 +516,7 @@ export function RemoteSyncSection({
                   disabled={creatingTicket}
                   onClick={() => void handleGenerateTicket()}
                 >
-                  <KeyRound size={13} strokeWidth={1.6} trigger="none" />
+                  <KeyRound size={13} strokeWidth={1.6} />
                   <span>{creatingTicket ? '生成中…' : ticket ? '重新生成' : '生成配对票据'}</span>
                 </button>
               </div>
@@ -535,9 +534,9 @@ export function RemoteSyncSection({
                       onClick={() => copyText('ticket', ticket.uri, '配对票据')}
                     >
                       {copiedKey === 'ticket' ? (
-                        <Check size={12} strokeWidth={1.7} trigger="none" />
+                        <Check size={12} strokeWidth={1.7} />
                       ) : (
-                        <Copy size={12} strokeWidth={1.6} trigger="none" />
+                        <Copy size={12} strokeWidth={1.6} />
                       )}
                       <span>{copiedKey === 'ticket' ? '已复制' : '复制票据'}</span>
                     </button>
@@ -555,7 +554,7 @@ export function RemoteSyncSection({
                     </div>
                     <div className="remote-ticket-details">
                       <div className="remote-ticket-scan-hint">
-                        <QrCode size={13} strokeWidth={1.6} trigger="none" />
+                        <QrCode size={13} strokeWidth={1.6} />
                         <span>使用 iPhone Keel 扫码直连，或复制下方一次性票据粘贴配对</span>
                       </div>
                       <code className="remote-ticket-uri mono">{ticket.uri}</code>
@@ -590,9 +589,9 @@ export function RemoteSyncSection({
                   <div key={dev.endpointId} className={`remote-host-row ${isRevoked ? 'revoked' : ''}`}>
                     <div className="remote-host-main">
                       {dev.platform === 'ios' || dev.platform === 'android' ? (
-                        <Smartphone size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                        <Smartphone size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                       ) : (
-                        <Shield size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                        <Shield size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                       )}
                       <div className="remote-host-copy">
                         <div className="remote-host-name-row">

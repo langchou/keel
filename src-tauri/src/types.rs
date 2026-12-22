@@ -496,6 +496,22 @@ pub struct PendingDelegationQuestion {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallSummary {
+    pub id: String,
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub status: String, // "running" | "done" | "error"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamItem {
@@ -521,6 +537,8 @@ pub enum StreamItem {
         thought: Option<String>,
         #[serde(default, rename = "thoughtSec", skip_serializing_if = "Option::is_none")]
         thought_sec: Option<u64>,
+        #[serde(default, rename = "toolCalls", skip_serializing_if = "Option::is_none")]
+        tool_calls: Option<Vec<ToolCallSummary>>,
         #[serde(default, rename = "artifactId")]
         artifact_id: Option<String>,
         #[serde(default, rename = "artifactIds")]
@@ -983,6 +1001,8 @@ pub struct AcpPromptResponse {
     pub injected_memory_count: usize,
     #[serde(default)]
     pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

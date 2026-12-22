@@ -259,8 +259,13 @@ export function isLongDelegatedActivityBody(kind: string, body?: string | null):
 }
 
 export interface TodoActorAvatarDescriptor {
-  kind: 'bot' | 'native_bot' | 'user' | 'system';
+  kind: 'bot' | 'user' | 'system';
   seed: string;
+}
+
+export interface TodoActorMonogramDescriptor extends TodoActorAvatarDescriptor {
+  label: string;
+  isSupervisor: boolean;
 }
 
 /**
@@ -274,7 +279,7 @@ export function resolveTodoActorAvatar(input: {
   actorName?: string | null;
   fallbackBotId?: string | null;
   fallbackBotHandle?: string | null;
-  bots?: ReadonlyArray<{ id: string; handle: string; name: string; isNative?: boolean }>;
+  bots?: ReadonlyArray<{ id: string; handle: string; name: string; isSupervisor?: boolean }>;
 }): TodoActorAvatarDescriptor {
   if (input.actorKind === 'user') {
     return { kind: 'user', seed: input.actorId?.trim() || 'user' };
@@ -291,23 +296,11 @@ export function resolveTodoActorAvatar(input: {
     (cleanId ? bots.find((b) => b.id === cleanId) : undefined) ??
     (cleanHandle ? bots.find((b) => normalizeHandle(b.handle) === cleanHandle) : undefined);
 
-  const isNativeMatch = (bot?: { id: string; handle: string; isNative?: boolean }) =>
-    Boolean(
-      bot &&
-        (bot.isNative ||
-          bot.id === 'keel-native-mascot' ||
-          normalizeHandle(bot.handle) === 'keel'),
-    );
-
   if (matched) {
     return {
-      kind: isNativeMatch(matched) ? 'native_bot' : 'bot',
+      kind: 'bot',
       seed: matched.id || matched.name,
     };
-  }
-
-  if (cleanId === 'keel-native-mascot' || cleanHandle === 'keel') {
-    return { kind: 'native_bot', seed: cleanId || 'keel-native-mascot' };
   }
 
   if (input.actorKind === 'system' && !cleanHandle && !cleanId) {
@@ -331,6 +324,63 @@ export function resolveTodoActorAvatar(input: {
   return {
     kind: 'bot',
     seed: cleanHandle || input.actorName?.trim() || input.fallbackBotId?.trim() || 'keel-bot',
+  };
+}
+
+/**
+ * Resolve a deterministic `<EntityMonogram />` descriptor (tone seed + display label + supervisor flag)
+ * for a Todo assignee or timeline actor while keeping color tone seeds 100% aligned with Sidebar.
+ */
+export function resolveTodoActorMonogram(input: {
+  actorKind: 'bot' | 'user' | 'system' | string;
+  actorId?: string | null;
+  actorHandle?: string | null;
+  actorName?: string | null;
+  fallbackBotId?: string | null;
+  fallbackBotHandle?: string | null;
+  bots?: ReadonlyArray<{ id: string; handle: string; name: string; isSupervisor?: boolean }>;
+}): TodoActorMonogramDescriptor {
+  const base = resolveTodoActorAvatar(input);
+  if (base.kind !== 'bot') {
+    return {
+      ...base,
+      label: input.actorName?.trim() || base.seed,
+      isSupervisor: false,
+    };
+  }
+
+  const normalizeHandle = (raw?: string | null) =>
+    (raw ?? '').trim().replace(/^@+/, '').toLowerCase();
+  const cleanId = input.actorId?.trim() || '';
+  const cleanHandle = normalizeHandle(input.actorHandle);
+  const fallbackId = input.fallbackBotId?.trim() || '';
+  const fallbackHandle = normalizeHandle(input.fallbackBotHandle);
+  const bots = input.bots ?? [];
+
+  const canFallbackToOwner =
+    (!cleanId && !cleanHandle && !input.actorName?.trim()) ||
+    (!cleanId && Boolean(cleanHandle) && Boolean(fallbackHandle) && cleanHandle === fallbackHandle);
+
+  const matched =
+    (cleanId ? bots.find((b) => b.id === cleanId) : undefined) ??
+    (cleanHandle ? bots.find((b) => normalizeHandle(b.handle) === cleanHandle) : undefined) ??
+    (canFallbackToOwner && fallbackId ? bots.find((b) => b.id === fallbackId) : undefined) ??
+    (canFallbackToOwner && fallbackHandle
+      ? bots.find((b) => normalizeHandle(b.handle) === fallbackHandle)
+      : undefined);
+
+  const label =
+    matched?.handle?.trim() ||
+    matched?.name?.trim() ||
+    input.actorHandle?.trim() ||
+    input.actorName?.trim() ||
+    (canFallbackToOwner ? input.fallbackBotHandle?.trim() : '') ||
+    base.seed;
+
+  return {
+    ...base,
+    label,
+    isSupervisor: Boolean(matched?.isSupervisor),
   };
 }
 

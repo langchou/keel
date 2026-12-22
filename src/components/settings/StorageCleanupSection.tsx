@@ -5,7 +5,7 @@ import {
   Plus,
   ShieldAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../../lib/ipc';
 import type { MeshStatusSnapshot } from '../../types/ipc';
 import {
@@ -136,7 +136,7 @@ export function StorageCleanupSection({ searchQuery = '', onNotify }: StorageCle
             <div className="ks-slider-wrap">
               <div className="ks-slider-head">
                 <div className="ks-row-title-line">
-                  <HardDrive size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                  <HardDrive size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   <span className="ks-row-label">临时缓存最大空间（2–64 GB）</span>
                 </div>
                 <span className="ks-slider-value">
@@ -299,7 +299,7 @@ export function StorageCleanupSection({ searchQuery = '', onNotify }: StorageCle
                 <option value={30}>30 天</option>
               </select>
               <span className="ks-native-select-chev" aria-hidden="true">
-                <ChevronDown size={13} strokeWidth={1.6} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.6} />
               </span>
             </div>
           </div>
@@ -323,7 +323,7 @@ export function StorageCleanupSection({ searchQuery = '', onNotify }: StorageCle
         <div className={`ks-card ${wipMatch ? 'search-match' : ''}`}>
           <div className="ks-row column">
             <div className="ks-callout warn">
-              <ShieldAlert size={14} strokeWidth={1.7} className="ks-callout-icon" trigger="none" />
+              <ShieldAlert size={14} strokeWidth={1.7} className="ks-callout-icon" />
               <span>
                 以下核心阻断规则写死于同步内核层，任何情况下均不会随未提交 WIP 离开本机：
               </span>
@@ -347,7 +347,7 @@ export function StorageCleanupSection({ searchQuery = '', onNotify }: StorageCle
                       })
                     }
                   >
-                    <X size={11} strokeWidth={1.8} trigger="none" />
+                    <X size={11} strokeWidth={1.8} />
                   </button>
                 </span>
               ))}
@@ -370,7 +370,7 @@ export function StorageCleanupSection({ searchQuery = '', onNotify }: StorageCle
                 className="btn secondary sm"
                 disabled={!extraPatternDraft.trim()}
               >
-                <Plus size={13} strokeWidth={1.6} trigger="none" />
+                <Plus size={13} strokeWidth={1.6} />
                 <span>追加规则</span>
               </button>
             </div>

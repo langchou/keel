@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,7 +12,7 @@ import {
   Terminal,
   Waypoints,
   Wrench,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   formatSemanticToolActivity,
   getThreadStream,
@@ -142,39 +143,8 @@ function extractThoughtHeadline(thought: string): string | null {
 }
 
 /**
- * Claude Desktop–inspired organic 8-ray living thinking spark.
- * Pure GPU transform + opacity (zero paint-clip glitches in macOS WKWebView):
- * - Active: calm multi-beat organic twist & dual-ray petal breathing.
- * - Settled: crisp quiet static mark unifying live and finished thought disclosures.
- */
-export function ThinkingSpark({ active }: { active: boolean }) {
-  return (
-    <span className={`thought-spark ${active ? 'active' : 'settled'}`} aria-hidden="true">
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-        {/* Primary cardinal rays */}
-        <g className="spark-rays-primary" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-          <line x1="8" y1="2.1" x2="8" y2="5.1" />
-          <line x1="8" y1="10.9" x2="8" y2="13.9" />
-          <line x1="2.1" y1="8" x2="5.1" y2="8" />
-          <line x1="10.9" y1="8" x2="13.9" y2="8" />
-        </g>
-        {/* Secondary diagonal rays (staggered gentle breathing) */}
-        <g className="spark-rays-secondary" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round">
-          <line x1="3.85" y1="3.85" x2="5.9" y2="5.9" />
-          <line x1="10.1" y1="10.1" x2="12.15" y2="12.15" />
-          <line x1="12.15" y1="3.85" x2="10.1" y2="5.9" />
-          <line x1="5.9" y1="10.1" x2="3.85" y2="12.15" />
-        </g>
-        <circle className="spark-core" cx="8" cy="8" r="1.15" fill="currentColor" />
-      </svg>
-    </span>
-  );
-}
-
-/**
  * Claude Desktop–aligned borderless chain-of-thought disclosure:
- * - Living morphing starburst glyph + WKWebView-safe luminous sheen sweep (never uses
- *   fragile `color: transparent` / `background-clip: text`, so text can never vanish).
+ * - Static 14px Brain when settled, single-layer LoaderCircle while active.
  * - Collapsed by default (`open = false`); clicking reveals a quiet left-hairline reasoning drawer.
  */
 export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
@@ -231,7 +201,21 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
         aria-expanded={hasThought ? open : undefined}
         onClick={hasThought ? () => setOpen((prev) => !prev) : undefined}
       >
-        <ThinkingSpark active={isActive} />
+        {isActive ? (
+          <LoaderCircle
+            size={14}
+            strokeWidth={1.75}
+            className="run-icon thought-status-icon active"
+            aria-hidden="true"
+          />
+        ) : (
+          <Brain
+            size={14}
+            strokeWidth={1.75}
+            className="thought-status-icon settled"
+            aria-hidden="true"
+          />
+        )}
         <span
           className={`thought-trigger-label ${isActive ? 'thought-shimmer' : ''}`}
           title={baseLabel}
@@ -257,7 +241,7 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
           </span>
         )}
         {hasThought && (
-          <ChevronRight size={13} strokeWidth={1.65} className="thought-chev" trigger="none" />
+          <ChevronRight size={13} strokeWidth={1.65} className="thought-chev" />
         )}
       </button>
 
@@ -283,18 +267,18 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
 function ToolKindGlyph({ toolName }: { toolName: string }) {
   const n = toolName.toLowerCase();
   if (/shell|bash|exec|run_command|terminal|cargo|pnpm|xcode/.test(n)) {
-    return <Terminal size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Terminal size={12.5} strokeWidth={1.65} />;
   }
   if (/read|write|edit|file|patch|diff/.test(n)) {
-    return <FileCode size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <FileCode size={12.5} strokeWidth={1.65} />;
   }
   if (/search|grep|find|glob|query|web/.test(n)) {
-    return <Search size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Search size={12.5} strokeWidth={1.65} />;
   }
   if (/mesh|tunnel|remote|node|bot/.test(n)) {
-    return <Waypoints size={12.5} strokeWidth={1.65} trigger="none" />;
+    return <Waypoints size={12.5} strokeWidth={1.65} />;
   }
-  return <Wrench size={12.5} strokeWidth={1.65} trigger="none" />;
+  return <Wrench size={12.5} strokeWidth={1.65} />;
 }
 
 export function traceLogToToolCalls(log: StreamTraceEntry[], activeToolName: string | null): ToolCallSummary[] {
@@ -428,11 +412,11 @@ export const ToolCallRows = React.memo(function ToolCallRows({
           aria-hidden="true"
         >
           {runningCall ? (
-            <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+            <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
           ) : errorCount > 0 ? (
-            <CircleAlert size={13} strokeWidth={1.7} trigger="none" />
+            <CircleAlert size={13} strokeWidth={1.7} />
           ) : (
-            <Wrench size={13} strokeWidth={1.6} trigger="none" />
+            <Wrench size={13} strokeWidth={1.6} />
           )}
         </span>
         <span className="tool-disclosure-summary">{triggerLabel}</span>
@@ -456,7 +440,7 @@ export const ToolCallRows = React.memo(function ToolCallRows({
               : `${Math.round(totalDurationMs)}ms`}
           </span>
         )}
-        <ChevronRight size={13} strokeWidth={1.65} className="tool-disclosure-chev" trigger="none" />
+        <ChevronRight size={13} strokeWidth={1.65} className="tool-disclosure-chev" />
       </button>
 
       <CollapseRegion open={open}>
@@ -502,14 +486,14 @@ export const ToolCallRows = React.memo(function ToolCallRows({
                         </span>
                       )}
                       {call.status === 'running' ? (
-                        <LoaderCircle size={12} strokeWidth={1.7} className="run-icon tool-call-state running" trigger="none" />
+                        <LoaderCircle size={12} strokeWidth={1.7} className="run-icon tool-call-state running" />
                       ) : call.status === 'error' ? (
-                        <CircleAlert size={12} strokeWidth={1.7} className="tool-call-state error" trigger="none" />
+                        <CircleAlert size={12} strokeWidth={1.7} className="tool-call-state error" />
                       ) : (
-                        <Check size={12} strokeWidth={1.8} className="tool-call-state done" trigger="none" />
+                        <Check size={12} strokeWidth={1.8} className="tool-call-state done" />
                       )}
                       {hasDetail && (
-                        <ChevronRight size={11} strokeWidth={1.6} className="tool-call-chev" trigger="none" />
+                        <ChevronRight size={11} strokeWidth={1.6} className="tool-call-chev" />
                       )}
                     </span>
                   </button>
@@ -912,7 +896,21 @@ export const LiveStreamView = React.memo(function LiveStreamView({
             onClick={() => setProgressExpanded((v) => !v)}
           >
             <div className="slp-head-left">
-              <ThinkingSpark active={isThinkingActive} />
+              {isThinkingActive ? (
+                <LoaderCircle
+                  size={14}
+                  strokeWidth={1.75}
+                  className="run-icon thought-status-icon active"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Brain
+                  size={14}
+                  strokeWidth={1.75}
+                  className="thought-status-icon settled"
+                  aria-hidden="true"
+                />
+              )}
               <span className="slp-headline" title={progressHeadline}>
                 {progressHeadline}
               </span>
@@ -934,9 +932,9 @@ export const LiveStreamView = React.memo(function LiveStreamView({
               )}
               <span className="slp-toggle-label">
                 {progressExpanded ? (
-                  <ChevronDown size={13} strokeWidth={1.7} trigger="none" />
+                  <ChevronDown size={13} strokeWidth={1.7} />
                 ) : (
-                  <ChevronRight size={13} strokeWidth={1.7} trigger="none" />
+                  <ChevronRight size={13} strokeWidth={1.7} />
                 )}
               </span>
             </div>
@@ -971,11 +969,11 @@ export const LiveStreamView = React.memo(function LiveStreamView({
                         >
                           <span className="slp-plan-ico" aria-hidden="true">
                             {isDoneStep ? (
-                              <Check size={11} strokeWidth={2} trigger="none" />
+                              <Check size={11} strokeWidth={2} />
                             ) : isActiveStep ? (
-                              <LoaderCircle size={11} strokeWidth={1.8} className="run-icon" trigger="none" />
+                              <LoaderCircle size={11} strokeWidth={1.8} className="run-icon" />
                             ) : (
-                              <CircleDot size={10} strokeWidth={1.7} trigger="none" />
+                              <CircleDot size={10} strokeWidth={1.7} />
                             )}
                           </span>
                           <span className="slp-plan-text">{entry.content}</span>
@@ -1037,11 +1035,11 @@ export const LiveStreamView = React.memo(function LiveStreamView({
                             <span className="slp-tool-tail mono">
                               {call.time && <span>{call.time}</span>}
                               {call.status === 'running' ? (
-                                <LoaderCircle size={11} strokeWidth={1.8} className="run-icon slp-st-run" trigger="none" />
+                                <LoaderCircle size={11} strokeWidth={1.8} className="run-icon slp-st-run" />
                               ) : call.status === 'error' ? (
-                                <CircleAlert size={11} strokeWidth={1.8} className="slp-st-err" trigger="none" />
+                                <CircleAlert size={11} strokeWidth={1.8} className="slp-st-err" />
                               ) : (
-                                <Check size={11} strokeWidth={1.9} className="slp-st-ok" trigger="none" />
+                                <Check size={11} strokeWidth={1.9} className="slp-st-ok" />
                               )}
                             </span>
                           </div>

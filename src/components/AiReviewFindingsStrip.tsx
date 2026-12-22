@@ -11,10 +11,10 @@ import {
   LoaderCircle,
   RotateCcw,
   Send,
-  ShieldSearch,
+  ScanSearch,
   Sparkles,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { CollapseRegion } from './motion/CollapseRegion';
 import '../styles/nqr-orca.css';
 
@@ -163,7 +163,7 @@ export function AiReviewFindingsStrip({
         <div className="arf-header-left">
           <span className="arf-brand-pill">
             <span className="arf-brand-icon" aria-hidden="true">
-              <ShieldSearch size={12} strokeWidth={1.8} trigger="none" />
+              <ScanSearch size={12} strokeWidth={1.8} />
             </span>
             <span>AI 自审</span>
           </span>
@@ -186,7 +186,7 @@ export function AiReviewFindingsStrip({
                 ))}
               </select>
               <span className="ssx-select-chev" aria-hidden="true">
-                <ChevronDown size={11} strokeWidth={1.8} trigger="none" />
+                <ChevronDown size={11} strokeWidth={1.8} />
               </span>
             </div>
           )}
@@ -221,9 +221,9 @@ export function AiReviewFindingsStrip({
               title={showDismissed ? '隐藏已忽略问题' : '显示已忽略问题'}
             >
               {showDismissed ? (
-                <EyeOff size={11} strokeWidth={1.7} trigger="none" />
+                <EyeOff size={11} strokeWidth={1.7} />
               ) : (
-                <Eye size={11} strokeWidth={1.7} trigger="none" />
+                <Eye size={11} strokeWidth={1.7} />
               )}
               <span className="nqr-num">已忽略 {dismissedCount}</span>
             </button>
@@ -237,9 +237,9 @@ export function AiReviewFindingsStrip({
               onClick={() => void onRunSelfReview(selectedScope)}
             >
               {running ? (
-                <LoaderCircle size={12} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                <LoaderCircle size={12} strokeWidth={1.8} className="nqr-spin" />
               ) : (
-                <Sparkles size={12} strokeWidth={1.7} trigger="none" />
+                <Sparkles size={12} strokeWidth={1.7} />
               )}
               <span>{running ? '独立自审中…' : '独立 AI 自审'}</span>
             </button>
@@ -254,9 +254,9 @@ export function AiReviewFindingsStrip({
               aria-label={expanded ? '收起自审结果' : '展开自审结果'}
             >
               {expanded ? (
-                <ChevronUp size={13} strokeWidth={1.8} trigger="none" />
+                <ChevronUp size={13} strokeWidth={1.8} />
               ) : (
-                <ChevronDown size={13} strokeWidth={1.8} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.8} />
               )}
             </button>
           )}
@@ -269,7 +269,7 @@ export function AiReviewFindingsStrip({
           {error && (
             <div className="prb-check-row fail" role="alert">
               <div className="prb-check-left">
-                <CircleAlert size={13} strokeWidth={1.8} color="var(--danger-ink)" trigger="none" />
+                <CircleAlert size={13} strokeWidth={1.8} color="var(--danger-ink)" />
                 <span className="prb-error-text">{error}</span>
               </div>
               {onRunSelfReview && (
@@ -291,9 +291,9 @@ export function AiReviewFindingsStrip({
             >
               <div className="arf-finding-title-row">
                 {activeFindings.length === 0 ? (
-                  <CircleCheck size={13} strokeWidth={1.8} trigger="none" />
+                  <CircleCheck size={13} strokeWidth={1.8} />
                 ) : (
-                  <Bot size={13} strokeWidth={1.7} trigger="none" />
+                  <Bot size={13} strokeWidth={1.7} />
                 )}
                 <span>
                   {report.summary ||
@@ -335,7 +335,7 @@ export function AiReviewFindingsStrip({
                   <div className="arf-finding-title-row">
                     <span className={`arf-sev-stripe ${sevCls}`} aria-hidden="true" />
                     <span className="arf-bot-tag">
-                      <Bot size={11} strokeWidth={1.7} trigger="none" />
+                      <Bot size={11} strokeWidth={1.7} />
                       <span>AI 自审</span>
                     </span>
                     <span className={`arf-sev-pill ${sevCls}`}>
@@ -350,7 +350,7 @@ export function AiReviewFindingsStrip({
                     onClick={() => onJumpToFileLine?.(finding.file, finding.line)}
                     title={`定位到 ${loc}`}
                   >
-                    <FileCode size={11} strokeWidth={1.7} trigger="none" />
+                    <FileCode size={11} strokeWidth={1.7} />
                     <span>{loc}</span>
                   </button>
                 </div>
@@ -382,12 +382,12 @@ export function AiReviewFindingsStrip({
                       >
                         {finding.dismissed ? (
                           <>
-                            <RotateCcw size={11} strokeWidth={1.7} trigger="none" />
+                            <RotateCcw size={11} strokeWidth={1.7} />
                             <span>恢复</span>
                           </>
                         ) : (
                           <>
-                            <X size={11} strokeWidth={1.8} trigger="none" />
+                            <X size={11} strokeWidth={1.8} />
                             <span>忽略</span>
                           </>
                         )}
@@ -405,11 +405,10 @@ export function AiReviewFindingsStrip({
                           <LoaderCircle
                             size={11}
                             strokeWidth={1.8}
-                            trigger="none"
                             className="nqr-spin"
                           />
                         ) : (
-                          <Send size={11} strokeWidth={1.7} trigger="none" />
+                          <Send size={11} strokeWidth={1.7} />
                         )}
                         <span>{isFixing ? '派发修复中…' : '派给当前线程修复'}</span>
                       </button>

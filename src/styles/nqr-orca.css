@@ -13,17 +13,8 @@
      - 1px hairline borders · Tabular numerals · Zero !important · Zero neo-pixel boxes
      ===================================================================== */
 
-  @keyframes nqr-spin {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
   .nqr-spin {
-    animation: nqr-spin 0.9s linear infinite;
+    animation: keel-spin 0.9s linear infinite;
   }
 
   .nqr-mono {
@@ -1259,17 +1250,6 @@
     }
   }
 
-  @keyframes aqc-live-pulse {
-    0%, 100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-    50% {
-      opacity: 0.45;
-      transform: scale(0.84);
-    }
-  }
-
   .aqc-sr-only {
     position: absolute;
     width: 1px;
@@ -1409,11 +1389,6 @@
     height: 6px;
     border-radius: var(--r-pill);
     background: currentColor;
-    animation: aqc-live-pulse 1.9s ease-in-out infinite;
-  }
-
-  .aqc-card.ready .aqc-live-dot {
-    animation: none;
   }
 
   .aqc-context {
@@ -2289,8 +2264,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .aqc-card.pending,
-    .aqc-dock,
-    .aqc-live-dot {
+    .aqc-dock {
       animation: none;
     }
   }

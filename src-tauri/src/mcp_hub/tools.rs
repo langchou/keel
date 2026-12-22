@@ -47,10 +47,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "keel_mesh_open_tunnel",
     "keel_mesh_create_enroll_ticket",
     "ask_user_questions",
-    "keel_user_profile_snapshot",
-    "keel_apply_adaptation",
-    "keel_undo_adaptation",
-    "keel_create_bot_from_preset",
     "list_workspaces",
     "list_bots",
     "list_active_tasks",
@@ -110,12 +106,12 @@ pub fn tools_list_json(store: &Arc<dyn StoreApi>, _cached_models_brief: &str) ->
     build_tools_array(&ext_settings, &agents, None, false, false)
 }
 
-/// Context-scoped `tools/list` builder that preserves ALL 35 tools when `thread_id` is `None`
+/// Context-scoped `tools/list` builder that preserves ALL 31 tools when `thread_id` is `None`
 /// (backwards compatibility for global inspection & tests) while tailoring active sessions to the
 /// minimal tool surface needed for their context (cutting normal chat tool schemas by ~80% and
 /// stabilizing the prompt KV cache).
 ///
-/// Note: `execute_tool` remains unrestricted for all 35 tools regardless of `tools/list` scoping.
+/// Note: `execute_tool` remains unrestricted for all 31 tools regardless of `tools/list` scoping.
 pub async fn tools_list_json_for_thread(
     swarm: &SwarmRuntime,
     diagnostics: Option<&DiagnosticsContext>,
@@ -126,7 +122,7 @@ pub async fn tools_list_json_for_thread(
     };
 
     // Ephemeral background LLM utility threads require zero MCP tools.
-    if tid.starts_with("mascot::analyze::") || tid.starts_with("titlegen::") {
+    if tid.starts_with("titlegen::") {
         return Value::Array(Vec::new());
     }
 
@@ -140,22 +136,10 @@ pub async fn tools_list_json_for_thread(
 
     let all_bots = swarm.store.list_shared_bots().unwrap_or_default();
 
-    let is_mascot_thread = !is_subagent
-        && (all_bots.iter().any(|b| {
-            (b.is_native || b.id == crate::mascot::NATIVE_MASCOT_BOT_ID)
-                && b.thread_id.as_deref() == Some(tid)
-        }) || thread.as_ref().is_some_and(|t| {
-            t.delegated_agent_handle
-                .as_deref()
-                .is_some_and(|h| h.trim().trim_start_matches('@').eq_ignore_ascii_case("keel"))
-        }));
-
     let is_supervisor_thread = !is_subagent
-        && !is_mascot_thread
         && all_bots.iter().any(|b| {
             let bot_handle = b.handle.trim().trim_start_matches('@');
             b.is_supervisor
-                && !b.is_native
                 && (b.thread_id.as_deref() == Some(tid)
                     || thread.as_ref().is_some_and(|t| {
                         t.delegated_agent_handle.as_deref().is_some_and(|h| {
@@ -168,12 +152,10 @@ pub async fn tools_list_json_for_thread(
         });
 
     let is_specialist_bot_thread = !is_subagent
-        && !is_mascot_thread
         && !is_supervisor_thread
         && all_bots.iter().any(|b| {
             let bot_handle = b.handle.trim().trim_start_matches('@');
-            !b.is_native
-                && !b.is_supervisor
+            !b.is_supervisor
                 && (b.thread_id.as_deref() == Some(tid)
                     || thread.as_ref().is_some_and(|t| {
                         t.delegated_agent_handle.as_deref().is_some_and(|h| {
@@ -188,7 +170,6 @@ pub async fn tools_list_json_for_thread(
     let is_bot_or_supervisor_thread = is_supervisor_thread || is_specialist_bot_thread;
 
     let is_swarm = !is_subagent
-        && !is_mascot_thread
         && (tid.contains("::swarm::")
             || thread.as_ref().is_some_and(|t| {
                 t.swarm_goal
@@ -208,11 +189,6 @@ pub async fn tools_list_json_for_thread(
 
     if is_subagent {
         allowed.insert("ask_parent");
-    } else if is_mascot_thread {
-        allowed.insert("keel_user_profile_snapshot");
-        allowed.insert("keel_apply_adaptation");
-        allowed.insert("keel_undo_adaptation");
-        allowed.insert("keel_create_bot_from_preset");
     } else if is_supervisor_thread {
         // Designated Supervisor Bot (Chief of Staff): full cross-workspace perception & dispatch toolbelt
         need_agents = true;
@@ -308,11 +284,7 @@ pub async fn tools_list_json_for_thread(
 
     let agents = if need_agents {
         let list = swarm.store.list_global_agents().unwrap_or_default();
-        if !is_subagent
-            && !is_mascot_thread
-            && !is_swarm
-            && list.len() > MAX_COMPACT_ROSTER
-        {
+        if !is_subagent && !is_swarm && list.len() > MAX_COMPACT_ROSTER {
             allowed.insert("agent_search");
         }
         list
@@ -894,94 +866,6 @@ fn build_tools_array(
     }));
 
     tools.push(json!({
-        "name": "keel_user_profile_snapshot",
-        "description": "Read the live millisecond UserHabitProfile from local keel.db (top repos, top models/efforts, latency, long-context threads, permission friction hotspots, bots, memories), current local/AI optimization suggestions, bot presets, and recent adaptation history.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "include_history": {
-                    "type": "boolean",
-                    "description": "Include recent adaptation history records (default true)"
-                }
-            }
-        }
-    }));
-
-    tools.push(json!({
-        "name": "keel_apply_adaptation",
-        "description": "Apply a single user-confirmed Keel adaptation (settings, permission mode, permission allow/deny rule, bot creation, L1/L2 memory, or default engine/effort preference) with an automatic prior-state snapshot so it can be undone in 1 click. NEVER call without explicit user confirmation.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "suggestion_id": {
-                    "type": "string",
-                    "description": "Optional suggestion identifier from keel_user_profile_snapshot"
-                },
-                "title": {
-                    "type": "string",
-                    "description": "Short human-readable Chinese title describing this adaptation"
-                },
-                "action_kind": {
-                    "type": "string",
-                    "enum": [
-                        "update_extended_settings",
-                        "update_permission_mode",
-                        "add_permission_rule",
-                        "create_bot",
-                        "save_memory",
-                        "set_default_engine_effort"
-                    ],
-                    "description": "Adaptation category determining how action_payload is applied and undone"
-                },
-                "action_payload": {
-                    "type": "object",
-                    "description": "JSON payload matching action_kind (camelCase keys)"
-                }
-            },
-            "required": ["title", "action_kind", "action_payload"]
-        }
-    }));
-
-    tools.push(json!({
-        "name": "keel_undo_adaptation",
-        "description": "Roll back a previously applied Keel mascot adaptation by its history_id, restoring the exact prior configuration/state snapshot.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "history_id": {
-                    "type": "string",
-                    "description": "Adaptation history record ID (e.g. 'adapt-...')"
-                }
-            },
-            "required": ["history_id"]
-        }
-    }));
-
-    tools.push(json!({
-        "name": "keel_create_bot_from_preset",
-        "description": "Create a real SharedBotRecord from one of Keel's built-in mascot presets ('repo_patrol', 'release_guard', 'pr_reviewer', 'habit_digest'), automatically recording an undoable adaptation ledger entry.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "preset_id": {
-                    "type": "string",
-                    "enum": ["repo_patrol", "release_guard", "pr_reviewer", "habit_digest"],
-                    "description": "Built-in bot preset ID"
-                },
-                "repo_name": {
-                    "type": "string",
-                    "description": "Optional repository name/ID to bind the bot to"
-                },
-                "custom_name": {
-                    "type": "string",
-                    "description": "Optional custom display name for the new bot"
-                }
-            },
-            "required": ["preset_id"]
-        }
-    }));
-
-    tools.push(json!({
         "name": "list_workspaces",
         "description": "List all registered local Keel workspace repositories (id, name, path, default branch, firewall flag, active thread count) without reading file contents. Use this before cross-repo delegate_task.",
         "inputSchema": {
@@ -997,7 +881,7 @@ fn build_tools_array(
 
     tools.push(json!({
         "name": "list_bots",
-        "description": "List all user-created specialist Bots (handle, name, purpose, host node, engine/model, status, bound repos) available for delegation, automatically excluding the native @keel companion and the calling supervisor itself.",
+        "description": "List all user-created specialist Bots (handle, name, purpose, host node, engine/model, status, bound repos) available for delegation, automatically excluding the calling supervisor itself.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1279,10 +1163,6 @@ pub async fn execute_tool(
         "keel_mesh_open_tunnel" => exec_mesh_open_tunnel(args, swarm).await,
         "keel_mesh_create_enroll_ticket" => exec_mesh_create_enroll_ticket(args, swarm).await,
         "ask_user_questions" => exec_ask_user_questions(args, default_thread_id, swarm).await,
-        "keel_user_profile_snapshot" => exec_keel_user_profile_snapshot(args, swarm).await,
-        "keel_apply_adaptation" => exec_keel_apply_adaptation(args, swarm).await,
-        "keel_undo_adaptation" => exec_keel_undo_adaptation(args, swarm).await,
-        "keel_create_bot_from_preset" => exec_keel_create_bot_from_preset(args, swarm).await,
         "list_workspaces" => exec_list_workspaces(args, swarm),
         "list_bots" => exec_list_bots(args, default_thread_id, swarm),
         "list_active_tasks" => exec_list_active_tasks(args, swarm),
@@ -3437,159 +3317,6 @@ async fn exec_ask_user_questions(
     }
 }
 
-async fn exec_keel_user_profile_snapshot(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
-    let include_history = args
-        .get("include_history")
-        .or_else(|| args.get("includeHistory"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let data_dir = crate::acp::resolve_store_data_dir(&swarm.store)
-        .ok_or_else(|| anyhow!("cannot resolve Keel data_dir for mascot profile snapshot"))?;
-
-    let dashboard = tokio::task::spawn_blocking(move || -> Result<crate::mascot::MascotDashboard> {
-        let store = crate::store::Store::open_in_dir(data_dir)?;
-        crate::mascot::build_dashboard(&store, None)
-    })
-    .await
-    .map_err(|e| anyhow!("join keel_user_profile_snapshot task: {e}"))??;
-
-    let mut payload = json!({
-        "ok": true,
-        "petVisible": dashboard.pet_visible,
-        "profile": dashboard.profile,
-        "aiInsight": dashboard.ai_insight,
-        "suggestions": dashboard.suggestions,
-        "botPresets": dashboard.bot_presets,
-        "computedInMs": dashboard.computed_in_ms,
-    });
-    if include_history {
-        payload["recentHistory"] = serde_json::to_value(&dashboard.recent_history)?;
-    }
-    Ok(wrap_tool_result(payload))
-}
-
-async fn exec_keel_apply_adaptation(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
-    let title = str_arg(args, &["title"])
-        .ok_or_else(|| anyhow!("keel_apply_adaptation requires 'title'"))?
-        .to_string();
-    let action_kind = str_arg(args, &["action_kind", "actionKind"])
-        .ok_or_else(|| anyhow!("keel_apply_adaptation requires 'action_kind'"))?
-        .to_string();
-    let action_payload = args
-        .get("action_payload")
-        .or_else(|| args.get("actionPayload"))
-        .cloned()
-        .ok_or_else(|| anyhow!("keel_apply_adaptation requires 'action_payload' object"))?;
-    let suggestion_id = str_arg(args, &["suggestion_id", "suggestionId"])
-        .unwrap_or("")
-        .to_string();
-
-    let data_dir = crate::acp::resolve_store_data_dir(&swarm.store)
-        .ok_or_else(|| anyhow!("cannot resolve Keel data_dir for mascot adaptation"))?;
-
-    let req = crate::mascot::MascotApplyRequest {
-        suggestion_id,
-        title,
-        action_kind,
-        action_payload,
-    };
-
-    let result = tokio::task::spawn_blocking(move || -> Result<crate::mascot::MascotApplyResult> {
-        let store = crate::store::Store::open_in_dir(data_dir)?;
-        crate::mascot::apply_suggestion(&store, req)
-    })
-    .await
-    .map_err(|e| anyhow!("join keel_apply_adaptation task: {e}"))??;
-
-    swarm.events.emit_json(
-        "mascot:adaptation_changed",
-        json!({
-            "kind": "applied",
-            "historyId": result.record.id,
-            "actionKind": result.record.action_kind,
-            "summary": result.record.summary,
-        }),
-    );
-
-    Ok(wrap_tool_result(json!({
-        "ok": true,
-        "record": result.record,
-        "profile": result.dashboard.profile,
-        "recentHistory": result.dashboard.recent_history,
-    })))
-}
-
-async fn exec_keel_undo_adaptation(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
-    let history_id = str_arg(args, &["history_id", "historyId"])
-        .ok_or_else(|| anyhow!("keel_undo_adaptation requires 'history_id'"))?
-        .to_string();
-    let data_dir = crate::acp::resolve_store_data_dir(&swarm.store)
-        .ok_or_else(|| anyhow!("cannot resolve Keel data_dir for mascot undo"))?;
-
-    let result = tokio::task::spawn_blocking(move || -> Result<crate::mascot::MascotUndoResult> {
-        let store = crate::store::Store::open_in_dir(data_dir)?;
-        crate::mascot::undo_adaptation(&store, &history_id)
-    })
-    .await
-    .map_err(|e| anyhow!("join keel_undo_adaptation task: {e}"))??;
-
-    swarm.events.emit_json(
-        "mascot:adaptation_changed",
-        json!({
-            "kind": "undone",
-            "undoneId": result.undone_id,
-        }),
-    );
-
-    Ok(wrap_tool_result(json!({
-        "ok": true,
-        "undoneId": result.undone_id,
-        "profile": result.dashboard.profile,
-        "recentHistory": result.dashboard.recent_history,
-    })))
-}
-
-async fn exec_keel_create_bot_from_preset(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
-    let preset_id = str_arg(args, &["preset_id", "presetId"])
-        .ok_or_else(|| anyhow!("keel_create_bot_from_preset requires 'preset_id'"))?
-        .to_string();
-    let repo_name = str_arg(args, &["repo_name", "repoName"]).map(str::to_string);
-    let custom_name = str_arg(args, &["custom_name", "customName"]).map(str::to_string);
-    let data_dir = crate::acp::resolve_store_data_dir(&swarm.store)
-        .ok_or_else(|| anyhow!("cannot resolve Keel data_dir for mascot bot creation"))?;
-
-    let req = crate::mascot::MascotQuickBotRequest {
-        preset_id,
-        repo_name,
-        custom_name,
-    };
-
-    let result =
-        tokio::task::spawn_blocking(move || -> Result<crate::mascot::MascotQuickBotResult> {
-            let store = crate::store::Store::open_in_dir(data_dir)?;
-            crate::mascot::quick_create_bot(&store, req)
-        })
-        .await
-        .map_err(|e| anyhow!("join keel_create_bot_from_preset task: {e}"))??;
-
-    swarm.events.emit_json(
-        "mascot:adaptation_changed",
-        json!({
-            "kind": "created_bot",
-            "historyId": result.history_record.id,
-            "botId": result.bot.id,
-            "handle": result.bot.handle,
-        }),
-    );
-
-    Ok(wrap_tool_result(json!({
-        "ok": true,
-        "bot": result.bot,
-        "historyRecord": result.history_record,
-        "botCount": result.dashboard.profile.bot_count,
-    })))
-}
-
 fn exec_list_workspaces(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
     let include_git = args
         .get("include_git_status")
@@ -3663,10 +3390,7 @@ fn exec_list_bots(
     let items: Vec<Value> = bots
         .into_iter()
         .filter(|b| {
-            // Exclude native @keel mascot & self-calling supervisor to prevent recursion
-            if b.is_native || b.id == crate::mascot::NATIVE_MASCOT_BOT_ID {
-                return false;
-            }
+            // Exclude self-calling supervisor to prevent recursion
             if let Some(ref ctid) = caller_tid {
                 if b.thread_id.as_deref() == Some(ctid.as_str()) {
                     return false;
@@ -3795,45 +3519,30 @@ fn resolve_owning_shared_bot_for_thread(
     if let Some(raw_override) = assignee_override.map(str::trim).filter(|s| !s.is_empty()) {
         let norm = raw_override.trim_start_matches('@');
         if let Some(found) = all_bots.iter().find(|b| {
-            !b.is_native
-                && (b.id == raw_override
-                    || b.handle
-                        .trim()
-                        .trim_start_matches('@')
-                        .eq_ignore_ascii_case(norm)
-                    || b.name.trim().eq_ignore_ascii_case(raw_override))
+            b.id == raw_override
+                || b.handle
+                    .trim()
+                    .trim_start_matches('@')
+                    .eq_ignore_ascii_case(norm)
+                || b.name.trim().eq_ignore_ascii_case(raw_override)
         }) {
             return Some(found.clone());
         }
-    }
-
-    // Native @keel mascot thread does NOT use Bot TodoList
-    let is_mascot = all_bots.iter().any(|b| {
-        (b.is_native || b.id == crate::mascot::NATIVE_MASCOT_BOT_ID)
-            && b.thread_id.as_deref() == Some(thread_id)
-    }) || thread.is_some_and(|t| {
-        t.delegated_agent_handle
-            .as_deref()
-            .is_some_and(|h| h.trim().trim_start_matches('@').eq_ignore_ascii_case("keel"))
-    });
-    if is_mascot {
-        return None;
     }
 
     all_bots
         .into_iter()
         .find(|b| {
             let bot_handle = b.handle.trim().trim_start_matches('@');
-            !b.is_native
-                && (b.thread_id.as_deref() == Some(thread_id)
-                    || thread.is_some_and(|t| {
-                        t.delegated_agent_handle.as_deref().is_some_and(|h| {
-                            let normalized = h.trim().trim_start_matches('@');
-                            !normalized.is_empty()
-                                && !bot_handle.is_empty()
-                                && normalized.eq_ignore_ascii_case(bot_handle)
-                        })
-                    }))
+            b.thread_id.as_deref() == Some(thread_id)
+                || thread.is_some_and(|t| {
+                    t.delegated_agent_handle.as_deref().is_some_and(|h| {
+                        let normalized = h.trim().trim_start_matches('@');
+                        !normalized.is_empty()
+                            && !bot_handle.is_empty()
+                            && normalized.eq_ignore_ascii_case(bot_handle)
+                    })
+                })
         })
 }
 
@@ -3858,13 +3567,12 @@ fn find_registered_shared_bot(
         .unwrap_or_default()
         .into_iter()
         .find(|b| {
-            !b.is_native
-                && (b.id == trimmed
-                    || b.handle
-                        .trim()
-                        .trim_start_matches('@')
-                        .eq_ignore_ascii_case(norm)
-                    || b.name.trim().eq_ignore_ascii_case(trimmed))
+            b.id == trimmed
+                || b.handle
+                    .trim()
+                    .trim_start_matches('@')
+                    .eq_ignore_ascii_case(norm)
+                || b.name.trim().eq_ignore_ascii_case(trimmed)
         })
 }
 

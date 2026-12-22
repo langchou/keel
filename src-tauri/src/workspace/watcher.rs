@@ -176,9 +176,29 @@ fn to_relative_slash_path(root: &Path, entry: &Path) -> String {
     parts.join("/")
 }
 
-/// Performs a bounded, `.gitignore`-aware iterative scan of `root` (skipping `SKIPPED_DIRS`
-/// and directory symlinks) plus `.git/HEAD` & `.git/index` metadata checks.
+/// Performs a bounded, `.gitignore`-aware iterative scan of `root` (skipping `SKIPPED_DIRS`,
+/// macOS TCC-protected directories/media bundles, and directory symlinks) plus `.git/HEAD` &
+/// `.git/index` metadata checks.
+#[cfg(test)]
 fn scan_workspace_snapshot(root: &Path, max_files: usize) -> WorkspaceSnapshot {
+    let tcc_filter = path_guard::TccPathFilter::from_system();
+    scan_workspace_snapshot_with_filter(root, max_files, &tcc_filter)
+}
+
+fn scan_workspace_snapshot_with_filter(
+    root: &Path,
+    max_files: usize,
+    tcc_filter: &path_guard::TccPathFilter,
+) -> WorkspaceSnapshot {
+    if tcc_filter.is_unsafe_scan_root(root) {
+        return WorkspaceSnapshot {
+            files: HashMap::new(),
+            git: GitMetaStamp::default(),
+            truncated: false,
+        };
+    }
+
+    let walk_guard = tcc_filter.for_walk(root);
     let mut gitignore = GitIgnoreMatcher::from_root(root);
     let mut files: HashMap<String, FileStamp> = HashMap::new();
     let mut truncated = false;
@@ -202,6 +222,9 @@ fn scan_workspace_snapshot(root: &Path, max_files: usize) -> WorkspaceSnapshot {
                 continue;
             }
             let path = entry.path();
+            if walk_guard.should_skip_entry(&path, &name) {
+                continue;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
@@ -326,21 +349,40 @@ impl WorkspaceWatcherManager {
         }
     }
 
-    /// Validates `raw_repo_path` against `allowed_roots` via `path_guard::validate_workspace_path`
-    /// and starts (or reuses) a lightweight debounced background watcher task.
+    /// Validates `raw_repo_path` against `allowed_roots` via `path_guard::validate_workspace_scan_root`
+    /// (blocking `$HOME`, `/`, and macOS TCC media/library directories) and starts (or reuses) a
+    /// lightweight debounced background watcher task.
     pub async fn start_confined(
         &self,
         allowed_roots: &[PathBuf],
         raw_repo_path: &str,
         events: Arc<dyn EventSink>,
     ) -> Result<WorkspaceWatchStatus, String> {
-        let canonical = path_guard::validate_workspace_path(allowed_roots, raw_repo_path, false)?;
-        if !canonical.is_dir() {
-            return Err(format!(
-                "workspace watcher target is not a directory: {}",
-                canonical.display()
-            ));
-        }
+        let canonical = path_guard::validate_workspace_scan_root(allowed_roots, raw_repo_path)?;
+        self.start_validated_root(canonical, events).await
+    }
+
+    #[cfg(test)]
+    async fn start_confined_with_home(
+        &self,
+        allowed_roots: &[PathBuf],
+        raw_repo_path: &str,
+        home_dir: Option<&Path>,
+        events: Arc<dyn EventSink>,
+    ) -> Result<WorkspaceWatchStatus, String> {
+        let canonical = path_guard::validate_workspace_scan_root_with_home(
+            allowed_roots,
+            raw_repo_path,
+            home_dir,
+        )?;
+        self.start_validated_root(canonical, events).await
+    }
+
+    async fn start_validated_root(
+        &self,
+        canonical: PathBuf,
+        events: Arc<dyn EventSink>,
+    ) -> Result<WorkspaceWatchStatus, String> {
 
         // Fast-path idempotent check before taking a baseline filesystem scan.
         {
@@ -353,12 +395,16 @@ impl WorkspaceWatcherManager {
             }
         }
 
+        // Precompute `TccPathFilter` once per watched root and reuse across all poll ticks.
+        let tcc_filter = Arc::new(path_guard::TccPathFilter::from_system());
+
         // Capture initial baseline snapshot off the async runtime thread before returning so any
         // subsequent file writes are guaranteed to be observed on the very next poll tick.
         let root_for_init = canonical.clone();
+        let filter_for_init = tcc_filter.clone();
         let max_files = self.max_files;
         let baseline = tokio::task::spawn_blocking(move || {
-            scan_workspace_snapshot(&root_for_init, max_files)
+            scan_workspace_snapshot_with_filter(&root_for_init, max_files, &filter_for_init)
         })
         .await
         .map_err(|e| format!("failed to scan initial workspace snapshot: {e}"))?;
@@ -414,6 +460,7 @@ impl WorkspaceWatcherManager {
                 canonical,
                 repo_path_display,
                 baseline,
+                tcc_filter,
                 poll_interval,
                 debounce_window,
                 max_coalesce,
@@ -520,6 +567,7 @@ async fn run_watch_loop(
     canonical_root: PathBuf,
     repo_path_display: String,
     mut prev_snapshot: WorkspaceSnapshot,
+    tcc_filter: Arc<path_guard::TccPathFilter>,
     poll_interval: Duration,
     debounce_window: Duration,
     max_coalesce: Duration,
@@ -564,8 +612,9 @@ async fn run_watch_loop(
         }
 
         let scan_root = canonical_root.clone();
+        let scan_filter = tcc_filter.clone();
         let Ok(curr_snapshot) = tokio::task::spawn_blocking(move || {
-            scan_workspace_snapshot(&scan_root, max_files)
+            scan_workspace_snapshot_with_filter(&scan_root, max_files, &scan_filter)
         })
         .await
         else {
@@ -911,5 +960,81 @@ mod tests {
         let snap = scan_workspace_snapshot(tmp.path(), 10);
         assert_eq!(snap.files.len(), 10);
         assert!(snap.truncated);
+    }
+
+    #[tokio::test]
+    async fn watcher_refuses_home_root_and_skips_macos_tcc_media_bundles() {
+        let tmp = TempDir::new().unwrap();
+        let fake_home = tmp.path().join("Users/bob");
+        let music = fake_home.join("Music");
+        let pictures = fake_home.join("Pictures");
+        let movies = fake_home.join("Movies");
+        let library = fake_home.join("Library");
+        let repo = fake_home.join("code/project");
+        let music_bundle = repo.join("Apple.musiclibrary");
+        let photos_bundle = repo.join("Photos.PhotosLibrary");
+        let tv_bundle = repo.join("Shows.tvlibrary");
+
+        for d in [
+            &music,
+            &pictures,
+            &movies,
+            &library,
+            &repo.join("src/Music"),
+            &music_bundle,
+            &photos_bundle,
+            &tv_bundle,
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(music.join("track.mp3"), "audio").unwrap();
+        fs::write(pictures.join("img.jpg"), "photo").unwrap();
+        fs::write(music_bundle.join("Library.musicdb"), "secret").unwrap();
+        fs::write(photos_bundle.join("database.sqlite"), "secret").unwrap();
+        fs::write(tv_bundle.join("library.tvdb"), "secret").unwrap();
+        fs::write(repo.join("src/Music/synth.rs"), "pub fn synth() {}\n").unwrap();
+
+        let sink = Arc::new(RecordingEventSink::new());
+        let manager = WorkspaceWatcherManager::new();
+        let roots = vec![
+            fake_home.clone(),
+            music.clone(),
+            pictures.clone(),
+            movies.clone(),
+            library.clone(),
+            repo.clone(),
+        ];
+
+        for forbidden in [
+            fake_home.display().to_string(),
+            music.display().to_string(),
+            pictures.display().to_string(),
+            movies.display().to_string(),
+            library.display().to_string(),
+            music_bundle.display().to_string(),
+            photos_bundle.display().to_string(),
+            tv_bundle.display().to_string(),
+        ] {
+            assert!(
+                manager
+                    .start_confined_with_home(&roots, &forbidden, Some(&fake_home), sink.clone())
+                    .await
+                    .is_err(),
+                "watcher must refuse home/TCC path: {forbidden}"
+            );
+        }
+        assert!(!manager.status().unwrap().active);
+
+        // Direct snapshot on `$HOME` returns empty without scanning anything.
+        let tcc_filter = path_guard::TccPathFilter::for_home(Some(&fake_home));
+        let home_snap = scan_workspace_snapshot_with_filter(&fake_home, MAX_WATCHED_FILES, &tcc_filter);
+        assert!(home_snap.files.is_empty());
+
+        // Snapshot on legitimate repo skips media bundles while tracking `src/Music/synth.rs`.
+        let repo_snap = scan_workspace_snapshot_with_filter(&repo, MAX_WATCHED_FILES, &tcc_filter);
+        assert!(repo_snap.files.contains_key("src/Music/synth.rs"));
+        assert!(!repo_snap.files.keys().any(|k| k.contains("musiclibrary")));
+        assert!(!repo_snap.files.keys().any(|k| k.contains("PhotosLibrary")));
+        assert!(!repo_snap.files.keys().any(|k| k.contains("tvlibrary")));
     }
 }

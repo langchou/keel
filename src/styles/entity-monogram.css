@@ -1,0 +1,269 @@
+@layer tokens, themes, base, layout, components, motion;
+
+@layer themes {
+  /* =====================================================================
+     EntityMonogram — 8 Low-Saturation Engineering Palettes
+     All 8 palettes mathematically verified >= 5.1:1 WCAG AA contrast
+     against Light (geist) & Dark (linear / vesper / flexoki) surfaces
+     with 13% tinted fill + 22% crisp hairline inner border.
+     ===================================================================== */
+  :root,
+  [data-theme="geist"] {
+    --em-slate-tint: #475569;
+    --em-slate-ink: #334155;
+
+    --em-cobalt-tint: #2563EB;
+    --em-cobalt-ink: #1D4ED8;
+
+    --em-teal-tint: #0D9488;
+    --em-teal-ink: #115E59;
+
+    --em-emerald-tint: #059669;
+    --em-emerald-ink: #065F46;
+
+    --em-amber-tint: #D97706;
+    --em-amber-ink: #92400E;
+
+    --em-orange-tint: #EA580C;
+    --em-orange-ink: #9A3412;
+
+    --em-rose-tint: #E11D48;
+    --em-rose-ink: #9F1239;
+
+    --em-violet-tint: #7C3AED;
+    --em-violet-ink: #6D28D9;
+
+    --em-coord-tint: #D97706;
+    --em-coord-ink: #92400E;
+    --em-done-check-ink: #FFFFFF;
+  }
+
+  [data-theme="linear"],
+  [data-theme="vesper"],
+  [data-theme="flexoki"] {
+    --em-slate-tint: #94A3B8;
+    --em-slate-ink: #CBD5E1;
+
+    --em-cobalt-tint: #60A5FA;
+    --em-cobalt-ink: #93C5FD;
+
+    --em-teal-tint: #2DD4BF;
+    --em-teal-ink: #5EEAD4;
+
+    --em-emerald-tint: #34D399;
+    --em-emerald-ink: #6EE7B7;
+
+    --em-amber-tint: #FBBF24;
+    --em-amber-ink: #FCD34D;
+
+    --em-orange-tint: #FB923C;
+    --em-orange-ink: #FDBA74;
+
+    --em-rose-tint: #FB7185;
+    --em-rose-ink: #FDA4AF;
+
+    --em-violet-tint: #A78BFA;
+    --em-violet-ink: #C4B5FD;
+
+    --em-coord-tint: #FBBF24;
+    --em-coord-ink: #FCD34D;
+    --em-done-check-ink: var(--on-ink);
+  }
+}
+
+@layer components {
+  /* =====================================================================
+     EntityMonogram — Zero-Animation Engineering Monogram Badge
+     Rounded-[25%] · 13% tinted fill · 22% hairline inner border · Mono 600
+     ===================================================================== */
+  .em-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .em-badge {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border-radius: 25%;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    vertical-align: middle;
+    user-select: none;
+    background: color-mix(in srgb, var(--em-tint) 13%, var(--surface-panel));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--em-tint) 22%, transparent);
+    color: var(--em-ink);
+  }
+
+  .em-badge[data-tone="slate"] {
+    --em-tint: var(--em-slate-tint);
+    --em-ink: var(--em-slate-ink);
+  }
+
+  .em-badge[data-tone="cobalt"] {
+    --em-tint: var(--em-cobalt-tint);
+    --em-ink: var(--em-cobalt-ink);
+  }
+
+  .em-badge[data-tone="teal"] {
+    --em-tint: var(--em-teal-tint);
+    --em-ink: var(--em-teal-ink);
+  }
+
+  .em-badge[data-tone="emerald"] {
+    --em-tint: var(--em-emerald-tint);
+    --em-ink: var(--em-emerald-ink);
+  }
+
+  .em-badge[data-tone="amber"] {
+    --em-tint: var(--em-amber-tint);
+    --em-ink: var(--em-amber-ink);
+  }
+
+  .em-badge[data-tone="orange"] {
+    --em-tint: var(--em-orange-tint);
+    --em-ink: var(--em-orange-ink);
+  }
+
+  .em-badge[data-tone="rose"] {
+    --em-tint: var(--em-rose-tint);
+    --em-ink: var(--em-rose-ink);
+  }
+
+  .em-badge[data-tone="violet"] {
+    --em-tint: var(--em-violet-tint);
+    --em-ink: var(--em-violet-ink);
+  }
+
+  /* Supervisor Bot: calm high-contrast inverted plate */
+  .em-badge.is-supervisor {
+    background: var(--ink-primary);
+    box-shadow: inset 0 0 0 1px var(--ink-primary);
+    color: var(--on-ink);
+  }
+
+  /* Swarm Coordinator: distinct quiet amber plate */
+  .em-badge.is-coordinator:not(.is-supervisor) {
+    --em-tint: var(--em-coord-tint);
+    --em-ink: var(--em-coord-ink);
+    background: color-mix(in srgb, var(--em-coord-tint) 15%, var(--surface-panel));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--em-coord-tint) 34%, transparent);
+  }
+
+  /* Subtle static semantic border accents for active Swarm/Worker statuses (zero animation) */
+  .em-badge.status-working,
+  .em-badge.status-starting {
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+
+  .em-badge.status-blocked {
+    box-shadow: inset 0 0 0 1px var(--warn-border);
+  }
+
+  .em-badge.status-error {
+    box-shadow: inset 0 0 0 1px var(--danger-border);
+  }
+
+  .em-badge.status-done {
+    box-shadow: inset 0 0 0 1px var(--ok-border);
+  }
+
+  .em-glyph {
+    display: inline-block;
+    line-height: 1;
+    transform: translateY(0.2px);
+  }
+
+  .em-supervisor-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 16px;
+    padding: 0 4.5px;
+    border-radius: 4px;
+    background: var(--surface-recessed);
+    box-shadow: inset 0 0 0 1px var(--line-mid);
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* Static completion corner badge (zero animation) */
+  .em-done-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    background: var(--ok);
+    color: var(--em-done-check-ink, #ffffff);
+    box-shadow: 0 0 0 1.5px var(--surface-panel);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .em-done-badge svg.lucide {
+    stroke-width: 2.8;
+  }
+
+  /* Overlapping Monogram Stack with concentric circular badges & transparent radial-gradient cutout */
+  .em-stack {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .em-stack-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .em-stack-item .em-badge {
+    border-radius: 999px;
+  }
+
+  .em-stack-item + .em-stack-item {
+    margin-left: calc(var(--em-stack-overlap, 5px) * -1);
+  }
+
+  .em-stack-item.has-cutout {
+    --em-cut-x: calc(100% + (var(--em-stack-size, 18px) / 2) - var(--em-stack-overlap, 5px));
+    --em-cut-r: calc((var(--em-stack-size, 18px) / 2) + 1.5px);
+    -webkit-mask-image: radial-gradient(
+      circle var(--em-cut-r) at var(--em-cut-x) 50%,
+      transparent 96%,
+      #000000 100%
+    );
+    mask-image: radial-gradient(
+      circle var(--em-cut-r) at var(--em-cut-x) 50%,
+      transparent 96%,
+      #000000 100%
+    );
+  }
+
+  .em-stack-overflow {
+    margin-left: 3px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    line-height: 1;
+  }
+}

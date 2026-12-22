@@ -4,6 +4,7 @@ import {
   AtSign,
   Blocks,
   BookOpen,
+  Brain,
   Camera,
   Check,
   ChevronRight,
@@ -47,8 +48,9 @@ import {
   Users,
   Wrench,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
+import { resolveSafeWorkspaceScanPath } from '../lib/workspacePathGuard';
 import {
   buildSandboxedHtmlDoc,
   buildSandboxedSvgDoc,
@@ -107,7 +109,6 @@ import type {
 import { AiReviewFindingsStrip, type TurnScopeOption } from './AiReviewFindingsStrip';
 import { ArtifactStageWorkbench } from './ArtifactPreview';
 import { BotTodoStagePanel } from './BotTodoStagePanel';
-import { ThinkingSpark } from './LiveStreamView';
 import { MarkdownContent } from './MarkdownContent';
 import { ChildThreadStagePanel } from './ChildThreadStagePanel';
 import type { DelegationCardItem } from './DelegationCard';
@@ -138,20 +139,20 @@ const EMPTY_EXTENSIONS: ExtensionDescriptor[] = [];
 function renderExtensionStageIcon(icon?: ExtensionStageTabIcon): React.ReactNode {
   switch (icon) {
     case 'layers':
-      return <Layers size={14} strokeWidth={1.6} trigger="none" />;
+      return <Layers size={14} strokeWidth={1.6} />;
     case 'plug':
-      return <Plug size={14} strokeWidth={1.6} trigger="none" />;
+      return <Plug size={14} strokeWidth={1.6} />;
     case 'kanban':
-      return <Kanban size={14} strokeWidth={1.6} trigger="none" />;
+      return <Kanban size={14} strokeWidth={1.6} />;
     case 'globe':
-      return <Globe size={14} strokeWidth={1.6} trigger="none" />;
+      return <Globe size={14} strokeWidth={1.6} />;
     case 'terminal':
-      return <Terminal size={14} strokeWidth={1.6} trigger="none" />;
+      return <Terminal size={14} strokeWidth={1.6} />;
     case 'book-open':
-      return <BookOpen size={14} strokeWidth={1.6} trigger="none" />;
+      return <BookOpen size={14} strokeWidth={1.6} />;
     case 'blocks':
     default:
-      return <Blocks size={14} strokeWidth={1.6} trigger="none" />;
+      return <Blocks size={14} strokeWidth={1.6} />;
   }
 }
 
@@ -216,10 +217,10 @@ function detectActiveBoardMention(
 }
 
 export function StatusGlyph({ status, size = 14 }: { status: WorkerStatus; size?: number }) {
-  if (status === 'done') return <CircleCheck size={size} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />;
-  if (status === 'gate') return <CircleAlert size={size} strokeWidth={1.6} color="var(--warn-ink)" trigger="none" />;
-  if (status === 'run') return <Activity size={size} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />;
-  return <CircleDot size={size} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+  if (status === 'done') return <CircleCheck size={size} strokeWidth={1.6} color="var(--ok-ink)" />;
+  if (status === 'gate') return <CircleAlert size={size} strokeWidth={1.6} color="var(--warn-ink)" />;
+  if (status === 'run') return <Activity size={size} strokeWidth={1.6} color="var(--accent-signal)" />;
+  return <CircleDot size={size} strokeWidth={1.6} color="var(--ink-muted)" />;
 }
 
 const SwarmWorkerLivePanel = React.memo(function SwarmWorkerLivePanel({
@@ -296,7 +297,7 @@ const SwarmWorkerLivePanel = React.memo(function SwarmWorkerLivePanel({
         <div className="worker-live-body">
           {isConnectingOnly && (
             <div className="worker-live-connecting">
-              <ThinkingSpark active />
+              <LoaderCircle size={13} strokeWidth={1.8} className="run-icon" aria-hidden="true" />
               <span>正在连接智能体…</span>
             </div>
           )}
@@ -309,9 +310,13 @@ const SwarmWorkerLivePanel = React.memo(function SwarmWorkerLivePanel({
                 aria-expanded={thoughtExpanded}
                 onClick={() => setThoughtExpanded((v) => !v)}
               >
-                <ThinkingSpark active={!hasText} />
+                {!hasText ? (
+                  <LoaderCircle size={14} strokeWidth={1.75} className="run-icon" aria-hidden="true" />
+                ) : (
+                  <Brain size={14} strokeWidth={1.75} className="thought-status-icon settled" aria-hidden="true" />
+                )}
                 <span className="worker-live-thought-preview">{thoughtPreview}</span>
-                <ChevronRight size={12} strokeWidth={1.6} className="worker-thought-chev" trigger="none" />
+                <ChevronRight size={12} strokeWidth={1.6} className="worker-thought-chev" />
               </button>
               {thoughtExpanded && (
                 <div className="worker-live-thought-full">{rawThought}</div>
@@ -321,7 +326,7 @@ const SwarmWorkerLivePanel = React.memo(function SwarmWorkerLivePanel({
 
           {hasTool && snap.toolName && (
             <div className="worker-live-meta active">
-              <Wrench size={12} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+              <Wrench size={12} strokeWidth={1.6} color="var(--accent-signal)" />
               <span>正在调用 {snap.toolName}</span>
             </div>
           )}
@@ -1677,7 +1682,7 @@ export function RightStage({
   const tabMeta: Record<BuiltinStageTab, StageTabMetaEntry> = {
     todo: {
       label: '事项',
-      icon: <CircleCheck size={14} strokeWidth={1.6} trigger="none" />,
+      icon: <CircleCheck size={14} strokeWidth={1.6} />,
       count: todoTabIndicator.hasPendingDecision ? undefined : todoTabIndicator.displayCount,
       warnCount: false,
       decisionBadge: todoTabIndicator.decisionBadgeText,
@@ -1688,32 +1693,32 @@ export function RightStage({
     },
     review: {
       label: '验收',
-      icon: <FileDiff size={14} strokeWidth={1.6} trigger="none" />,
+      icon: <FileDiff size={14} strokeWidth={1.6} />,
       count: pendingNotes.length || undefined,
       warnCount: true,
     },
     file: {
       label: activePreviewFileName,
-      icon: <FileText size={14} strokeWidth={1.6} trigger="none" />,
+      icon: <FileText size={14} strokeWidth={1.6} />,
       count: openFiles.length > 1 ? openFiles.length : undefined,
     },
     artifact: {
       label: 'Artifact',
-      icon: <Layers size={14} strokeWidth={1.6} trigger="none" />,
+      icon: <Layers size={14} strokeWidth={1.6} />,
       count: proj.artifacts.length || undefined,
     },
     subthread: {
       label: '子任务',
-      icon: <GitFork size={14} strokeWidth={1.6} trigger="none" />,
+      icon: <GitFork size={14} strokeWidth={1.6} />,
       count: activeChildCount || childThreads.length || undefined,
       warnCount: hasWaitingChild,
       liveDot: activeChildCount > 0 && !hasWaitingChild,
     },
-    swarm: { label: 'Swarm', icon: <Users size={14} strokeWidth={1.6} trigger="none" /> },
-    sidechat: { label: '边聊', icon: <MessageSquare size={14} strokeWidth={1.6} trigger="none" /> },
-    pty: { label: 'Shell', icon: <Terminal size={14} strokeWidth={1.6} trigger="none" /> },
-    remote: { label: '远端视口', icon: <MonitorPlay size={14} strokeWidth={1.6} trigger="none" /> },
-    selfmod: { label: '自举调试', icon: <Wrench size={14} strokeWidth={1.6} trigger="none" /> },
+    swarm: { label: 'Swarm', icon: <Users size={14} strokeWidth={1.6} /> },
+    sidechat: { label: '边聊', icon: <MessageSquare size={14} strokeWidth={1.6} /> },
+    pty: { label: 'Shell', icon: <Terminal size={14} strokeWidth={1.6} /> },
+    remote: { label: '远端视口', icon: <MonitorPlay size={14} strokeWidth={1.6} /> },
+    selfmod: { label: '自举调试', icon: <Wrench size={14} strokeWidth={1.6} /> },
   };
 
   const resolveStageTabMeta = (tab: StageTab): StageTabMetaEntry => {
@@ -1783,7 +1788,7 @@ export function RightStage({
                         onCloseRightTab(tab);
                       }}
                     >
-                      <X size={10} strokeWidth={1.6} trigger="none" />
+                      <X size={10} strokeWidth={1.6} />
                     </span>
                   </button>
                 );
@@ -1821,7 +1826,7 @@ export function RightStage({
                 onClick={() => onOpenRightTab('todo')}
               >
                 <span className="launcher-item-left">
-                  <CircleCheck size={14} strokeWidth={1.6} trigger="none" />
+                  <CircleCheck size={14} strokeWidth={1.6} />
                   <span>事项板</span>
                 </span>
                 {todoTabIndicator.decisionBadgeText && (
@@ -1833,19 +1838,19 @@ export function RightStage({
               </button>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('review')}>
                 <span className="launcher-item-left">
-                  <FileDiff size={14} strokeWidth={1.6} trigger="none" />
+                  <FileDiff size={14} strokeWidth={1.6} />
                   <span>验收 (Git Diff)</span>
                 </span>
               </button>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('file')}>
                 <span className="launcher-item-left">
-                  <FileText size={14} strokeWidth={1.6} trigger="none" />
+                  <FileText size={14} strokeWidth={1.6} />
                   <span>工作区文件</span>
                 </span>
               </button>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('pty')}>
                 <span className="launcher-item-left">
-                  <Terminal size={14} strokeWidth={1.6} trigger="none" />
+                  <Terminal size={14} strokeWidth={1.6} />
                   <span>本地 Shell</span>
                 </span>
               </button>
@@ -1853,7 +1858,7 @@ export function RightStage({
               <div className="launcher-label spaced">协作与调试</div>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('artifact')}>
                 <span className="launcher-item-left">
-                  <Layers size={14} strokeWidth={1.6} trigger="none" />
+                  <Layers size={14} strokeWidth={1.6} />
                   <span>Artifact / 方案</span>
                 </span>
               </button>
@@ -1867,33 +1872,33 @@ export function RightStage({
                 }}
               >
                 <span className="launcher-item-left">
-                  <GitFork size={14} strokeWidth={1.6} trigger="none" />
+                  <GitFork size={14} strokeWidth={1.6} />
                   <span>子任务</span>
                 </span>
               </button>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('sidechat')}>
                 <span className="launcher-item-left">
-                  <MessageSquare size={14} strokeWidth={1.6} trigger="none" />
+                  <MessageSquare size={14} strokeWidth={1.6} />
                   <span>边聊</span>
                 </span>
               </button>
               {canOpenSwarmPanel && (
                 <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('swarm')}>
                   <span className="launcher-item-left">
-                    <Users size={14} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+                    <Users size={14} strokeWidth={1.6} color="var(--accent-signal)" />
                     <span>{nativeSwarmSupported ? 'Swarm 面板' : 'Swarm 协同'}</span>
                   </span>
                 </button>
               )}
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('remote')}>
                 <span className="launcher-item-left">
-                  <MonitorPlay size={14} strokeWidth={1.6} trigger="none" />
+                  <MonitorPlay size={14} strokeWidth={1.6} />
                   <span>远端视口</span>
                 </span>
               </button>
               <button type="button" role="menuitem" className="launcher-item" onClick={() => onOpenRightTab('selfmod')}>
                 <span className="launcher-item-left">
-                  <Wrench size={14} strokeWidth={1.6} trigger="none" />
+                  <Wrench size={14} strokeWidth={1.6} />
                   <span>自举调试</span>
                 </span>
               </button>
@@ -1920,7 +1925,7 @@ export function RightStage({
 
               <button type="button" role="menuitem" className="launcher-item more" onClick={onOpenExtensionsAde}>
                 <span className="launcher-item-left">
-                  <Blocks size={14} strokeWidth={1.6} trigger="none" />
+                  <Blocks size={14} strokeWidth={1.6} />
                   <span>扩展与接入…</span>
                 </span>
               </button>
@@ -1942,9 +1947,9 @@ export function RightStage({
               }}
             >
               {threadMemory.splitTerminalOpen ? (
-                <PanelBottomClose size={14} strokeWidth={1.6} trigger="none" />
+                <PanelBottomClose size={14} strokeWidth={1.6} />
               ) : (
-                <PanelBottomOpen size={14} strokeWidth={1.6} trigger="none" />
+                <PanelBottomOpen size={14} strokeWidth={1.6} />
               )}
             </button>
           )}
@@ -1994,7 +1999,7 @@ export function RightStage({
                 onClick={() => setFilesSubMode('tree')}
               >
                 {filesSubMode === 'tree' && <SlidingIndicator layoutId="files-submode" />}
-                <FileText size={12} strokeWidth={1.65} trigger="none" />
+                <FileText size={12} strokeWidth={1.65} />
                 <span>文件树</span>
               </button>
               <button
@@ -2005,7 +2010,7 @@ export function RightStage({
                 onClick={() => setFilesSubMode('search')}
               >
                 {filesSubMode === 'search' && <SlidingIndicator layoutId="files-submode" />}
-                <Search size={12} strokeWidth={1.65} trigger="none" />
+                <Search size={12} strokeWidth={1.65} />
                 <span>代码搜索</span>
               </button>
             </div>
@@ -2051,7 +2056,10 @@ export function RightStage({
         {stageTab === 'file' &&
           (filesSubMode === 'search' ? (
             <WorkspaceCodeSearchPanel
-              rootPath={diffCwd || repoPath || null}
+              rootPath={
+                resolveSafeWorkspaceScanPath(proj.repo, diffCwd) ??
+                resolveSafeWorkspaceScanPath(proj.repo, repoPath)
+              }
               onSearch={(req) => ipc.workspaceSearchContent(req)}
               onOpenFileAtLine={(absPath, line) => {
                 setFilesSubMode('tree');
@@ -2066,7 +2074,7 @@ export function RightStage({
             <FilePreviewPanel
               files={openFiles}
               activeFileId={activeFilePreviewId}
-              repoPath={repoPath}
+              repoPath={resolveSafeWorkspaceScanPath(proj.repo, repoPath) ?? undefined}
               treeRefreshNonce={workspaceFilesChangedNonce}
               onSelectFile={onSelectPreviewFile}
               onCloseFile={onClosePreviewFile}
@@ -2182,9 +2190,9 @@ export function RightStage({
                       }}
                     >
                       {runningAiReview ? (
-                        <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" trigger="none" />
+                        <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
                       ) : (
-                        <Sparkles size={12} strokeWidth={1.65} trigger="none" />
+                        <Sparkles size={12} strokeWidth={1.65} />
                       )}
                       <span>AI 自审</span>
                       {aiReviewFindings.length > 0 && (
@@ -2208,7 +2216,7 @@ export function RightStage({
                         }
                       }}
                     >
-                      <GitPullRequest size={12} strokeWidth={1.65} trigger="none" />
+                      <GitPullRequest size={12} strokeWidth={1.65} />
                       <span>{prStatus ? `#${prStatus.number}` : 'PR'}</span>
                     </button>
                   </>
@@ -2298,7 +2306,7 @@ export function RightStage({
             );
           })() : (
             <div className="pty-standby">
-              <MessageCircle size={26} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <MessageCircle size={26} strokeWidth={1.6} color="var(--ink-muted)" />
               <div className="pty-standby-title">打开本地项目后可查看 Git Diff</div>
             </div>
           )
@@ -2431,7 +2439,7 @@ export function RightStage({
             />
           ) : (
             <div className="pty-standby">
-              <Layers size={26} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <Layers size={26} strokeWidth={1.6} color="var(--ink-muted)" />
               <div className="pty-standby-title">智能体发布 HTML / SVG / 文档或执行方案后会展示在这里</div>
             </div>
           )
@@ -2491,7 +2499,7 @@ export function RightStage({
               <div className="swarm-banner">
                 <div className="swarm-banner-copy">
                   <div className="swarm-banner-head">
-                    <Users size={15} strokeWidth={1.6} color="var(--ink-primary)" trigger="none" />
+                    <Users size={15} strokeWidth={1.6} color="var(--ink-primary)" />
                     <span className="stage-title">Swarm</span>
                     <span className="tag mono">{proj.workers.length} 个成员</span>
                   </div>
@@ -2525,7 +2533,7 @@ export function RightStage({
                       title="停止当前所有运行中的 Swarm 成员"
                       onClick={onStopAllSwarm}
                     >
-                      <CircleStop size={13} strokeWidth={1.6} trigger="none" />
+                      <CircleStop size={13} strokeWidth={1.6} />
                       <span>全部停止</span>
                     </button>
                   )}
@@ -2720,7 +2728,7 @@ export function RightStage({
                         className="btn primary sm"
                         disabled={!addWorkerSlug.trim() || !addWorkerBrief.trim() || addWorkerBusy}
                       >
-                        <Send size={12} strokeWidth={1.6} trigger="none" />
+                        <Send size={12} strokeWidth={1.6} />
                         <span>{addWorkerBusy ? '派发中…' : '派发执行'}</span>
                       </button>
                     </div>
@@ -2817,7 +2825,7 @@ export function RightStage({
                 <>
                   <div className="swarm-section-head">
                     <span className="stage-heading">
-                      <Camera size={14} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+                      <Camera size={14} strokeWidth={1.6} color="var(--accent-signal)" />
                       <span>阶段检查点</span>
                     </span>
                     <span className="stage-meta">{proj.swarmSnapshots.length} 项</span>
@@ -2839,11 +2847,11 @@ export function RightStage({
                       >
                         <div className="snapshot-thumb">
                           {sn.kind === 'ui' ? (
-                            <Palette size={20} strokeWidth={1.6} trigger="none" />
+                            <Palette size={20} strokeWidth={1.6} />
                           ) : sn.kind === 'test' ? (
-                            <ShieldCheck size={20} strokeWidth={1.6} trigger="none" />
+                            <ShieldCheck size={20} strokeWidth={1.6} />
                           ) : (
-                            <FileDiff size={20} strokeWidth={1.6} trigger="none" />
+                            <FileDiff size={20} strokeWidth={1.6} />
                           )}
                         </div>
                         <div className="snapshot-title">{sn.label}</div>
@@ -2896,7 +2904,7 @@ export function RightStage({
                       >
                         <span className="agent-plate xs">
                           {item.isAll ? (
-                            <Users size={12} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                            <Users size={12} strokeWidth={1.6} color="var(--ink-secondary)" />
                           ) : (
                             <EngineLogo engine={item.engine!} size={13} />
                           )}
@@ -2982,7 +2990,7 @@ export function RightStage({
                       placeholder="发消息或 @成员…"
                     />
                     <button type="submit" className="send-btn sm" aria-label="发送">
-                      <Send size={12} strokeWidth={1.6} trigger="none" />
+                      <Send size={12} strokeWidth={1.6} />
                     </button>
                   </form>
                 </div>
@@ -2998,7 +3006,7 @@ export function RightStage({
                   <span className="stage-title">Antigravity 原生 Swarm</span>
                 </div>
                 <span className="swarm-observer-badge is-live">
-                  <ThinkingSpark active />
+                  <LoaderCircle size={12} strokeWidth={1.85} className="run-icon" aria-hidden="true" />
                   <span>主智能体拆解中</span>
                 </span>
               </div>
@@ -3052,7 +3060,7 @@ export function RightStage({
                     {nativeSwarmSupported ? (
                       <EngineLogo engine={leadEngine} size={16} />
                     ) : (
-                      <Users size={16} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+                      <Users size={16} strokeWidth={1.6} color="var(--accent-signal)" />
                     )}
                     <span className="stage-title">
                       {nativeSwarmSupported ? 'Antigravity Swarm 面板' : 'Swarm 协同面板'}
@@ -3149,7 +3157,7 @@ export function RightStage({
           <div className="sidechat-wrap">
             <div className="sidechat-head">
               <span className="sidechat-title">
-                <MessageSquare size={14} strokeWidth={1.6} color="var(--accent-signal)" trigger="none" />
+                <MessageSquare size={14} strokeWidth={1.6} color="var(--accent-signal)" />
                 <span>边聊</span>
               </span>
               <span className="tag">独立 ACP 会话 · 不写入主上下文</span>
@@ -3179,7 +3187,7 @@ export function RightStage({
               )}
               {sideChatBusy && (
                 <div className="sidechat-bubble loading">
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
                   <span>思考中…</span>
                 </div>
               )}
@@ -3202,7 +3210,7 @@ export function RightStage({
                 disabled={sideChatBusy || !sideChatInput.trim()}
                 aria-label="发送边聊"
               >
-                <Send size={13} strokeWidth={1.6} trigger="none" />
+                <Send size={13} strokeWidth={1.6} />
               </button>
             </form>
           </div>
@@ -3327,7 +3335,7 @@ export function RightStage({
               onToggleTestsPopover();
             }}
           >
-            <ShieldCheck size={14} strokeWidth={1.6} trigger="none" />
+            <ShieldCheck size={14} strokeWidth={1.6} />
             <span>{proj.testsLabel}</span>
           </button>
         </footer>

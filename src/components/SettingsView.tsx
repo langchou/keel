@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bot,
+  BotMessageSquare,
   CloudDownload,
   Plug,
   RotateCw,
@@ -11,10 +12,9 @@ import {
   Trash,
   Waypoints,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { m } from 'motion/react';
 import { ipc, isTauriRuntime } from '../lib/ipc';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 import { THREAD_TRANSITION } from '../lib/motion';
 import type { ReadyUpdateState } from '../lib/updaterFlow';
 import type {
@@ -23,7 +23,6 @@ import type {
   EngineId,
   EngineInfo,
   ExternalMcpServerRecord,
-  MascotDashboard,
   McpHubInfo,
   MeshStatusSnapshot,
   ProjectRun,
@@ -34,8 +33,8 @@ import type {
   UpdateCheckResult,
   UpdateInstallResult,
   UpdateProgressEvent,
+  UpsertSharedBotRequest,
 } from '../types/ipc';
-import { KeelMascotSvg } from './KeelMascotPet';
 import { SlidingIndicator } from './motion/SlidingIndicator';
 import { UsageAnalyticsCard } from './UsageAnalyticsCard';
 import { AccountSection } from './settings/AccountSection';
@@ -43,10 +42,9 @@ import { AppearanceSection } from './settings/AppearanceSection';
 import { BotSettingsSection } from './settings/BotSettingsSection';
 import { DiagnosticsSection } from './settings/DiagnosticsSection';
 import type { ManagedExternalMcpServer } from './settings/ExternalMcpImportSection';
-import { matchesSearchQuery, useExtSettings } from './settings/extSettings';
+import { matchesSearchQuery } from './settings/extSettings';
 import { GeneralSection } from './settings/GeneralSection';
 import { GitWorktreeSection } from './settings/GitWorktreeSection';
-import { KeelMascotSection } from './settings/KeelMascotSection';
 import { McpHubSection } from './settings/McpHubSection';
 import { MemoryFirewallSection } from './settings/MemoryFirewallSection';
 import { MeshSettingsSection } from './settings/MeshSettingsSection';
@@ -107,7 +105,6 @@ type SettingsGroupId = 'core' | 'capabilities' | 'system';
 type DeepLinkSection =
   | 'notifications'
   | 'usage'
-  | 'bots'
   | 'memory'
   | 'orchestration'
   | 'system-permissions'
@@ -150,9 +147,9 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [
   {
     id: 'assistants',
     group: 'core',
-    label: 'Keel 与 Bot',
+    label: 'Bot',
     keywords:
-      'keel @keel mascot pet bot bots 伙伴 宠物 挂件 习惯 画像 洞察 insight 建议 撤销 undo 共享 bot 定时 巡检 常驻 私有记忆 memory.md 隔离 策略 后台',
+      'bot bots 主管 supervisor 共享 bot 定时 巡检 常驻 私有记忆 memory.md 隔离 策略 后台',
   },
 
   // Group 2: 能力与安全 (2 items)
@@ -237,9 +234,6 @@ function resolveDeepLinkSection(tab?: SettingsTab | null): DeepLinkSection {
       return 'notifications';
     case 'usage':
       return 'usage';
-    case 'bots':
-    case 'bot':
-      return 'bots';
     case 'memory':
       return 'memory';
     case 'orchestration':
@@ -303,15 +297,9 @@ export interface SettingsViewProps {
   onToggleDesktopNotifications?: (enabled: boolean) => void | Promise<void>;
   keepAwakeWhileRunning?: boolean;
   onToggleKeepAwake?: (enabled: boolean) => void | Promise<void>;
-  /* Keel Mascot & Bot dedicated settings props (optional with standalone fallbacks) */
+  /* Bot dedicated settings props (optional with standalone fallbacks) */
   bots?: SharedBotRecord[];
-  mascotDashboard?: MascotDashboard | null;
-  loadingMascotDashboard?: boolean;
-  refreshingMascotAi?: boolean;
-  onRefreshMascotDashboard?: () => void;
-  onRefreshMascotAi?: (force?: boolean) => Promise<void>;
-  onUndoMascotAdaptation?: (historyId: string) => Promise<void>;
-  onOpenMascotChat?: (initialMessage?: string) => void;
+  onUpsertBot?: (req: UpsertSharedBotRequest) => Promise<SharedBotRecord>;
   onOpenBots?: () => void;
   onSelectBot?: (botId: string) => void;
   /* Account, Google OAuth & Zero-Knowledge Mesh Vault props */
@@ -388,13 +376,7 @@ export function SettingsView({
   keepAwakeWhileRunning,
   onToggleKeepAwake,
   bots,
-  mascotDashboard,
-  loadingMascotDashboard = false,
-  refreshingMascotAi = false,
-  onRefreshMascotDashboard,
-  onRefreshMascotAi,
-  onUndoMascotAdaptation,
-  onOpenMascotChat,
+  onUpsertBot,
   onOpenBots,
   onSelectBot,
   account = null,
@@ -408,7 +390,6 @@ export function SettingsView({
   meshStatus: externalMeshStatus,
   onRefreshMeshStatus,
 }: SettingsViewProps) {
-  const [ext] = useExtSettings();
   const [activeTab, setActiveTab] = useState<CanonicalSettingsTab>(() =>
     normalizeTab(initialTab, Boolean(initialExpandedEngine)),
   );
@@ -586,7 +567,7 @@ export function SettingsView({
   );
 
   const customBotCount = useMemo(
-    () => (bots ?? []).filter((b) => !isNativeMascotBot(b)).length,
+    () => (bots ?? []).length,
     [bots],
   );
 
@@ -603,7 +584,6 @@ export function SettingsView({
     'notifications power 通知 提醒 审批 后台 dock 休眠 sleep keep awake 电源 推送 bark webhook',
   );
   const usageSearchMatch = matchesSearchQuery(navFilter, 'usage analytics token cost 用量 统计 费用 缓存 cache');
-  const botsSearchMatch = matchesSearchQuery(navFilter, 'bot bots 共享 bot 定时 巡检 常驻 私有记忆 memory.md');
   const orchSearchMatch = matchesSearchQuery(
     navFilter,
     'orchestration subagent 编排 多任务 并行 子线程 并发 concurrency worktree 委派 reviewer',
@@ -636,19 +616,19 @@ export function SettingsView({
   const renderNavIcon = (id: CanonicalSettingsTab) => {
     switch (id) {
       case 'general':
-        return <Sliders size={15} strokeWidth={1.6} trigger="none" />;
+        return <Sliders size={15} strokeWidth={1.6} />;
       case 'engines':
-        return <Bot size={15} strokeWidth={1.6} trigger="none" />;
+        return <Bot size={15} strokeWidth={1.6} />;
       case 'assistants':
-        return <KeelMascotSvg size={15} />;
+        return <BotMessageSquare size={15} strokeWidth={1.6} />;
       case 'tools':
-        return <Plug size={15} strokeWidth={1.6} trigger="none" />;
+        return <Plug size={15} strokeWidth={1.6} />;
       case 'security':
-        return <ShieldCheck size={15} strokeWidth={1.6} trigger="none" />;
+        return <ShieldCheck size={15} strokeWidth={1.6} />;
       case 'mesh':
-        return <Waypoints size={15} strokeWidth={1.6} trigger="none" />;
+        return <Waypoints size={15} strokeWidth={1.6} />;
       case 'updates':
-        return <CloudDownload size={15} strokeWidth={1.6} trigger="none" />;
+        return <CloudDownload size={15} strokeWidth={1.6} />;
     }
   };
 
@@ -658,13 +638,7 @@ export function SettingsView({
     }
     if (id === 'assistants') {
       if (customBotCount > 0) return <span className="ks-nav-meta">{customBotCount}</span>;
-      return (
-        <span
-          className={`ks-nav-dot ${ext.showMascotPet ? 'ok' : ''}`}
-          title={ext.showMascotPet ? 'Keel 挂件已开启' : 'Keel 挂件已隐藏'}
-          aria-hidden="true"
-        />
-      );
+      return null;
     }
     if (id === 'tools') {
       return (
@@ -737,12 +711,12 @@ export function SettingsView({
       {/* Left Grouped Navigation Rail (7 crisp tabs across 3 groups) */}
       <nav className="ks-rail" aria-label="设置导航">
         <button type="button" className="ks-back-btn" onClick={onBackToChat}>
-          <ArrowLeft size={14} strokeWidth={1.6} trigger="none" />
+          <ArrowLeft size={14} strokeWidth={1.6} />
           <span>返回应用</span>
         </button>
 
         <div className="ks-search-box">
-          <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+          <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" />
           <input
             ref={searchInputRef}
             type="text"
@@ -758,7 +732,7 @@ export function SettingsView({
               aria-label="清空搜索"
               onClick={() => setNavFilter('')}
             >
-              <X size={11} strokeWidth={1.6} trigger="none" />
+              <X size={11} strokeWidth={1.6} />
             </button>
           ) : (
             <span className="ks-search-keys" aria-hidden="true">
@@ -818,7 +792,7 @@ export function SettingsView({
         </div>
 
         <div className="ks-rail-foot">
-          <span className="mono">Keel v{diagnostics?.version ?? '0.4.24'}</span>
+          <span className="mono">Keel v{diagnostics?.version ?? '0.4.25'}</span>
           <span>{diagnostics?.instanceLabel ? diagnostics.instanceLabel : '主实例'}</span>
         </div>
       </nav>
@@ -839,7 +813,7 @@ export function SettingsView({
               title="关闭设置 (Esc)"
               aria-label="关闭设置"
             >
-              <X size={16} strokeWidth={1.6} trigger="none" />
+              <X size={16} strokeWidth={1.6} />
             </button>
           </div>
         </header>
@@ -945,44 +919,21 @@ export function SettingsView({
               />
             )}
 
-            {/* ── 3. Keel Companion & Bots ── */}
+            {/* ── 3. Bots ── */}
             {activeTab === 'assistants' && (
-              <div className="ks-stack">
-                <KeelMascotSection
-                  dashboard={mascotDashboard}
-                  loadingDashboard={loadingMascotDashboard}
-                  refreshingAi={refreshingMascotAi}
-                  searchQuery={navFilter}
-                  onRefreshDashboard={onRefreshMascotDashboard}
-                  onRefreshAi={onRefreshMascotAi}
-                  onUndoAdaptation={onUndoMascotAdaptation}
-                  onOpenMascotChat={onOpenMascotChat}
-                  onNotify={onNotify}
-                />
-
-                <SettingsDisclosure
-                  id="ks-anchor-bots"
-                  title="共享 Bot 与私有记忆策略"
-                  subtitle="管理常驻 Bot 列表、MEMORY.md 隔离策略与后台运行通知"
-                  badge={customBotCount > 0 ? <span className="ks-count-pill">{customBotCount} 个 Bot</span> : undefined}
-                  defaultOpen={deepLinkSection === 'bots' || customBotCount > 0}
-                  forceOpen={deepLinkSection === 'bots' || botsSearchMatch}
-                  highlighted={botsSearchMatch}
-                >
-                  <BotSettingsSection
-                    bots={bots}
-                    searchQuery={navFilter}
-                    desktopNotificationsEnabled={desktopNotificationsEnabled}
-                    onToggleDesktopNotifications={onToggleDesktopNotifications}
-                    keepAwakeWhileRunning={keepAwakeWhileRunning}
-                    onToggleKeepAwake={onToggleKeepAwake}
-                    onOpenBots={onOpenBots}
-                    onSelectBot={onSelectBot}
-                    onOpenNotificationsSettings={() => selectTab('general', 'notifications')}
-                    onNotify={onNotify}
-                  />
-                </SettingsDisclosure>
-              </div>
+              <BotSettingsSection
+                bots={bots}
+                searchQuery={navFilter}
+                desktopNotificationsEnabled={desktopNotificationsEnabled}
+                onToggleDesktopNotifications={onToggleDesktopNotifications}
+                keepAwakeWhileRunning={keepAwakeWhileRunning}
+                onToggleKeepAwake={onToggleKeepAwake}
+                onUpsertBot={onUpsertBot}
+                onOpenBots={onOpenBots}
+                onSelectBot={onSelectBot}
+                onOpenNotificationsSettings={() => selectTab('general', 'notifications')}
+                onNotify={onNotify}
+              />
             )}
 
             {/* ── 4. MCP, Memory & Orchestration ── */}
@@ -1044,7 +995,7 @@ export function SettingsView({
                   <MemoryFirewallSection
                     searchQuery={navFilter}
                     defaultExpandTiers={deepLinkSection === 'memory'}
-                    onOpenBotSettings={() => selectTab('assistants', 'bots')}
+                    onOpenBotSettings={() => selectTab('assistants')}
                     onNotify={onNotify}
                   />
                 </div>
@@ -1268,7 +1219,6 @@ export function SettingsView({
                           size={12}
                           strokeWidth={1.6}
                           className={loadingDiag ? 'run-icon' : undefined}
-                          trigger="none"
                         />
                         <span>刷新诊断</span>
                       </button>
@@ -1278,7 +1228,7 @@ export function SettingsView({
                         disabled={!diagnostics || diagnostics.recentLogs.length === 0}
                         onClick={() => void handleClearRuntimeLogs()}
                       >
-                        <Trash size={12} strokeWidth={1.6} trigger="none" />
+                        <Trash size={12} strokeWidth={1.6} />
                         <span>清空日志</span>
                       </button>
                     </>

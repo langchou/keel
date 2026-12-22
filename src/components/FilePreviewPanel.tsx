@@ -27,7 +27,7 @@ import {
   Search,
   Table,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { ipc } from '../lib/ipc';
 import type { LocalFilePreviewResponse } from '../types/ipc';
 import { MarkdownContent } from './MarkdownContent';
@@ -1840,9 +1840,9 @@ function JsonNodeRow({
           onClick={() => setOpen((v) => !v)}
         >
           {open ? (
-            <ChevronDown size={11} strokeWidth={1.8} trigger="none" />
+            <ChevronDown size={11} strokeWidth={1.8} />
           ) : (
-            <ChevronRight size={11} strokeWidth={1.8} trigger="none" />
+            <ChevronRight size={11} strokeWidth={1.8} />
           )}
         </button>
         <span>
@@ -1936,26 +1936,26 @@ function buildTreeHierarchy(nodes: WorkspaceTreeNode[]): TreeBranchNode[] {
 function renderFileGlyph(name: string, isDirectory: boolean, isOpen = false) {
   if (isDirectory) {
     return isOpen ? (
-      <FolderOpen size={13} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+      <FolderOpen size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
     ) : (
-      <Folder size={13} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+      <Folder size={13} strokeWidth={1.6} color="var(--ink-secondary)" />
     );
   }
   const ext = resolveExtension(name);
-  if (ext === 'json') return <Braces size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+  if (ext === 'json') return <Braces size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
   if (ext === 'csv' || ext === 'tsv') {
-    return <FileSpreadsheet size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+    return <FileSpreadsheet size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
   }
   if (ext === 'html' || ext === 'htm') {
-    return <Globe size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+    return <Globe size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
   }
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'].includes(ext)) {
-    return <Image size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+    return <Image size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
   }
   if (['ts', 'tsx', 'js', 'jsx', 'rs', 'py', 'swift', 'css', 'sh', 'toml', 'yaml', 'yml'].includes(ext)) {
-    return <FileCode size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+    return <FileCode size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
   }
-  return <FileText size={12.5} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />;
+  return <FileText size={12.5} strokeWidth={1.6} color="var(--ink-muted)" />;
 }
 
 export function FilePreviewPanel({
@@ -2431,9 +2431,9 @@ export function FilePreviewPanel({
             >
               <span className="fp-tree-caret">
                 {expanded ? (
-                  <ChevronDown size={11} strokeWidth={1.7} trigger="none" />
+                  <ChevronDown size={11} strokeWidth={1.7} />
                 ) : (
-                  <ChevronRight size={11} strokeWidth={1.7} trigger="none" />
+                  <ChevronRight size={11} strokeWidth={1.7} />
                 )}
               </span>
               {renderFileGlyph(node.name, true, expanded)}
@@ -2477,7 +2477,6 @@ export function FilePreviewPanel({
               size={11}
               strokeWidth={1.6}
               className={treeLoading ? 'run-icon' : ''}
-              trigger="none"
             />
           </button>
           <button
@@ -2487,14 +2486,14 @@ export function FilePreviewPanel({
             aria-label="收起文件树"
             onClick={() => setTreeOpen(false)}
           >
-            <PanelRightClose size={12} strokeWidth={1.6} trigger="none" />
+            <PanelRightClose size={12} strokeWidth={1.6} />
           </button>
         </div>
       </div>
 
       <div className="fp-tree-search-wrap">
         <span className="fp-tree-search-icon">
-          <Search size={11.5} strokeWidth={1.7} trigger="none" />
+          <Search size={11.5} strokeWidth={1.7} />
         </span>
         <input
           type="text"
@@ -2511,7 +2510,7 @@ export function FilePreviewPanel({
             aria-label="清空筛选"
             onClick={() => setTreeFilter('')}
           >
-            <X size={10} strokeWidth={1.8} trigger="none" />
+            <X size={10} strokeWidth={1.8} />
           </button>
         )}
       </div>
@@ -2519,7 +2518,7 @@ export function FilePreviewPanel({
       <div className="fp-tree-scroll">
         {treeLoading && treeNodes.length === 0 ? (
           <div className="stage-empty-state" style={{ padding: '24px 12px' }}>
-            <LoaderCircle className="run-icon" size={16} strokeWidth={1.6} trigger="none" />
+            <LoaderCircle className="run-icon" size={16} strokeWidth={1.6} />
             <div className="stage-empty-sub">正在扫描工作区…</div>
           </div>
         ) : treeError ? (
@@ -2592,13 +2591,13 @@ export function FilePreviewPanel({
                   className="fp-action-pill"
                   onClick={() => setTreeOpen(true)}
                 >
-                  <PanelRightOpen size={12} strokeWidth={1.6} trigger="none" />
+                  <PanelRightOpen size={12} strokeWidth={1.6} />
                   <span>工作区文件树</span>
                 </button>
               </div>
             )}
             <div className="stage-empty-state">
-              <FileText size={26} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+              <FileText size={26} strokeWidth={1.6} color="var(--ink-muted)" />
               <div className="stage-empty-title">暂无打开的文件</div>
               <div className="stage-empty-sub">
                 {hasTreeSupport
@@ -2668,11 +2667,11 @@ export function FilePreviewPanel({
                 onClick={() => onSelectFile(item.id)}
               >
                 {item.data?.kind === 'directory' ? (
-                  <Folder size={12} strokeWidth={1.6} trigger="none" />
+                  <Folder size={12} strokeWidth={1.6} />
                 ) : item.data?.kind === 'image' ? (
-                  <Image size={12} strokeWidth={1.6} trigger="none" />
+                  <Image size={12} strokeWidth={1.6} />
                 ) : (
-                  <FileText size={12} strokeWidth={1.6} trigger="none" />
+                  <FileText size={12} strokeWidth={1.6} />
                 )}
                 <span className="file-preview-tab-name">{tabName}</span>
                 {active && isDirty && <span className="fp-dirty-dot" title="有未保存更改" />}
@@ -2685,7 +2684,7 @@ export function FilePreviewPanel({
                     onCloseFile(item.id);
                   }}
                 >
-                  <X size={10} strokeWidth={1.6} trigger="none" />
+                  <X size={10} strokeWidth={1.6} />
                 </span>
               </button>
             );
@@ -2700,15 +2699,15 @@ export function FilePreviewPanel({
               <div className="file-preview-meta">
                 <div className="file-preview-title-row">
                   {data?.kind === 'directory' ? (
-                    <Folder size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Folder size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   ) : data?.kind === 'image' || richFormat === 'svg' ? (
-                    <Image size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Image size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   ) : richFormat === 'csv' || richFormat === 'tsv' ? (
-                    <Table size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Table size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   ) : richFormat === 'json' ? (
-                    <Braces size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <Braces size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   ) : (
-                    <FileCode size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                    <FileCode size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                   )}
                   <span className="file-preview-name" title={data?.path || activeItem.requestPath}>
                     {displayName}
@@ -2737,7 +2736,7 @@ export function FilePreviewPanel({
                       <React.Fragment key={`${crumb.fullPath}-${idx}`}>
                         {idx > 0 && (
                           <span className="fp-crumb-sep" aria-hidden="true">
-                            <ChevronRight size={10} strokeWidth={1.7} trigger="none" />
+                            <ChevronRight size={10} strokeWidth={1.7} />
                           </span>
                         )}
                         {crumb.isLast ? (
@@ -2775,7 +2774,7 @@ export function FilePreviewPanel({
                     className={`slide-item ${viewMode === 'preview' ? 'active' : ''}`}
                     onClick={() => setViewMode('preview')}
                   >
-                    <Eye size={12} strokeWidth={1.6} trigger="none" />
+                    <Eye size={12} strokeWidth={1.6} />
                     <span>预览</span>
                   </button>
                   <button
@@ -2785,7 +2784,7 @@ export function FilePreviewPanel({
                     className={`slide-item ${viewMode === 'source' ? 'active' : ''}`}
                     onClick={() => setViewMode('source')}
                   >
-                    <Code size={12} strokeWidth={1.6} trigger="none" />
+                    <Code size={12} strokeWidth={1.6} />
                     <span>源码</span>
                   </button>
                 </div>
@@ -2805,7 +2804,7 @@ export function FilePreviewPanel({
                     }
                   }}
                 >
-                  <Search size={13} strokeWidth={1.6} trigger="none" />
+                  <Search size={13} strokeWidth={1.6} />
                 </button>
               )}
 
@@ -2816,7 +2815,7 @@ export function FilePreviewPanel({
                   title="编辑文件"
                   onClick={handleStartEdit}
                 >
-                  <Pencil size={11.5} strokeWidth={1.6} trigger="none" />
+                  <Pencil size={11.5} strokeWidth={1.6} />
                   <span>编辑</span>
                 </button>
               )}
@@ -2839,9 +2838,9 @@ export function FilePreviewPanel({
                     onClick={() => void handleSaveEdit()}
                   >
                     {saving ? (
-                      <LoaderCircle className="run-icon" size={11.5} strokeWidth={1.7} trigger="none" />
+                      <LoaderCircle className="run-icon" size={11.5} strokeWidth={1.7} />
                     ) : (
-                      <Save size={11.5} strokeWidth={1.7} trigger="none" />
+                      <Save size={11.5} strokeWidth={1.7} />
                     )}
                     <span>{saving ? '保存中' : '保存'}</span>
                   </button>
@@ -2855,7 +2854,7 @@ export function FilePreviewPanel({
                   title="将当前文件或选中行范围引用到对话输入框"
                   onClick={handleReferenceInChat}
                 >
-                  <AtSign size={11.5} strokeWidth={1.7} trigger="none" />
+                  <AtSign size={11.5} strokeWidth={1.7} />
                   <span>引用到对话</span>
                 </button>
               )}
@@ -2868,9 +2867,9 @@ export function FilePreviewPanel({
                 onClick={() => handleCopy('path')}
               >
                 {copiedKey === 'path' ? (
-                  <Check size={13} strokeWidth={1.7} color="var(--ok-ink)" trigger="none" />
+                  <Check size={13} strokeWidth={1.7} color="var(--ok-ink)" />
                 ) : (
-                  <Copy size={13} strokeWidth={1.6} trigger="none" />
+                  <Copy size={13} strokeWidth={1.6} />
                 )}
               </button>
 
@@ -2885,7 +2884,6 @@ export function FilePreviewPanel({
                   size={13}
                   strokeWidth={1.6}
                   className={activeItem.loading ? 'run-icon' : ''}
-                  trigger="none"
                 />
               </button>
 
@@ -2898,9 +2896,9 @@ export function FilePreviewPanel({
                   onClick={() => setTreeOpen((v) => !v)}
                 >
                   {treeOpen ? (
-                    <PanelRightClose size={13.5} strokeWidth={1.6} trigger="none" />
+                    <PanelRightClose size={13.5} strokeWidth={1.6} />
                   ) : (
-                    <PanelRightOpen size={13.5} strokeWidth={1.6} trigger="none" />
+                    <PanelRightOpen size={13.5} strokeWidth={1.6} />
                   )}
                 </button>
               )}
@@ -2941,7 +2939,7 @@ export function FilePreviewPanel({
                     pointerEvents: 'none',
                   }}
                 >
-                  <Search size={12} strokeWidth={1.7} trigger="none" />
+                  <Search size={12} strokeWidth={1.7} />
                 </span>
                 <input
                   ref={findInputRef}
@@ -2986,7 +2984,7 @@ export function FilePreviewPanel({
                 disabled={findMatches.length === 0}
                 onClick={() => stepFind(-1)}
               >
-                <ChevronUp size={13} strokeWidth={1.7} trigger="none" />
+                <ChevronUp size={13} strokeWidth={1.7} />
               </button>
               <button
                 type="button"
@@ -2996,7 +2994,7 @@ export function FilePreviewPanel({
                 disabled={findMatches.length === 0}
                 onClick={() => stepFind(1)}
               >
-                <ChevronDown size={13} strokeWidth={1.7} trigger="none" />
+                <ChevronDown size={13} strokeWidth={1.7} />
               </button>
               <button
                 type="button"
@@ -3005,7 +3003,7 @@ export function FilePreviewPanel({
                 aria-label="关闭查找"
                 onClick={() => setFindOpen(false)}
               >
-                <X size={12} strokeWidth={1.7} trigger="none" />
+                <X size={12} strokeWidth={1.7} />
               </button>
             </div>
           )}
@@ -3021,12 +3019,12 @@ export function FilePreviewPanel({
           <div className="file-preview-body" ref={codeContainerRef}>
             {activeItem.loading && !data ? (
               <div className="stage-empty-state">
-                <LoaderCircle className="run-icon" size={20} strokeWidth={1.6} trigger="none" />
+                <LoaderCircle className="run-icon" size={20} strokeWidth={1.6} />
                 <div className="stage-empty-sub">正在读取文件…</div>
               </div>
             ) : activeItem.error ? (
               <div className="stage-empty-state">
-                <FileText size={24} strokeWidth={1.6} color="var(--warn-ink)" trigger="none" />
+                <FileText size={24} strokeWidth={1.6} color="var(--warn-ink)" />
                 <div className="stage-empty-title">无法打开该文件</div>
                 <div className="stage-empty-sub">{activeItem.error}</div>
                 <button
@@ -3045,7 +3043,7 @@ export function FilePreviewPanel({
                     className="file-preview-dir-row"
                     onClick={() => onOpenFile(parentDirOf(data.path)!)}
                   >
-                    <Folder size={14} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                    <Folder size={14} strokeWidth={1.6} color="var(--ink-muted)" />
                     <span className="file-preview-dir-name mono">..</span>
                     <span className="file-preview-dir-size">上级目录</span>
                   </button>
@@ -3077,7 +3075,7 @@ export function FilePreviewPanel({
               </div>
             ) : data.kind === 'binary' ? (
               <div className="stage-empty-state">
-                <FileCode size={24} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <FileCode size={24} strokeWidth={1.6} color="var(--ink-muted)" />
                 <div className="stage-empty-title">二进制文件</div>
                 <div className="stage-empty-sub">
                   {data.name}（{formatByteSize(data.size)}）不支持纯文本预览。
@@ -3195,12 +3193,12 @@ export function FilePreviewPanel({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     {parsedJson.valid ? (
                       <span className="fp-json-badge ok">
-                        <CircleCheck size={12} strokeWidth={1.7} trigger="none" />
+                        <CircleCheck size={12} strokeWidth={1.7} />
                         <span>合法 JSON</span>
                       </span>
                     ) : (
                       <span className="fp-json-badge err">
-                        <CircleAlert size={12} strokeWidth={1.7} trigger="none" />
+                        <CircleAlert size={12} strokeWidth={1.7} />
                         <span>JSON 语法错误</span>
                       </span>
                     )}
@@ -3323,7 +3321,7 @@ export function FilePreviewPanel({
                     className="btn ghost xs"
                     onClick={handleReferenceInChat}
                   >
-                    <AtSign size={12} strokeWidth={1.6} trigger="none" />
+                    <AtSign size={12} strokeWidth={1.6} />
                     <span>
                       {lineRangeBadge ? `引用 ${lineRangeBadge}` : '引用到对话'}
                     </span>
@@ -3335,9 +3333,9 @@ export function FilePreviewPanel({
                   onClick={() => handleCopy('content')}
                 >
                   {copiedKey === 'content' ? (
-                    <Check size={12} strokeWidth={1.7} color="var(--ok-ink)" trigger="none" />
+                    <Check size={12} strokeWidth={1.7} color="var(--ok-ink)" />
                   ) : (
-                    <Copy size={12} strokeWidth={1.6} trigger="none" />
+                    <Copy size={12} strokeWidth={1.6} />
                   )}
                   <span>{copiedKey === 'content' ? '已复制全文' : '复制内容'}</span>
                 </button>

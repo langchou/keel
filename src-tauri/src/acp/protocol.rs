@@ -899,7 +899,8 @@ pub fn extract_tool_target_hint(raw_input: Option<&Value>) -> Option<String> {
         {
             let first_line = s.lines().next().unwrap_or(s).trim();
             if !first_line.is_empty() {
-                return Some(truncate_hint_chars(first_line, 56));
+                let safe = crate::security::redact_secrets(first_line).redacted_text;
+                return Some(truncate_hint_chars(safe.trim(), 56));
             }
         }
     }
@@ -929,7 +930,8 @@ pub fn extract_tool_target_hint(raw_input: Option<&Value>) -> Option<String> {
         {
             let first_line = s.lines().next().unwrap_or(s).trim();
             if !first_line.is_empty() {
-                return Some(truncate_hint_chars(first_line, 48));
+                let safe = crate::security::redact_secrets(first_line).redacted_text;
+                return Some(truncate_hint_chars(safe.trim(), 48));
             }
         }
     }
@@ -943,7 +945,8 @@ pub fn extract_tool_target_hint(raw_input: Option<&Value>) -> Option<String> {
         {
             let first_line = s.lines().next().unwrap_or(s).trim();
             if !first_line.is_empty() {
-                return Some(truncate_hint_chars(first_line, 64));
+                let safe = crate::security::redact_secrets(first_line).redacted_text;
+                return Some(truncate_hint_chars(safe.trim(), 64));
             }
         }
     }

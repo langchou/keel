@@ -23,7 +23,7 @@ import {
   Send,
   Sparkles,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
 import { useImeGuard } from '../lib/ime';
 import type { DiffFile, DiffLine, InlineNote, ProjectRun } from '../types/ipc';
@@ -1377,7 +1377,7 @@ export function DiffReviewPanel({
             <div className="diff-note-head">
               <span className="diff-note-line">L{n.line}</span>
               {n.dispatched ? (
-                <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+                <CircleCheck size={14} strokeWidth={1.6} color="var(--ok-ink)" />
               ) : (
                 <button
                   type="button"
@@ -1530,7 +1530,7 @@ export function DiffReviewPanel({
                 title={filesOpen ? '收起改动文件列表' : '展开改动文件列表'}
                 onClick={() => setFilesOpen((v) => !v)}
               >
-                <Files size={13} strokeWidth={1.6} trigger="none" />
+                <Files size={13} strokeWidth={1.6} />
                 <span className="diff-files-count">
                   <span className="num">{fileCount}</span> 文件
                 </span>
@@ -1538,7 +1538,6 @@ export function DiffReviewPanel({
                   size={12}
                   strokeWidth={1.6}
                   className={`diff-toggle-chev ${filesOpen ? 'open' : ''}`}
-                  trigger="none"
                 />
               </button>
 
@@ -1551,7 +1550,7 @@ export function DiffReviewPanel({
                   aria-label="上一个文件"
                   onClick={() => selectFile(Math.max(0, activeIdx - 1))}
                 >
-                  <ChevronLeft size={13} strokeWidth={1.6} trigger="none" />
+                  <ChevronLeft size={13} strokeWidth={1.6} />
                 </button>
                 <span className="diff-step-pos">
                   {activeIdx + 1}/{fileCount}
@@ -1564,13 +1563,13 @@ export function DiffReviewPanel({
                   aria-label="下一个文件"
                   onClick={() => selectFile(Math.min(fileCount - 1, activeIdx + 1))}
                 >
-                  <ChevronRight size={13} strokeWidth={1.6} trigger="none" />
+                  <ChevronRight size={13} strokeWidth={1.6} />
                 </button>
               </div>
             </>
           ) : (
             <span className="diff-single-label">
-              <Files size={13} strokeWidth={1.6} trigger="none" />
+              <Files size={13} strokeWidth={1.6} />
               <span>{fileCount === 1 ? '1 文件' : '无改动'}</span>
             </span>
           )}
@@ -1625,9 +1624,9 @@ export function DiffReviewPanel({
                 onClick={onRunAiReview}
               >
                 {runningAiReview ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                 ) : (
-                  <Sparkles size={13} strokeWidth={1.6} trigger="none" />
+                  <Sparkles size={13} strokeWidth={1.6} />
                 )}
               </button>
             )
@@ -1646,9 +1645,9 @@ export function DiffReviewPanel({
             onClick={() => setViewMode((v) => (v === 'unified' ? 'split' : 'unified'))}
           >
             {viewMode === 'split' ? (
-              <Columns2 size={14} strokeWidth={1.6} trigger="none" />
+              <Columns2 size={14} strokeWidth={1.6} />
             ) : (
-              <Rows size={14} strokeWidth={1.6} trigger="none" />
+              <Rows size={14} strokeWidth={1.6} />
             )}
           </button>
 
@@ -1663,7 +1662,7 @@ export function DiffReviewPanel({
               }
               onClick={onOpenCommitPopover}
             >
-              <GitCommit size={13} strokeWidth={1.6} trigger="none" />
+              <GitCommit size={13} strokeWidth={1.6} />
               <span>提交</span>
             </button>
           )}
@@ -1677,7 +1676,7 @@ export function DiffReviewPanel({
               aria-label={groupByDir ? '切换为紧凑平铺列表' : '按目录分组展示'}
               onClick={() => setGroupByDir((v) => !v)}
             >
-              <ListTree size={14} strokeWidth={1.6} trigger="none" />
+              <ListTree size={14} strokeWidth={1.6} />
             </button>
           )}
 
@@ -1703,7 +1702,7 @@ export function DiffReviewPanel({
       {/* Main Split: File List + Diff Viewer */}
       {!activeFile ? (
         <div className="gdo-scope-empty">
-          <FileDiff size={24} strokeWidth={1.5} color="var(--ink-muted)" trigger="none" />
+          <FileDiff size={24} strokeWidth={1.5} color="var(--ink-muted)" />
           <div className="gdo-scope-empty-title">
             {effectiveScope === 'staged'
               ? '暂存区暂无文件'
@@ -1734,7 +1733,7 @@ export function DiffReviewPanel({
             <div className="diff-file-pane" aria-label="改动文件列表">
               {showFilter && (
                 <div className="diff-file-filter">
-                  <Search size={12} strokeWidth={1.6} className="diff-filter-icon" trigger="none" />
+                  <Search size={12} strokeWidth={1.6} className="diff-filter-icon" />
                   <input
                     type="text"
                     className="diff-filter-input"
@@ -1750,7 +1749,7 @@ export function DiffReviewPanel({
                       aria-label="清空筛选"
                       onClick={() => setFilterQuery('')}
                     >
-                      <X size={11} strokeWidth={1.6} trigger="none" />
+                      <X size={11} strokeWidth={1.6} />
                     </button>
                   )}
                 </div>
@@ -1797,14 +1796,14 @@ export function DiffReviewPanel({
                           }
                         >
                           {isCollapsed ? (
-                            <ChevronRight size={11} strokeWidth={1.6} trigger="none" />
+                            <ChevronRight size={11} strokeWidth={1.6} />
                           ) : (
-                            <ChevronDown size={11} strokeWidth={1.6} trigger="none" />
+                            <ChevronDown size={11} strokeWidth={1.6} />
                           )}
                           {isCollapsed ? (
-                            <Folder size={12} strokeWidth={1.6} trigger="none" />
+                            <Folder size={12} strokeWidth={1.6} />
                           ) : (
-                            <FolderOpen size={12} strokeWidth={1.6} trigger="none" />
+                            <FolderOpen size={12} strokeWidth={1.6} />
                           )}
                           <span className="diff-dir-path">{dir}</span>
                           <span className="diff-dir-count">{items.length}</span>
@@ -1873,9 +1872,9 @@ export function DiffReviewPanel({
                           }
                         >
                           {busyActionKey === `stage-file:${activeFile.path}` ? (
-                            <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                            <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                           ) : (
-                            <Plus size={11} strokeWidth={1.8} trigger="none" />
+                            <Plus size={11} strokeWidth={1.8} />
                           )}
                           <span>暂存</span>
                         </button>
@@ -1896,9 +1895,9 @@ export function DiffReviewPanel({
                           }
                         >
                           {busyActionKey === `unstage-file:${activeFile.path}` ? (
-                            <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                            <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                           ) : (
-                            <Minus size={11} strokeWidth={1.8} trigger="none" />
+                            <Minus size={11} strokeWidth={1.8} />
                           )}
                           <span>取消暂存</span>
                         </button>
@@ -1951,9 +1950,9 @@ export function DiffReviewPanel({
                             }}
                           >
                             {busyActionKey === `discard-file:${activeFile.path}` ? (
-                              <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                              <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                             ) : (
-                              <RotateCcw size={11} strokeWidth={1.7} trigger="none" />
+                              <RotateCcw size={11} strokeWidth={1.7} />
                             )}
                             <span>放弃改动</span>
                           </button>
@@ -1970,9 +1969,9 @@ export function DiffReviewPanel({
                     onClick={() => void handleCopyPath()}
                   >
                     {copiedPath ? (
-                      <Check size={12} strokeWidth={1.6} color="var(--ok-ink)" trigger="none" />
+                      <Check size={12} strokeWidth={1.6} color="var(--ok-ink)" />
                     ) : (
-                      <Copy size={12} strokeWidth={1.6} trigger="none" />
+                      <Copy size={12} strokeWidth={1.6} />
                     )}
                   </button>
                 </div>
@@ -2027,9 +2026,9 @@ export function DiffReviewPanel({
                                     }
                                   >
                                     {busyActionKey === `stage-hunk:${hunk.id}` ? (
-                                      <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                                      <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" />
                                     ) : (
-                                      <Plus size={10} strokeWidth={1.8} trigger="none" />
+                                      <Plus size={10} strokeWidth={1.8} />
                                     )}
                                     <span>暂存</span>
                                   </button>
@@ -2050,9 +2049,9 @@ export function DiffReviewPanel({
                                     }
                                   >
                                     {busyActionKey === `unstage-hunk:${hunk.id}` ? (
-                                      <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                                      <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" />
                                     ) : (
-                                      <Minus size={10} strokeWidth={1.8} trigger="none" />
+                                      <Minus size={10} strokeWidth={1.8} />
                                     )}
                                     <span>取消暂存</span>
                                   </button>
@@ -2097,9 +2096,9 @@ export function DiffReviewPanel({
                                       }}
                                     >
                                       {busyActionKey === `discard-hunk:${hunk.id}` ? (
-                                        <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                                        <LoaderCircle size={10} strokeWidth={1.7} className="gdo-spin" />
                                       ) : (
-                                        <RotateCcw size={10} strokeWidth={1.7} trigger="none" />
+                                        <RotateCcw size={10} strokeWidth={1.7} />
                                       )}
                                       <span>放弃改动</span>
                                     </button>
@@ -2143,7 +2142,7 @@ export function DiffReviewPanel({
                                         setInlineDraft('');
                                       }}
                                     >
-                                      <Plus size={11} strokeWidth={1.6} trigger="none" />
+                                      <Plus size={11} strokeWidth={1.6} />
                                     </button>
                                     <span className="gdo-sign" aria-hidden="true">
                                       {sign}
@@ -2207,7 +2206,7 @@ export function DiffReviewPanel({
                                             setInlineDraft('');
                                           }}
                                         >
-                                          <Plus size={10} strokeWidth={1.6} trigger="none" />
+                                          <Plus size={10} strokeWidth={1.6} />
                                         </button>
                                       ) : (
                                         <span aria-hidden="true" />
@@ -2247,7 +2246,7 @@ export function DiffReviewPanel({
                                             setInlineDraft('');
                                           }}
                                         >
-                                          <Plus size={10} strokeWidth={1.6} trigger="none" />
+                                          <Plus size={10} strokeWidth={1.6} />
                                         </button>
                                       ) : (
                                         <span aria-hidden="true" />

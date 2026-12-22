@@ -6441,8 +6441,8 @@ for raw in sys.stdin:
     assert_eq!(v4["has_mem_header"], true);
     assert_eq!(v4["has_alpha"], true);
 
-    // Ephemeral `mascot::analyze::*` session must pass 0 MCP servers (`mcpServers: []`)
-    let r_eph = send_turn("mascot::analyze::test-ephemeral", "analyze habits")
+    // Ephemeral `titlegen::*` session must pass 0 MCP servers (`mcpServers: []`)
+    let r_eph = send_turn("titlegen::test-ephemeral", "summarize thread title")
         .await
         .unwrap();
     let v_eph: Value = match &r_eph.assistant_item {
@@ -6451,7 +6451,7 @@ for raw in sys.stdin:
     };
     assert_eq!(
         v_eph["mcp_count"], 0,
-        "ephemeral mascot::analyze session must omit MCP servers"
+        "ephemeral titlegen session must omit MCP servers"
     );
 
     router.flush_background_tasks().await;
@@ -10175,4 +10175,486 @@ for raw in sys.stdin:
             "stderr secret must be redacted from emitted error events"
         );
     }
+}
+
+#[test]
+fn free_space_and_unsafe_cwd_never_fallback_to_home_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join(".keel");
+    let expected_ws = data_dir.join("workspace");
+    let real_home = dirs::home_dir();
+
+    let make_req = |cwd: Option<String>| AcpPromptRequest {
+        thread_id: "thr-free-1".to_string(),
+        engine: EngineId::Agy,
+        text: "hi".to_string(),
+        mention: None,
+        cwd,
+        agent_handle: None,
+        custom_agent_id: None,
+        attachments: Vec::new(),
+        model_override: None,
+        effort_override: None,
+        skip_orchestration_hint: true,
+    };
+
+    for sentinel in ["global", "global-space", "free", "自由空间", ""] {
+        let thread = ProjectRun {
+            id: "thr-free-1".to_string(),
+            slug: "free".to_string(),
+            repo: sentinel.to_string(),
+            project_state: "chat".to_string(),
+            ambient: "emerald".to_string(),
+            selected_worker_id: String::new(),
+            active_file_idx: 0,
+            pr_number: None,
+            pr_url: None,
+            worktree_path: None,
+            branch_name: None,
+            acp_session_id: None,
+            acp_engine: None,
+            parent_thread_id: None,
+            thread_source: None,
+            delegated_role: None,
+            delegated_status: None,
+            delegated_engine: None,
+            delegated_model: None,
+            delegated_effort: None,
+            delegated_agent_handle: None,
+            pending_question: None,
+            title_source: None,
+            linked_todo_id: None,
+            linked_todo_seq: None,
+            tests_label: "—".to_string(),
+            tests_log: String::new(),
+            swarm_goal: None,
+            swarm_board: Vec::new(),
+            swarm_snapshots: Vec::new(),
+            artifacts: Vec::new(),
+            workers: Vec::new(),
+            pty_mounted: HashMap::new(),
+            pty_logs: HashMap::new(),
+            files: Vec::new(),
+            notes: Vec::new(),
+            stream: Vec::new(),
+        };
+        let (repo_opt, resolved_cwd) = super::resolve_repo_and_cwd_from_snapshot(
+            &make_req(None),
+            Some(&thread),
+            &[],
+            Some(&data_dir),
+        );
+        assert!(repo_opt.is_none(), "sentinel '{sentinel}' must yield None repo");
+        assert_eq!(resolved_cwd, expected_ws.to_string_lossy().to_string());
+        assert!(expected_ws.is_dir());
+        if let Some(ref home) = real_home {
+            assert_ne!(Path::new(&resolved_cwd), home.as_path());
+        }
+    }
+
+    // Explicitly passing `~`, `~/Music`, `$HOME`, or `/` as `req.cwd` is redirected to isolated workspace
+    for unsafe_cwd in ["/", "~", "~/", "~/Music", "~/Pictures"] {
+        let (_, redirected) = super::resolve_repo_and_cwd_from_snapshot(
+            &make_req(Some(unsafe_cwd.to_string())),
+            None,
+            &[],
+            Some(&data_dir),
+        );
+        assert_eq!(
+            redirected,
+            expected_ws.to_string_lossy().to_string(),
+            "unsafe cwd `{unsafe_cwd}` must redirect to isolated workspace"
+        );
+    }
+
+    if let Some(ref home) = real_home {
+        let (_, from_home) = super::resolve_repo_and_cwd_from_snapshot(
+            &make_req(Some(home.to_string_lossy().to_string())),
+            None,
+            &[],
+            Some(&data_dir),
+        );
+        assert_eq!(from_home, expected_ws.to_string_lossy().to_string());
+    }
+
+    // macOS TCC guardrail appends cleanly into Turn-1 system prompt
+    let appended = super::build_system_prompt_append(
+        None,
+        None,
+        None,
+        Some(super::MACOS_TCC_GUARDRAIL_HINT),
+    )
+    .expect("guardrail present");
+    assert!(appended.contains("[macOS Privacy / TCC Guardrail]"));
+    assert!(appended.contains("~/Music"));
+    assert!(appended.contains("~/Pictures"));
+}
+
+#[tokio::test]
+async fn test_empty_body_tool_thinking_turn_and_ghost_turn_persistence_invariants() {
+    let Ok(python_bin) = which::which("python3") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("mock_acp_empty_turns.py");
+    let script = r####"
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "mock-empty-turns", "version": "1.0"}
+            }
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "s-empty-turns"}})
+    elif method == "session/prompt":
+        prompt_text = ""
+        for blk in params.get("prompt") or []:
+            if isinstance(blk, dict) and blk.get("type") == "text":
+                prompt_text += blk.get("text") or ""
+        if "SCENARIO_TOOL_ONLY" in prompt_text:
+            # Long thought >16,000 chars with a secret genuinely straddling the 16,000-char
+            # left truncation boundary (tail starts mid-secret if truncated before redaction!).
+            boundary_thought = (
+                "prefix "
+                + ("a" * 50)
+                + " sk-boundarysecret0123456789abcdef "
+                + ("b" * 15968)
+                + " 已分析代码，直接派发子任务处理"
+            )
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": boundary_thought}
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-1",
+                        "title": "delegate_task",
+                        "rawInput": {"slug": "release-v0424"},
+                        "status": "in_progress"
+                    }
+                }
+            })
+            # Repeated in_progress update for same toolCallId must update in place (no duplicate)
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-1",
+                        "status": "in_progress"
+                    }
+                }
+            })
+            # Terminal update omitting title must match by toolCallId and preserve original tool name
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-1",
+                        "status": "completed",
+                        "content": [{"type": "content", "content": {"type": "text", "text": "spawned sub-1"}}]
+                    }
+                }
+            })
+            # Meta-progress tool (`update_steps`) with terminal update omitting title MUST be ignored
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "meta-steps-1",
+                        "title": "update_steps",
+                        "status": "in_progress"
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "meta-steps-1",
+                        "status": "completed"
+                    }
+                }
+            })
+            # Second tool rejected with JWT in command + >140 char boundary API key in result
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "call-2",
+                        "title": "run_command",
+                        "rawInput": {"command": "curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'"},
+                        "status": "in_progress"
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s-empty-turns",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "call-2",
+                        "status": "rejected",
+                        "content": [{"type": "content", "content": {"type": "text", "text": ("x" * 115) + " denied sk-1234567890abcdefghijklmnop"}}]
+                    }
+                }
+            })
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 1200, "outputTokens": 300}
+                }
+            })
+        elif "SCENARIO_GHOST_EMPTY" in prompt_text:
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"stopReason": "end_turn"}
+            })
+        elif "SCENARIO_STOP_ERROR" in prompt_text:
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "stopReason": "error",
+                    "errorMessage": "Upstream model connection reset"
+                }
+            })
+"####;
+    std::fs::write(&script_path, script).unwrap();
+
+    let store = Arc::new(crate::store::Store::open_in_dir(dir.path().join("keel-data")).unwrap());
+    let mut settings = store.get_settings().unwrap();
+    settings.acp_overrides.insert(
+        "CDX".to_string(),
+        AcpEngineOverride {
+            engine_id: EngineId::Cdx,
+            enabled: true,
+            binary_path: python_bin.to_string_lossy().to_string(),
+            extra_args: vec!["-u".to_string(), script_path.to_string_lossy().to_string()],
+            env: HashMap::from([("PYTHONUNBUFFERED".into(), "1".into())]),
+        },
+    );
+    store.update_settings(settings).unwrap();
+
+    let tid = "thread-empty-turn-invariants";
+    store
+        .create_thread(crate::types::CreateThreadRequest {
+            id: Some(tid.into()),
+            slug: "empty-turn-invariants".into(),
+            repo: "global".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let sink = Arc::new(RecordingEventSink::new());
+    let router = Arc::new(AcpRouter::new(store.clone(), sink.clone()));
+
+    // Scenario B: thinking + tool call turn with zero body text
+    let resp_tool = router
+        .send_prompt(AcpPromptRequest {
+            thread_id: tid.to_string(),
+            engine: EngineId::Cdx,
+            text: "SCENARIO_TOOL_ONLY".to_string(),
+            mention: None,
+            cwd: Some(dir.path().to_string_lossy().to_string()),
+            agent_handle: None,
+            custom_agent_id: None,
+            attachments: Vec::new(),
+            model_override: None,
+            effort_override: None,
+            skip_orchestration_hint: true,
+        })
+        .await
+        .unwrap();
+
+    assert!(!resp_tool.cancelled, "tool/thinking-only turn must NOT be marked cancelled");
+    match &resp_tool.assistant_item {
+        StreamItem::Assistant {
+            text,
+            thought,
+            thought_sec,
+            tool_calls,
+            ..
+        } => {
+            assert_eq!(text, "", "must NEVER inject legacy empty-turn placeholder copy");
+            let th = thought.as_deref().expect("thought must be captured");
+            assert!(
+                th.ends_with("已分析代码，直接派发子任务处理"),
+                "thought tail must be preserved"
+            );
+            assert!(
+                !th.contains("boundarysecret") && !th.contains("456789abcdef"),
+                "secret straddling 16k thought left boundary must be redacted before truncation"
+            );
+            assert!(thought_sec.is_some());
+            let calls = tool_calls.as_ref().expect("tool_calls must be captured and persisted");
+            assert_eq!(
+                calls.len(),
+                2,
+                "repeated in_progress updates with same toolCallId must deduplicate: {calls:?}"
+            );
+            assert_eq!(calls[0].id, "call-1");
+            assert_eq!(calls[0].tool_name, "delegate_task");
+            assert_eq!(calls[0].status, "done");
+            assert_eq!(calls[0].summary.as_deref(), Some("spawned sub-1"));
+            assert_eq!(calls[1].id, "call-2");
+            assert_eq!(calls[1].tool_name, "run_command");
+            assert_eq!(
+                calls[1].status, "error",
+                "rejected tool status must map to error"
+            );
+            let calls_json = serde_json::to_string(calls).unwrap();
+            assert!(
+                !calls_json.contains("meta-steps-1"),
+                "omitted-title terminal update for ignored meta tool must not leak into tool_calls: {calls_json}"
+            );
+            assert!(
+                calls_json.contains("[REDACTED:bearer_jwt]"),
+                "bearer JWT must be redacted BEFORE truncation (no false-green partial prefix): {calls_json}"
+            );
+            assert!(
+                !calls_json.contains("eyJhbGci"),
+                "no raw JWT prefix may survive in tool target: {calls_json}"
+            );
+            assert!(
+                calls_json.contains("[REDACTED:") && !calls_json.contains("sk-123"),
+                "API key crossing 140-char truncation boundary must be redacted BEFORE truncation: {calls_json}"
+            );
+        }
+        other => panic!("expected Assistant item, got {other:?}"),
+    }
+
+    // Live acp:session_update events must ALSO suppress omitted-title meta-tool updates & redact secrets
+    let session_updates: Vec<Value> = sink
+        .snapshot()
+        .into_iter()
+        .filter(|(ev, _)| ev == "acp:session_update")
+        .map(|(_, p)| p)
+        .collect();
+    assert!(
+        !session_updates
+            .iter()
+            .any(|p| p.get("toolName").and_then(Value::as_str) == Some("meta-steps-1")),
+        "omitted-title terminal update for meta-progress tool must not emit acp:session_update: {session_updates:?}"
+    );
+    let session_updates_json = serde_json::to_string(&session_updates).unwrap();
+    assert!(
+        !session_updates_json.contains("eyJhbGci")
+            && !session_updates_json.contains("sk-123"),
+        "live acp:session_update tool events must not expose raw secrets: {session_updates_json}"
+    );
+
+    let after_tool = store.get_thread(tid).unwrap().unwrap();
+    assert_eq!(after_tool.stream.len(), 1, "tool/thinking-only turn must be persisted to SQLite");
+    match &after_tool.stream[0] {
+        StreamItem::Assistant { text, thought, tool_calls, .. } => {
+            assert_eq!(text, "");
+            assert!(thought.is_some());
+            assert_eq!(tool_calls.as_ref().map(Vec::len), Some(2));
+        }
+        other => panic!("unexpected persisted item: {other:?}"),
+    }
+
+    // Scenario D: completely empty turn (no text, no thought, no tools) must NOT persist ghost card
+    let resp_ghost = router
+        .send_prompt(AcpPromptRequest {
+            thread_id: tid.to_string(),
+            engine: EngineId::Cdx,
+            text: "SCENARIO_GHOST_EMPTY".to_string(),
+            mention: None,
+            cwd: Some(dir.path().to_string_lossy().to_string()),
+            agent_handle: None,
+            custom_agent_id: None,
+            attachments: Vec::new(),
+            model_override: None,
+            effort_override: None,
+            skip_orchestration_hint: true,
+        })
+        .await
+        .unwrap();
+    assert!(!resp_ghost.cancelled);
+    match &resp_ghost.assistant_item {
+        StreamItem::Assistant { text, thought, tool_calls, .. } => {
+            assert_eq!(text, "");
+            assert!(thought.is_none());
+            assert!(tool_calls.is_none());
+        }
+        other => panic!("expected Assistant item, got {other:?}"),
+    }
+    let after_ghost = store.get_thread(tid).unwrap().unwrap();
+    assert_eq!(
+        after_ghost.stream.len(),
+        1,
+        "truly empty ghost turn must NOT be appended to SQLite stream"
+    );
+
+    // Scenario D (error unaffected): explicit stopReason=error still errors & emits acp:turn_error
+    let err = router
+        .send_prompt(AcpPromptRequest {
+            thread_id: tid.to_string(),
+            engine: EngineId::Cdx,
+            text: "SCENARIO_STOP_ERROR".to_string(),
+            mention: None,
+            cwd: Some(dir.path().to_string_lossy().to_string()),
+            agent_handle: None,
+            custom_agent_id: None,
+            attachments: Vec::new(),
+            model_override: None,
+            effort_override: None,
+            skip_orchestration_hint: true,
+        })
+        .await
+        .expect_err("stopReason=error must still fail via unified error path");
+    assert!(err.to_string().contains("Upstream model connection reset"));
+    assert!(sink.snapshot().iter().any(|(ev, _)| ev == "acp:turn_error"));
+
+    router.flush_background_tasks().await;
 }

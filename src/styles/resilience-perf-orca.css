@@ -12,17 +12,8 @@
      hard borders, full parity across geist / linear / vesper / flexoki themes.
      ========================================================================= */
 
-  @keyframes vsl-spin {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
   .vsl-spin {
-    animation: vsl-spin 0.9s linear infinite;
+    animation: keel-spin 0.9s linear infinite;
   }
 
   /* -------------------------------------------------------------------------

@@ -369,6 +369,11 @@
     margin-left: -4px;
   }
 
+  .thought-disclosure + .turn-action-bar.role-assistant,
+  .tool-disclosure + .turn-action-bar.role-assistant {
+    margin-top: 0;
+  }
+
   .msg-agent:hover .turn-action-bar,
   .msg-agent:focus-within .turn-action-bar,
   .msg-user:hover .turn-action-bar,

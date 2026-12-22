@@ -124,11 +124,12 @@ fn probe_macos_full_disk_access() -> (&'static str, Option<String>) {
         return ("unknown", None);
     };
 
+    // Only probe pure Full Disk Access (`kTCCServiceSystemPolicyAllFiles`) directories that
+    // silently return EPERM without ever triggering interactive macOS TCC privacy prompts.
     let candidates = [
         home.join("Library/Safari"),
         home.join("Library/Messages"),
         home.join("Library/Mail"),
-        home.join("Library/Calendars"),
     ];
 
     let mut saw_denied = false;

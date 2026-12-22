@@ -1040,19 +1040,40 @@ pub fn trim_edge_blank_lines(s: &str) -> String {
     lines[start..end].join("\n")
 }
 
+pub const LEGACY_EMPTY_TURN_PLACEHOLDER_FULL: &str = "（本轮未返回文本内容）";
+pub const LEGACY_EMPTY_TURN_PLACEHOLDER_ASCII: &str = "(本轮未返回文本内容)";
+
+/// Returns `true` iff the entire trimmed assistant text is the deprecated empty-turn fallback
+/// placeholder literal (`（本轮未返回文本内容）` / `(本轮未返回文本内容)`). Normal prose merely
+/// mentioning or quoting the phrase is strictly preserved.
+#[inline]
+pub fn is_legacy_empty_turn_placeholder(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed == LEGACY_EMPTY_TURN_PLACEHOLDER_FULL
+        || trimmed == LEGACY_EMPTY_TURN_PLACEHOLDER_ASCII
+}
+
 /// Deterministic, idempotent full-text sanitizer for finalized assistant output (DB persistence,
 /// fallback RPC responses, remote bot turns, and historical display cleaning).
 pub fn sanitize_assistant_text(raw: &str) -> String {
-    if raw.is_empty() || !might_contain_leaked_markers(raw) {
+    if raw.is_empty() || is_legacy_empty_turn_placeholder(raw) {
+        return String::new();
+    }
+    if !might_contain_leaked_markers(raw) {
         return raw.to_string();
     }
     let mut sanitizer = StreamingAssistantSanitizer::new();
     let mut out = sanitizer.push(raw);
     out.push_str(&sanitizer.finish());
-    if sanitizer.stripped_any() {
+    let cleaned = if sanitizer.stripped_any() {
         trim_edge_blank_lines(&out)
     } else {
         out
+    };
+    if is_legacy_empty_turn_placeholder(&cleaned) {
+        String::new()
+    } else {
+        cleaned
     }
 }
 
@@ -1978,5 +1999,25 @@ The current local time is: 2026-12-16T17:13:34+08:00.
 </ADDITIONAL_METADATA>";
         assert_eq!(sanitize_assistant_text(orphan_glued_footer), "已处理评论。");
         assert_eq!(stream_in_chunks(orphan_glued_footer, 5), "已处理评论。");
+    }
+
+    #[test]
+    fn strips_legacy_empty_turn_placeholder_without_corrupting_normal_prose() {
+        assert!(is_legacy_empty_turn_placeholder("（本轮未返回文本内容）"));
+        assert!(is_legacy_empty_turn_placeholder("  （本轮未返回文本内容）\n"));
+        assert!(is_legacy_empty_turn_placeholder("(本轮未返回文本内容)"));
+        assert_eq!(sanitize_assistant_text("（本轮未返回文本内容）"), "");
+        assert_eq!(sanitize_assistant_text("  (本轮未返回文本内容)\r\n "), "");
+
+        let prose = "已移除「（本轮未返回文本内容）」占位文案并补齐单测。";
+        assert!(!is_legacy_empty_turn_placeholder(prose));
+        assert_eq!(sanitize_assistant_text(prose), prose);
+
+        let wake_plus_legacy = "\
+[系统唤醒 · 子任务进展回报]
+以下受委派的子任务线程有新进展，请审阅并决定下一步行动：
+如需继续等待其余子任务，简要记录进展并直接结束本轮即可（无需轮询）。
+（本轮未返回文本内容）";
+        assert_eq!(sanitize_assistant_text(wake_plus_legacy), "");
     }
 }

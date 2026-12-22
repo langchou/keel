@@ -70,7 +70,7 @@ export function LandingPage({
   const selectedEngineMeta =
     PREVIEW_ENGINES.find((item) => item.id === activeEngine) || PREVIEW_ENGINES[0];
 
-  const versionLabel = providers?.version ? `v${providers.version.replace(/^v/i, '')}` : 'v0.4.24';
+  const versionLabel = providers?.version ? `v${providers.version.replace(/^v/i, '')}` : 'v0.4.25';
 
   const handleGoogleAction = () => {
     if (user) {

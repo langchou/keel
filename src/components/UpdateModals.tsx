@@ -8,7 +8,7 @@ import {
   RotateCw,
   ShieldCheck,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { openExternalUrl } from '../lib/ipc';
 import {
   cleanVersionString,
@@ -128,7 +128,7 @@ export const UpdateRestartModal = React.memo(function UpdateRestartModal({
     >
       <div className="modal-head">
         <span className="modal-head-title">
-          <RotateCw size={15} strokeWidth={1.65} color="var(--accent-signal)" trigger="none" />
+          <RotateCw size={15} strokeWidth={1.65} color="var(--accent-signal)" />
           <span>{version ? `Keel v${version} 已下载就绪` : '新版本已下载就绪'}</span>
         </span>
         <button
@@ -154,7 +154,7 @@ export const UpdateRestartModal = React.memo(function UpdateRestartModal({
             {version && <span className="tag ok">v{version}</span>}
             {readyUpdate?.sha256Verified && (
               <span className="update-modal-meta-item">
-                <ShieldCheck size={12} strokeWidth={1.6} trigger="none" />
+                <ShieldCheck size={12} strokeWidth={1.6} />
                 <span>SHA-256 已校验</span>
               </span>
             )}
@@ -164,14 +164,14 @@ export const UpdateRestartModal = React.memo(function UpdateRestartModal({
 
         {activeWork.hasActiveWork && activeWork.label && (
           <div className="update-modal-notice warn" role="status">
-            <CircleAlert size={14} strokeWidth={1.65} trigger="none" />
+            <CircleAlert size={14} strokeWidth={1.65} />
             <span>{activeWork.label}</span>
           </div>
         )}
 
         {relaunchError && (
           <div className="update-modal-notice danger" role="alert">
-            <CircleAlert size={14} strokeWidth={1.65} trigger="none" />
+            <CircleAlert size={14} strokeWidth={1.65} />
             <span>重启更新失败：{relaunchError}</span>
           </div>
         )}
@@ -199,7 +199,7 @@ export const UpdateRestartModal = React.memo(function UpdateRestartModal({
             }}
           >
             <span>查看 Release</span>
-            <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+            <ArrowUpRight size={12} strokeWidth={1.6} />
           </a>
         ) : (
           <span />
@@ -220,9 +220,9 @@ export const UpdateRestartModal = React.memo(function UpdateRestartModal({
             onClick={() => void onConfirmRelaunch()}
           >
             {relaunching ? (
-              <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" trigger="none" />
+              <LoaderCircle size={13} strokeWidth={1.7} className="run-icon" />
             ) : (
-              <RotateCw size={13} strokeWidth={1.7} trigger="none" />
+              <RotateCw size={13} strokeWidth={1.7} />
             )}
             <span>{relaunching ? '正在重启更新…' : '立即重启更新'}</span>
           </button>
@@ -266,9 +266,9 @@ export const WhatsNewModal = React.memo(function WhatsNewModal({
       <div className="modal-head">
         <span className="modal-head-title">
           {mode === 'upgraded' ? (
-            <CircleCheck size={15} strokeWidth={1.7} color="var(--ok)" trigger="none" />
+            <CircleCheck size={15} strokeWidth={1.7} color="var(--ok)" />
           ) : (
-            <FileText size={15} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />
+            <FileText size={15} strokeWidth={1.65} color="var(--ink-secondary)" />
           )}
           <span>{title}</span>
         </span>
@@ -300,7 +300,7 @@ export const WhatsNewModal = React.memo(function WhatsNewModal({
         <div className="update-modal-notes-wrap whats-new-notes-wrap">
           {loadingOnlineNotes ? (
             <div className="update-modal-loading">
-              <LoaderCircle size={14} strokeWidth={1.6} className="run-icon" trigger="none" />
+              <LoaderCircle size={14} strokeWidth={1.6} className="run-icon" />
               <span>正在获取当前版本的更新说明…</span>
             </div>
           ) : resolved && resolved.notes.trim() ? (
@@ -331,7 +331,7 @@ export const WhatsNewModal = React.memo(function WhatsNewModal({
             }}
           >
             <span>查看完整 Release</span>
-            <ArrowUpRight size={12} strokeWidth={1.6} trigger="none" />
+            <ArrowUpRight size={12} strokeWidth={1.6} />
           </a>
         ) : (
           <span />

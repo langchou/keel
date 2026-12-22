@@ -3,7 +3,9 @@ use crate::workspace::code_search::{
     extract_file_symbols, is_probably_binary, search_workspace_content, CodeSearchRequest,
     CodeSearchResponse, CodeSymbolItem, BINARY_PROBE_BYTES, MAX_FILE_BYTES,
 };
-use crate::workspace::path_guard::{collect_store_allowed_roots, validate_workspace_path};
+use crate::workspace::path_guard::{
+    collect_store_allowed_roots, validate_workspace_path, validate_workspace_scan_root,
+};
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -25,13 +27,7 @@ pub(crate) fn workspace_search_content_confined(
     allowed_roots: &[PathBuf],
     req: CodeSearchRequest,
 ) -> Result<CodeSearchResponse, String> {
-    let validated_root = validate_workspace_path(allowed_roots, &req.root_path, false)?;
-    if !validated_root.is_dir() {
-        return Err(format!(
-            "搜索根目录不是有效目录：{}",
-            validated_root.display()
-        ));
-    }
+    let validated_root = validate_workspace_scan_root(allowed_roots, &req.root_path)?;
     search_workspace_content(&validated_root, &req)
 }
 

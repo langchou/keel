@@ -14,7 +14,7 @@ use crate::types::{
     AcpLiveTurnSnapshot, AcpLiveTurnToolEvent, AcpPermissionRequestEvent, AcpPlanEntry,
     AcpSessionClosedEvent, AcpSessionUpdateEvent, AcpSlashCommand, AcpSteerStatusEvent,
     AcpTestResult, AgentMemoryItem, AutoStep, EngineId, NativeSwarmSnapshot, PermissionMode,
-    SteerStatusPhase, SteeringCapability, StreamItem, TurnMetrics,
+    SteerStatusPhase, SteeringCapability, StreamItem, ToolCallSummary, TurnMetrics,
 };
 use crate::workspace::ipc_batcher::{AsyncChunkBatcher, ChunkBatcherConfig};
 use anyhow::{anyhow, Context, Result};
@@ -728,7 +728,11 @@ struct TurnCollector {
     text: String,
     sanitizer: StreamingAssistantSanitizer,
     thought: String,
+    thought_started_at: Option<Instant>,
+    thought_ended_at: Option<Instant>,
     tool_logs: Vec<String>,
+    tool_calls: Vec<ToolCallSummary>,
+    ignored_meta_tool_call_ids: HashSet<String>,
     author: Option<String>,
     started_at: Instant,
     started_at_ms: i64,
@@ -750,7 +754,11 @@ impl Default for TurnCollector {
             text: String::new(),
             sanitizer: StreamingAssistantSanitizer::new(),
             thought: String::new(),
+            thought_started_at: None,
+            thought_ended_at: None,
             tool_logs: Vec::new(),
+            tool_calls: Vec::new(),
+            ignored_meta_tool_call_ids: HashSet::new(),
             author: None,
             started_at: Instant::now(),
             started_at_ms: chrono::Utc::now().timestamp_millis(),
@@ -976,7 +984,66 @@ fn build_live_progress_stream_item(
 #[derive(Debug, Clone)]
 pub struct PromptTurnOutcome {
     pub text: String,
+    pub thought: Option<String>,
+    pub thought_sec: Option<u64>,
+    pub tool_calls: Option<Vec<ToolCallSummary>>,
     pub metrics: Option<TurnMetrics>,
+    pub was_cancelled: bool,
+}
+
+fn finalize_turn_artifacts(
+    collected: &mut TurnCollector,
+    finished_at: Instant,
+) -> (Option<String>, Option<u64>, Option<Vec<ToolCallSummary>>) {
+    let thought = if collected.thought.trim().is_empty() {
+        None
+    } else {
+        // Redact secrets on the full thought BEFORE truncating to 16,000 chars so credentials
+        // straddling the left truncation boundary never leak in plaintext, and normal thoughts
+        // (<= 16,000 bytes) avoid an extra `tail_chars` allocation.
+        let redacted = security::redact_secrets(&collected.thought).redacted_text;
+        let bounded = if redacted.len() > 16_000 {
+            tail_chars(&redacted, 16_000)
+        } else {
+            redacted
+        };
+        let trimmed = bounded.trim();
+        if trimmed.is_empty() {
+            None
+        } else if trimmed.len() == bounded.len() {
+            Some(bounded)
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let thought_sec = thought.as_ref().map(|_| {
+        let start = collected.thought_started_at.unwrap_or(collected.started_at);
+        let end = collected.thought_ended_at.unwrap_or(finished_at);
+        end.saturating_duration_since(start).as_secs().max(1)
+    });
+    let tool_calls = if collected.tool_calls.is_empty() {
+        None
+    } else {
+        let mut settled = std::mem::take(&mut collected.tool_calls);
+        for call in &mut settled {
+            if call.status == "running" {
+                call.status = "done".to_string();
+            }
+            call.tool_name = security::redact_secrets(&call.tool_name).redacted_text;
+            if let Some(target) = call.target.take() {
+                let safe = security::redact_secrets(&target).redacted_text;
+                let trimmed = safe.trim();
+                call.target = (!trimmed.is_empty()).then(|| truncate_inline(trimmed, 160));
+            }
+            if let Some(summary) = call.summary.take() {
+                let safe = security::redact_secrets(&summary).redacted_text;
+                let trimmed = safe.trim();
+                call.summary = (!trimmed.is_empty()).then(|| truncate_inline(trimmed, 140));
+            }
+        }
+        Some(settled)
+    };
+    (thought, thought_sec, tool_calls)
 }
 
 /// Typed error returned when an already-reused ACP session closes before producing any output
@@ -3582,7 +3649,11 @@ impl AcpStdioClient {
                 text: String::new(),
                 sanitizer: StreamingAssistantSanitizer::new(),
                 thought: String::new(),
+                thought_started_at: None,
+                thought_ended_at: None,
                 tool_logs: Vec::new(),
+                tool_calls: Vec::new(),
+                ignored_meta_tool_call_ids: HashSet::new(),
                 author: author.clone(),
                 started_at: prompt_started_at,
                 started_at_ms: prompt_started_at_ms,
@@ -3781,7 +3852,8 @@ impl AcpStdioClient {
                     .get("stopReason")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let was_cancelled = stop_reason.as_deref() == Some("cancelled");
+                let was_cancelled = stop_reason.as_deref() == Some("cancelled")
+                    || self.cancelling_turn_seq.load(Ordering::SeqCst) == my_seq;
                 let settled_steers = self
                     .slot
                     .steer_tracker
@@ -3792,17 +3864,18 @@ impl AcpStdioClient {
                     self.slot.emit_steer_status(msg_id, phase, preview);
                 }
                 let final_text = if !collected.text.trim().is_empty() {
-                    collected.text
+                    std::mem::take(&mut collected.text)
                 } else if let Some(fallback) = extract_prompt_fallback_text(&result)
                     .map(|s| sanitize::sanitize_assistant_text(&s))
                     .filter(|s| !s.trim().is_empty())
                 {
                     fallback
-                } else if stop_reason.as_deref() == Some("cancelled") {
-                    String::new()
                 } else {
-                    "（本轮未返回文本内容）".to_string()
+                    String::new()
                 };
+
+                let (thought, thought_sec, tool_calls) =
+                    finalize_turn_artifacts(&mut collected, finished_at);
 
                 let mut usage = collected.usage;
                 if let Some(prompt_usage) = protocol::parse_prompt_usage(&result) {
@@ -3836,7 +3909,11 @@ impl AcpStdioClient {
 
                 Ok(PromptTurnOutcome {
                     text: final_text,
+                    thought,
+                    thought_sec,
+                    tool_calls,
                     metrics: Some(metrics),
+                    was_cancelled,
                 })
             }
             Err(err) => {
@@ -3852,6 +3929,8 @@ impl AcpStdioClient {
 
                 let was_cancelled = self.cancelling_turn_seq.load(Ordering::SeqCst) == my_seq;
                 if was_cancelled {
+                    let (thought, thought_sec, tool_calls) =
+                        finalize_turn_artifacts(&mut collected, finished_at);
                     let metrics = compute_turn_metrics(
                         collected.started_at,
                         collected.first_token_at,
@@ -3878,7 +3957,11 @@ impl AcpStdioClient {
                     );
                     return Ok(PromptTurnOutcome {
                         text: collected.text,
+                        thought,
+                        thought_sec,
+                        tool_calls,
                         metrics: Some(metrics),
+                        was_cancelled: true,
                     });
                 }
 
@@ -5668,11 +5751,20 @@ async fn handle_session_update(
     ) {
         return;
     }
-    let (author, prepended_text_sep, sanitized_text_delta, had_collector) = {
+    let (
+        author,
+        prepended_text_sep,
+        sanitized_text_delta,
+        had_collector,
+        suppress_session_update,
+        redacted_tool_update,
+    ) = {
         let mut turn = active_turn.write().await;
         if let Some(collector) = turn.as_mut() {
             let mut sep: Option<&'static str> = None;
             let mut safe_delta: Option<String> = None;
+            let mut suppress_update = false;
+            let mut redacted_tool: Option<(String, Option<String>)> = None;
             match &parsed {
                 ParsedSessionUpdate::TextDelta(chunk) => {
                     if !chunk.is_empty() {
@@ -5707,6 +5799,11 @@ async fn handle_session_update(
                         }
                         collector.text.push_str(&clean);
                         if !clean.trim().is_empty() {
+                            if collector.thought_started_at.is_some()
+                                && collector.thought_ended_at.is_none()
+                            {
+                                collector.thought_ended_at = Some(Instant::now());
+                            }
                             collector.active_tool_name = None;
                             collector.progress_version = collector.progress_version.wrapping_add(1);
                         }
@@ -5724,34 +5821,105 @@ async fn handle_session_update(
                             collector.first_token_at = Some(now);
                         }
                         collector.last_token_at = Some(now);
+                        if collector.thought_started_at.is_none() {
+                            collector.thought_started_at = Some(now);
+                        }
+                        collector.thought_ended_at = None;
                     }
                 }
                 ParsedSessionUpdate::ToolCall {
+                    tool_call_id,
                     tool_name,
                     status,
                     text,
                     ..
                 } => {
+                    if collector.thought_started_at.is_some()
+                        && collector.thought_ended_at.is_none()
+                    {
+                        collector.thought_ended_at = Some(Instant::now());
+                    }
                     if !collector.text.trim().is_empty() {
                         collector.needs_paragraph_break = true;
                     }
-                    if !is_meta_progress_tool_name(tool_name) {
-                        collector.total_tool_calls = collector.total_tool_calls.saturating_add(1);
-                        collector.active_tool_name = Some(tool_name.clone());
+                    let tc_id = tool_call_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let is_ignored_meta = is_meta_progress_tool_name(tool_name)
+                        || tc_id.is_some_and(|id| collector.ignored_meta_tool_call_ids.contains(id));
+                    if is_ignored_meta {
+                        if let Some(id) = tc_id {
+                            if collector.ignored_meta_tool_call_ids.len() < 256 {
+                                collector.ignored_meta_tool_call_ids.insert(id.to_string());
+                            }
+                        }
+                        if !is_meta_progress_tool_name(tool_name) {
+                            suppress_update = true;
+                        }
+                    } else {
+                        let existing_idx = tc_id.and_then(|id| {
+                            collector.tool_calls.iter().rposition(|c| c.id == id)
+                        });
+                        if existing_idx.is_none() {
+                            collector.total_tool_calls =
+                                collector.total_tool_calls.saturating_add(1);
+                        }
+                        let safe_tool_name = security::redact_secrets(tool_name).redacted_text;
+                        collector.active_tool_name = Some(safe_tool_name.clone());
                         collector.progress_version = collector.progress_version.wrapping_add(1);
-                        let event_text = match text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                            Some(t) if t != tool_name => format!("{tool_name}: {t}"),
-                            _ => tool_name.clone(),
+                        let now_hms = chrono::Local::now().format("%H:%M:%S").to_string();
+                        // Redact secrets BEFORE truncation so tokens spanning the truncation
+                        // boundary never escape `redact_secrets` with a raw prefix intact.
+                        let safe_target = text
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != tool_name.as_str())
+                            .map(|raw| security::redact_secrets(raw).redacted_text)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty() && *s != safe_tool_name);
+                        let truncated_target =
+                            safe_target.as_deref().map(|t| truncate_inline(t, 160));
+                        redacted_tool = Some((safe_tool_name.clone(), truncated_target.clone()));
+                        let event_text = match safe_target.as_deref() {
+                            Some(t) => format!("{safe_tool_name}: {t}"),
+                            None => safe_tool_name.clone(),
                         };
                         if collector.recent_tool_events.len() >= MAX_RECENT_LIVE_TOOL_EVENTS {
                             collector.recent_tool_events.pop_front();
                         }
                         collector.recent_tool_events.push_back(AcpLiveTurnToolEvent {
                             kind: "tool_call".to_string(),
-                            tool_name: Some(tool_name.clone()),
+                            tool_name: Some(safe_tool_name.clone()),
                             text: truncate_inline(&event_text, 180),
-                            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                            time: now_hms.clone(),
                         });
+                        if let Some(idx) = existing_idx {
+                            let call = &mut collector.tool_calls[idx];
+                            if (call.tool_name == "tool"
+                                || tc_id.is_some_and(|id| call.tool_name == id))
+                                && safe_tool_name != "tool"
+                                && tc_id != Some(safe_tool_name.as_str())
+                            {
+                                call.tool_name = safe_tool_name;
+                            }
+                            if let Some(t) = truncated_target {
+                                call.target = Some(t);
+                            }
+                            call.time = Some(now_hms);
+                        } else if collector.tool_calls.len() < MAX_COLLECTED_TOOL_LOGS {
+                            collector.tool_calls.push(ToolCallSummary {
+                                id: tc_id
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("tc-{}", collector.total_tool_calls)),
+                                tool_name: safe_tool_name,
+                                target: truncated_target,
+                                status: "running".to_string(),
+                                summary: None,
+                                duration_ms: None,
+                                time: Some(now_hms),
+                            });
+                        }
                     }
                     if collector.tool_logs.len() < MAX_COLLECTED_TOOL_LOGS {
                         let status_part = status
@@ -5772,6 +5940,7 @@ async fn handle_session_update(
                     }
                 }
                 ParsedSessionUpdate::ToolResult {
+                    tool_call_id,
                     tool_name,
                     status,
                     text,
@@ -5780,22 +5949,114 @@ async fn handle_session_update(
                     if !collector.text.trim().is_empty() {
                         collector.needs_paragraph_break = true;
                     }
-                    if !is_meta_progress_tool_name(tool_name) {
+                    let tc_id = tool_call_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let is_ignored_meta = is_meta_progress_tool_name(tool_name)
+                        || tc_id.is_some_and(|id| collector.ignored_meta_tool_call_ids.contains(id));
+                    if is_ignored_meta {
+                        if let Some(id) = tc_id {
+                            if collector.ignored_meta_tool_call_ids.len() < 256 {
+                                collector.ignored_meta_tool_call_ids.insert(id.to_string());
+                            }
+                        }
+                        if !is_meta_progress_tool_name(tool_name) {
+                            suppress_update = true;
+                        }
+                    } else {
+                        let safe_tool_name = security::redact_secrets(tool_name).redacted_text;
                         collector.active_tool_name = None;
                         collector.progress_version = collector.progress_version.wrapping_add(1);
-                        let event_text = match text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                            Some(t) => format!("{tool_name} → {}", truncate_inline(t, 140)),
-                            None => format!("{tool_name} 完成"),
+                        let now_hms = chrono::Local::now().format("%H:%M:%S").to_string();
+                        // Redact secrets BEFORE truncation so boundary secrets never escape.
+                        let summary_opt = text
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|raw| security::redact_secrets(raw).redacted_text)
+                            .and_then(|safe| {
+                                let trimmed = safe.trim();
+                                (!trimmed.is_empty()).then(|| truncate_inline(trimmed, 140))
+                            });
+                        redacted_tool = Some((safe_tool_name.clone(), summary_opt.clone()));
+                        let event_text = match summary_opt.as_deref() {
+                            Some(t) => format!("{safe_tool_name} → {t}"),
+                            None => format!("{safe_tool_name} 完成"),
                         };
                         if collector.recent_tool_events.len() >= MAX_RECENT_LIVE_TOOL_EVENTS {
                             collector.recent_tool_events.pop_front();
                         }
                         collector.recent_tool_events.push_back(AcpLiveTurnToolEvent {
                             kind: "tool_result".to_string(),
-                            tool_name: Some(tool_name.clone()),
+                            tool_name: Some(safe_tool_name.clone()),
                             text: event_text,
-                            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                            time: now_hms.clone(),
                         });
+                        let settled_status = if status.as_deref().is_some_and(|s| {
+                            matches!(
+                                s.trim().to_ascii_lowercase().as_str(),
+                                "error"
+                                    | "failed"
+                                    | "rejected"
+                                    | "denied"
+                                    | "cancelled"
+                                    | "canceled"
+                                    | "aborted"
+                                    | "interrupted"
+                                    | "timed_out"
+                                    | "timeout"
+                            )
+                        }) {
+                            "error"
+                        } else {
+                            "done"
+                        };
+                        let mut matched = false;
+                        if let Some(id) = tc_id {
+                            if let Some(call) =
+                                collector.tool_calls.iter_mut().rev().find(|c| c.id == id)
+                            {
+                                if (call.tool_name == "tool" || call.tool_name == id)
+                                    && safe_tool_name != "tool"
+                                    && safe_tool_name != id
+                                {
+                                    call.tool_name = safe_tool_name.clone();
+                                }
+                                call.status = settled_status.to_string();
+                                if summary_opt.is_some() {
+                                    call.summary = summary_opt.clone();
+                                }
+                                call.time = Some(now_hms.clone());
+                                matched = true;
+                            }
+                        }
+                        if !matched {
+                            for call in collector.tool_calls.iter_mut().rev() {
+                                if call.tool_name == safe_tool_name && call.status == "running" {
+                                    call.status = settled_status.to_string();
+                                    if summary_opt.is_some() {
+                                        call.summary = summary_opt.clone();
+                                    }
+                                    call.time = Some(now_hms.clone());
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !matched && collector.tool_calls.len() < MAX_COLLECTED_TOOL_LOGS {
+                            collector.tool_calls.push(ToolCallSummary {
+                                id: tc_id
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("tc-r-{}", collector.tool_calls.len() + 1)),
+                                tool_name: safe_tool_name,
+                                target: None,
+                                status: settled_status.to_string(),
+                                summary: summary_opt,
+                                duration_ms: None,
+                                time: Some(now_hms),
+                            });
+                        }
                     }
                     if collector.tool_logs.len() < MAX_COLLECTED_TOOL_LOGS {
                         let status_part = status
@@ -5820,9 +6081,16 @@ async fn handle_session_update(
                 }
                 _ => {}
             }
-            (collector.author.clone(), sep, safe_delta, true)
+            (
+                collector.author.clone(),
+                sep,
+                safe_delta,
+                true,
+                suppress_update,
+                redacted_tool,
+            )
         } else {
-            (None, None, None, false)
+            (None, None, None, false, false, None)
         }
     };
 
@@ -5892,13 +6160,26 @@ async fn handle_session_update(
                     "autoReview": auto_review,
                 }));
             }
+            if suppress_session_update {
+                if let Some(activity) = extra_tool_activity {
+                    events.emit_json("acp:tool_activity", activity);
+                }
+                return;
+            }
+            let (emit_tool_name, emit_text) = match redacted_tool_update {
+                Some((safe_name, safe_txt)) => (safe_name, safe_txt),
+                None => (
+                    security::redact_secrets(&tool_name).redacted_text,
+                    text.map(|t| security::redact_secrets(&t).redacted_text),
+                ),
+            };
             AcpSessionUpdateEvent {
                 session_id: session_id.to_string(),
                 thread_id: thread_id.to_string(),
                 engine,
                 kind: "tool_call".to_string(),
-                text,
-                tool_name: Some(tool_name),
+                text: emit_text,
+                tool_name: Some(emit_tool_name),
                 status,
                 author,
                 metrics: None,
@@ -5932,13 +6213,26 @@ async fn handle_session_update(
                     "autoReview": auto_review,
                 }));
             }
+            if suppress_session_update {
+                if let Some(activity) = extra_tool_activity {
+                    events.emit_json("acp:tool_activity", activity);
+                }
+                return;
+            }
+            let (emit_tool_name, emit_text) = match redacted_tool_update {
+                Some((safe_name, safe_txt)) => (safe_name, safe_txt),
+                None => (
+                    security::redact_secrets(&tool_name).redacted_text,
+                    text.map(|t| security::redact_secrets(&t).redacted_text),
+                ),
+            };
             AcpSessionUpdateEvent {
                 session_id: session_id.to_string(),
                 thread_id: thread_id.to_string(),
                 engine,
                 kind: "tool_result".to_string(),
-                text,
-                tool_name: Some(tool_name),
+                text: emit_text,
+                tool_name: Some(emit_tool_name),
                 status,
                 author,
                 metrics: None,

@@ -7,7 +7,7 @@ import {
   CircleMinus,
   LoaderCircle,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { CollapseRegion } from './motion/CollapseRegion';
 import '../styles/task-swarm-orca.css';
 
@@ -63,18 +63,18 @@ function statusLabel(status: NormalizedTaskStatus): string {
 
 function TaskStepIcon({ status }: { status: NormalizedTaskStatus }) {
   if (status === 'done') {
-    return <CircleCheck size={14} strokeWidth={1.75} trigger="none" />;
+    return <CircleCheck size={14} strokeWidth={1.75} />;
   }
   if (status === 'in_progress') {
-    return <LoaderCircle size={14} strokeWidth={1.85} trigger="none" className="tcb-spin" />;
+    return <LoaderCircle size={14} strokeWidth={1.85} className="tcb-spin" />;
   }
   if (status === 'failed') {
-    return <CircleAlert size={14} strokeWidth={1.75} trigger="none" />;
+    return <CircleAlert size={14} strokeWidth={1.75} />;
   }
   if (status === 'skipped') {
-    return <CircleMinus size={14} strokeWidth={1.6} trigger="none" />;
+    return <CircleMinus size={14} strokeWidth={1.6} />;
   }
-  return <Circle size={13} strokeWidth={1.6} trigger="none" />;
+  return <Circle size={13} strokeWidth={1.6} />;
 }
 
 export const TaskChecklistBar = React.memo(function TaskChecklistBar({
@@ -168,11 +168,11 @@ export const TaskChecklistBar = React.memo(function TaskChecklistBar({
         >
           <span className={`tcb-status-dot tone-${summary.tone}`} aria-hidden="true">
             {summary.tone === 'active' ? (
-              <LoaderCircle size={13} strokeWidth={1.9} trigger="none" className="tcb-spin" />
+              <LoaderCircle size={13} strokeWidth={1.9} className="tcb-spin" />
             ) : summary.tone === 'done' ? (
-              <CircleCheck size={13} strokeWidth={1.85} trigger="none" />
+              <CircleCheck size={13} strokeWidth={1.85} />
             ) : summary.tone === 'failed' ? (
-              <CircleAlert size={13} strokeWidth={1.85} trigger="none" />
+              <CircleAlert size={13} strokeWidth={1.85} />
             ) : (
               <span className="tcb-idle-ring" />
             )}
@@ -220,7 +220,7 @@ export const TaskChecklistBar = React.memo(function TaskChecklistBar({
             </span>
 
             <span className={`tcb-chevron ${expanded ? 'open' : ''}`} aria-hidden="true">
-              <ChevronDown size={13} strokeWidth={1.7} trigger="none" />
+              <ChevronDown size={13} strokeWidth={1.7} />
             </span>
           </span>
         </button>
@@ -233,7 +233,7 @@ export const TaskChecklistBar = React.memo(function TaskChecklistBar({
             aria-label="隐藏任务清单"
             onClick={onDismiss}
           >
-            <X size={12} strokeWidth={1.7} trigger="none" />
+            <X size={12} strokeWidth={1.7} />
           </button>
         )}
       </div>

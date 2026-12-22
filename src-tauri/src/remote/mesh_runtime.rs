@@ -3120,38 +3120,42 @@ impl MeshRuntime {
                     None,
                 )
                 .await?;
-            let preview = resp
-                .text
+            let clean_reply = crate::acp::sanitize::sanitize_assistant_text(&resp.text);
+            let preview = clean_reply
                 .lines()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("completed")
                 .trim();
             (
                 truncate_utf8_preview(preview, 200),
-                resp.text,
+                clean_reply,
                 true,
             )
         };
 
         let ran_at = chrono::Utc::now().to_rfc3339();
-        let _ = self.store.append_stream_item(
-            &thread_id,
-            StreamItem::Assistant {
-                id: format!("a-bot-{}", &uuid::Uuid::new_v4().to_string()[..8]),
-                engine: engine_id,
-                author: Some(bot.name.clone()),
-                badge: Some(format!("远端 · {}", bot.host_node_name)),
-                time: now_hhmm,
-                text: reply_text.clone(),
-                thought: None,
-                thought_sec: None,
-                artifact_id: None,
-                artifact_ids: None,
-                memory_refs: None,
-                memory_write: None,
-                metrics: None,
-            },
-        );
+        let clean_reply_text = crate::acp::sanitize::sanitize_assistant_text(&reply_text);
+        if !clean_reply_text.trim().is_empty() {
+            let _ = self.store.append_stream_item(
+                &thread_id,
+                StreamItem::Assistant {
+                    id: format!("a-bot-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                    engine: engine_id,
+                    author: Some(bot.name.clone()),
+                    badge: Some(format!("远端 · {}", bot.host_node_name)),
+                    time: now_hhmm,
+                    text: clean_reply_text,
+                    thought: None,
+                    thought_sec: None,
+                    tool_calls: None,
+                    artifact_id: None,
+                    artifact_ids: None,
+                    memory_refs: None,
+                    memory_write: None,
+                    metrics: None,
+                },
+            );
+        }
 
         // Record SharedBotEvent in the causal sync log
         {
@@ -3270,11 +3274,6 @@ impl MeshRuntime {
             bots.into_iter()
                 .find(|b| b.thread_id.as_deref() == Some(req.thread_id.as_str()))
         }?;
-
-        // Native Bots (e.g. `@keel`) always run locally on this workstation.
-        if matched.is_native || matched.id == crate::mascot::NATIVE_MASCOT_BOT_ID {
-            return None;
-        }
 
         if self.is_remote_host(&matched.host_node_id) {
             // Defense-in-depth: if the Bot's `host_node_id` doesn't exist in `mesh_node_certs`
@@ -4006,6 +4005,18 @@ impl MeshRuntime {
         };
 
         let clean_text = crate::acp::sanitize::sanitize_assistant_text(&outcome.text);
+        let safe_thought = outcome.thought.and_then(|t| {
+            let redacted = crate::security::redact_secrets(&t).redacted_text;
+            let trimmed = redacted.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() == redacted.len() {
+                Some(redacted)
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
+        let has_thought = safe_thought.is_some();
         let assistant_item = StreamItem::Assistant {
             id: format!("a-{}", uuid::Uuid::new_v4()),
             engine,
@@ -4013,8 +4024,9 @@ impl MeshRuntime {
             badge: Some(format!("远端 · {}", bot.host_node_name)),
             time: chrono::Local::now().format("%H:%M").to_string(),
             text: clean_text.clone(),
-            thought: outcome.thought,
+            thought: safe_thought,
             thought_sec: None,
+            tool_calls: None,
             artifact_id: None,
             artifact_ids: None,
             memory_refs: None,
@@ -4022,7 +4034,7 @@ impl MeshRuntime {
             metrics: Some(metrics),
         };
 
-        if !clean_text.trim().is_empty() {
+        if !clean_text.trim().is_empty() || has_thought {
             let _ = self
                 .store
                 .append_stream_item(&req.thread_id, assistant_item.clone());
@@ -4084,6 +4096,7 @@ impl MeshRuntime {
             is_simulated: false,
             injected_memory_count: 0,
             acp_session_id: outcome.acp_session_id,
+            cancelled: false,
         })
     }
 

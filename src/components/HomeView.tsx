@@ -19,7 +19,7 @@ import {
   Smartphone,
   User,
   Waypoints,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { m } from 'motion/react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
 import { openExternalUrl } from '../lib/ipc';
@@ -33,10 +33,8 @@ import type {
   SharedBotRecord,
   ThreadFlagsRecord,
 } from '../types/ipc';
-import { KeelDinoAvatar } from './KeelDinoAvatar';
-import { KeelMascotSvg } from './KeelMascotPet';
+import { EntityMonogram } from './EntityMonogram';
 import { EngineLogo, VendorLogo } from './VendorLogo';
-import { isNativeMascotBot } from '../lib/mascotIpc';
 
 export interface HomeViewProps {
   account: AccountStateSnapshot | null;
@@ -134,12 +132,12 @@ function deviceIcon(role?: string | null, os?: string | null) {
   const osLower = (os ?? '').toLowerCase();
   const roleLower = (role ?? '').toLowerCase();
   if (osLower.includes('ios') || osLower.includes('iphone') || roleLower === 'mobile') {
-    return <Smartphone size={14} strokeWidth={1.6} trigger="none" />;
+    return <Smartphone size={14} strokeWidth={1.6} />;
   }
   if (roleLower === 'super_node' || roleLower === 'server' || osLower.includes('linux')) {
-    return <Server size={14} strokeWidth={1.6} trigger="none" />;
+    return <Server size={14} strokeWidth={1.6} />;
   }
-  return <Laptop size={14} strokeWidth={1.6} trigger="none" />;
+  return <Laptop size={14} strokeWidth={1.6} />;
 }
 
 function botStatusLabel(status: string): { text: string; tone: 'ok' | 'warn' | 'muted' } {
@@ -261,15 +259,15 @@ export function HomeView({
               className="hv-action-btn primary"
               onClick={() => onStartNewChat(GLOBAL_SPACE_ID)}
             >
-              <Plus size={14} strokeWidth={1.8} trigger="none" />
+              <Plus size={14} strokeWidth={1.8} />
               <span>新对话</span>
             </button>
             <button type="button" className="hv-action-btn" onClick={onOpenRepoModal}>
-              <FolderOpen size={14} strokeWidth={1.6} trigger="none" />
+              <FolderOpen size={14} strokeWidth={1.6} />
               <span>打开项目</span>
             </button>
             <button type="button" className="hv-action-btn" onClick={onOpenMesh}>
-              <Waypoints size={14} strokeWidth={1.6} trigger="none" />
+              <Waypoints size={14} strokeWidth={1.6} />
               <span>设备网格</span>
             </button>
             <button
@@ -278,7 +276,7 @@ export function HomeView({
               onClick={handleOpenPortal}
               title={`打开 ${portalUrl}`}
             >
-              <ExternalLink size={14} strokeWidth={1.6} trigger="none" />
+              <ExternalLink size={14} strokeWidth={1.6} />
               <span>官网主页</span>
             </button>
           </div>
@@ -290,7 +288,7 @@ export function HomeView({
             <>
               <div className="hv-account-left">
                 <span className="hv-account-icon-box" aria-hidden="true">
-                  <LoaderCircle className="run-icon" size={18} strokeWidth={1.7} trigger="none" />
+                  <LoaderCircle className="run-icon" size={18} strokeWidth={1.7} />
                 </span>
                 <div className="hv-account-meta">
                   <div className="hv-account-title-row">
@@ -309,7 +307,7 @@ export function HomeView({
                     className="btn secondary sm"
                     onClick={handleReopenOAuthUrl}
                   >
-                    <ExternalLink size={13} strokeWidth={1.6} trigger="none" />
+                    <ExternalLink size={13} strokeWidth={1.6} />
                     <span>重新打开浏览器链接</span>
                   </button>
                 )}
@@ -360,7 +358,6 @@ export function HomeView({
                     size={13}
                     strokeWidth={1.6}
                     className={accountBusy ? 'run-icon' : undefined}
-                    trigger="none"
                   />
                   <span>同步设备</span>
                 </button>
@@ -369,7 +366,7 @@ export function HomeView({
                   className="btn secondary sm"
                   onClick={onOpenAccountSettings}
                 >
-                  <ShieldCheck size={13} strokeWidth={1.6} trigger="none" />
+                  <ShieldCheck size={13} strokeWidth={1.6} />
                   <span>账号与安全</span>
                 </button>
                 <button
@@ -378,7 +375,7 @@ export function HomeView({
                   disabled={accountBusy}
                   onClick={() => void onLogout()}
                 >
-                  <LogOut size={13} strokeWidth={1.6} trigger="none" />
+                  <LogOut size={13} strokeWidth={1.6} />
                   <span>退出登录</span>
                 </button>
               </div>
@@ -387,7 +384,7 @@ export function HomeView({
             <>
               <div className="hv-account-left">
                 <span className="hv-account-icon-box" aria-hidden="true">
-                  <User size={18} strokeWidth={1.6} trigger="none" />
+                  <User size={18} strokeWidth={1.6} />
                 </span>
                 <div className="hv-account-meta">
                   <div className="hv-account-title-row">
@@ -428,7 +425,7 @@ export function HomeView({
             <div className="hv-card-head">
               <div className="hv-card-title-wrap">
                 <span className="hv-card-icon" aria-hidden="true">
-                  <MessageSquare size={15} strokeWidth={1.6} trigger="none" />
+                  <MessageSquare size={15} strokeWidth={1.6} />
                 </span>
                 <h2 className="hv-card-title">最近对话</h2>
               </div>
@@ -437,7 +434,7 @@ export function HomeView({
                 className="hv-card-link"
                 onClick={() => onStartNewChat(GLOBAL_SPACE_ID)}
               >
-                <Plus size={12} strokeWidth={1.8} trigger="none" />
+                <Plus size={12} strokeWidth={1.8} />
                 <span>新建</span>
               </button>
             </div>
@@ -450,7 +447,7 @@ export function HomeView({
                   className="btn secondary xs"
                   onClick={() => onStartNewChat(GLOBAL_SPACE_ID)}
                 >
-                  <Plus size={12} strokeWidth={1.8} trigger="none" />
+                  <Plus size={12} strokeWidth={1.8} />
                   <span>开始第一条对话</span>
                 </button>
               </div>
@@ -474,7 +471,7 @@ export function HomeView({
                         {eng ? (
                           <EngineLogo engine={eng} size={15} />
                         ) : (
-                          <MessageSquare size={14} strokeWidth={1.6} trigger="none" />
+                          <MessageSquare size={14} strokeWidth={1.6} />
                         )}
                       </span>
                       <span className="hv-row-main">
@@ -494,13 +491,13 @@ export function HomeView({
             <div className="hv-card-head">
               <div className="hv-card-title-wrap">
                 <span className="hv-card-icon" aria-hidden="true">
-                  <FolderOpen size={15} strokeWidth={1.6} trigger="none" />
+                  <FolderOpen size={15} strokeWidth={1.6} />
                 </span>
                 <h2 className="hv-card-title">项目工作区</h2>
                 {repos.length > 0 && <span className="ha-pill">{repos.length}</span>}
               </div>
               <button type="button" className="hv-card-link" onClick={onOpenRepoModal}>
-                <FolderPlus size={13} strokeWidth={1.6} trigger="none" />
+                <FolderPlus size={13} strokeWidth={1.6} />
                 <span>添加项目</span>
               </button>
             </div>
@@ -513,7 +510,7 @@ export function HomeView({
                   className="btn secondary xs"
                   onClick={onOpenRepoModal}
                 >
-                  <FolderPlus size={12} strokeWidth={1.6} trigger="none" />
+                  <FolderPlus size={12} strokeWidth={1.6} />
                   <span>添加本地项目</span>
                 </button>
               </div>
@@ -555,7 +552,7 @@ export function HomeView({
                         className="hv-row-cta"
                         onClick={() => onStartNewChat(repo.id)}
                       >
-                        <Plus size={11} strokeWidth={2} trigger="none" />
+                        <Plus size={11} strokeWidth={2} />
                         <span>新对话</span>
                       </button>
                     </div>
@@ -570,13 +567,13 @@ export function HomeView({
             <div className="hv-card-head">
               <div className="hv-card-title-wrap">
                 <span className="hv-card-icon" aria-hidden="true">
-                  <Waypoints size={15} strokeWidth={1.6} trigger="none" />
+                  <Waypoints size={15} strokeWidth={1.6} />
                 </span>
                 <h2 className="hv-card-title">Personal Mesh 与账号设备</h2>
               </div>
               <button type="button" className="hv-card-link" onClick={onOpenMesh}>
                 <span>打开网格</span>
-                <ArrowUpRight size={12} strokeWidth={1.7} trigger="none" />
+                <ArrowUpRight size={12} strokeWidth={1.7} />
               </button>
             </div>
 
@@ -620,7 +617,7 @@ export function HomeView({
 
             <div className="hv-vault-bar">
               <div className="hv-vault-copy">
-                <Lock size={14} strokeWidth={1.6} trigger="none" />
+                <Lock size={14} strokeWidth={1.6} />
                 <span>
                   {vaultMeta
                     ? `恢复保险库已备份 · ${vaultMeta.meshFingerprint}`
@@ -642,13 +639,13 @@ export function HomeView({
             <div className="hv-card-head">
               <div className="hv-card-title-wrap">
                 <span className="hv-card-icon" aria-hidden="true">
-                  <BotMessageSquare size={15} strokeWidth={1.6} trigger="none" />
+                  <BotMessageSquare size={15} strokeWidth={1.6} />
                 </span>
                 <h2 className="hv-card-title">共享 Bot 与常用入口</h2>
               </div>
               <button type="button" className="hv-card-link" onClick={onOpenBots}>
                 <span>全部 Bot</span>
-                <ArrowUpRight size={12} strokeWidth={1.7} trigger="none" />
+                <ArrowUpRight size={12} strokeWidth={1.7} />
               </button>
             </div>
 
@@ -676,18 +673,20 @@ export function HomeView({
                       }}
                     >
                       <span className="hv-card-icon" aria-hidden="true">
-                        {isNativeMascotBot(bot) ? (
-                          <KeelMascotSvg size={18} />
-                        ) : (
-                          <KeelDinoAvatar
-                            seed={bot.id || bot.name}
-                            size={18}
-                            state={isWorking ? 'working' : 'idle'}
-                          />
-                        )}
+                        <EntityMonogram
+                          seed={bot.id || bot.name}
+                          label={bot.handle || bot.name}
+                          isSupervisor={Boolean(bot.isSupervisor)}
+                          size={20}
+                        />
                       </span>
                       <span className="hv-row-main">
-                        <span className="hv-row-title">{bot.name}</span>
+                        <span className="hv-row-title-line">
+                          <span className="hv-row-title">{bot.name}</span>
+                          {bot.isSupervisor && (
+                            <span className="em-supervisor-tag">主管</span>
+                          )}
+                        </span>
                         <span className="hv-row-sub">
                           {bot.handle} · {bot.hostNodeName || '本机'}
                         </span>
@@ -704,7 +703,7 @@ export function HomeView({
                         }`}
                       >
                         {isWorking && (
-                          <LoaderCircle size={10} strokeWidth={2} className="run-icon" trigger="none" />
+                          <LoaderCircle size={10} strokeWidth={2} className="run-icon" />
                         )}
                         <span>{st.text}</span>
                       </span>
@@ -716,15 +715,15 @@ export function HomeView({
 
             <div className="hv-shortcuts">
               <button type="button" className="hv-shortcut-tile" onClick={onOpenBots}>
-                <BotMessageSquare size={14} strokeWidth={1.6} trigger="none" />
+                <BotMessageSquare size={14} strokeWidth={1.6} />
                 <span>共享 Bot</span>
               </button>
               <button type="button" className="hv-shortcut-tile" onClick={onOpenExtensions}>
-                <Blocks size={14} strokeWidth={1.6} trigger="none" />
+                <Blocks size={14} strokeWidth={1.6} />
                 <span>扩展接入</span>
               </button>
               <button type="button" className="hv-shortcut-tile" onClick={onOpenSettings}>
-                <Sliders size={14} strokeWidth={1.6} trigger="none" />
+                <Sliders size={14} strokeWidth={1.6} />
                 <span>偏好设置</span>
               </button>
             </div>

@@ -20,7 +20,7 @@ import {
   Trash,
   UserRound,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { ipc } from '../lib/ipc';
 import {
@@ -29,7 +29,7 @@ import {
   isLightweightTodoActivity,
   isLongDelegatedActivityBody,
   isPendingDecisionTodo,
-  resolveTodoActorAvatar,
+  resolveTodoActorMonogram,
   sortBotTodos,
   summarizeBotTodos,
   type TodoBotScopeFilter,
@@ -45,8 +45,7 @@ import type {
   StructuredQuestionAnswer,
 } from '../types/ipc';
 import { AskQuestionsCard } from './AskQuestionsCard';
-import { KeelDinoAvatar } from './KeelDinoAvatar';
-import { KeelMascotSvg } from './KeelMascotPet';
+import { EntityMonogram } from './EntityMonogram';
 import { MarkdownContent } from './MarkdownContent';
 import '../styles/bot-todo-orca.css';
 
@@ -111,18 +110,18 @@ export function getBotTodoStatusMeta(status: string) {
 
 function StatusIcon({ status, size = 13 }: { status: string; size?: number }) {
   if (status === 'done') {
-    return <CircleCheck size={size} strokeWidth={1.8} className="bt-ico-ok" trigger="none" />;
+    return <CircleCheck size={size} strokeWidth={1.8} className="bt-ico-ok" />;
   }
   if (status === 'waiting') {
-    return <Clock size={size} strokeWidth={1.8} className="bt-ico-warn" trigger="none" />;
+    return <Clock size={size} strokeWidth={1.8} className="bt-ico-warn" />;
   }
   if (status === 'in_progress') {
-    return <CircleDot size={size} strokeWidth={1.8} className="bt-ico-accent" trigger="none" />;
+    return <CircleDot size={size} strokeWidth={1.8} className="bt-ico-accent" />;
   }
   if (status === 'cancelled') {
-    return <CircleStop size={size} strokeWidth={1.7} className="bt-ico-muted" trigger="none" />;
+    return <CircleStop size={size} strokeWidth={1.7} className="bt-ico-muted" />;
   }
-  return <CircleDot size={size} strokeWidth={1.6} className="bt-ico-muted" trigger="none" />;
+  return <CircleDot size={size} strokeWidth={1.6} className="bt-ico-muted" />;
 }
 
 function formatClockTime(iso?: string | null): string {
@@ -218,7 +217,7 @@ const TodoActorAvatar = React.memo(function TodoActorAvatar({
 }) {
   const desc = useMemo(
     () =>
-      resolveTodoActorAvatar({
+      resolveTodoActorMonogram({
         actorKind,
         actorId,
         actorHandle,
@@ -238,7 +237,7 @@ const TodoActorAvatar = React.memo(function TodoActorAvatar({
   if (desc.kind === 'user') {
     return (
       <span className="bt-avatar bt-avatar-user" style={style} aria-hidden="true">
-        <UserRound size={Math.max(11, size - 8)} strokeWidth={1.85} trigger="none" />
+        <UserRound size={Math.max(11, size - 8)} strokeWidth={1.85} />
       </span>
     );
   }
@@ -246,22 +245,19 @@ const TodoActorAvatar = React.memo(function TodoActorAvatar({
   if (desc.kind === 'system') {
     return (
       <span className="bt-avatar bt-avatar-system" style={style} aria-hidden="true">
-        <GitFork size={Math.max(11, size - 9)} strokeWidth={1.8} trigger="none" />
-      </span>
-    );
-  }
-
-  if (desc.kind === 'native_bot') {
-    return (
-      <span className="bt-avatar bt-avatar-bot" style={style} aria-hidden="true">
-        <KeelMascotSvg size={Math.max(14, size - 4)} />
+        <GitFork size={Math.max(11, size - 9)} strokeWidth={1.8} />
       </span>
     );
   }
 
   return (
     <span className="bt-avatar bt-avatar-bot" style={style} aria-hidden="true">
-      <KeelDinoAvatar seed={desc.seed} size={Math.max(16, size - 2)} state="idle" />
+      <EntityMonogram
+        seed={desc.seed}
+        label={desc.label}
+        isSupervisor={desc.isSupervisor}
+        size={size}
+      />
     </span>
   );
 });
@@ -409,13 +405,13 @@ const TodoActivityRow = React.memo(function TodoActivityRow({
               }
               onClick={() => onOpenSubtask(act.childThreadId!)}
             >
-              <GitFork size={11} strokeWidth={1.6} trigger="none" />
+              <GitFork size={11} strokeWidth={1.6} />
               <span>
                 {linkedSubtask
                   ? `查看子任务 · @${linkedSubtask.slug.replace(/^@/, '')}`
                   : '查看子任务'}
               </span>
-              <ArrowUpRight size={10} strokeWidth={1.7} trigger="none" />
+              <ArrowUpRight size={10} strokeWidth={1.7} />
             </button>
           )}
           {canExpand && (
@@ -772,12 +768,12 @@ export function BotTodoStagePanel({
             className="bt-back-btn"
             onClick={() => onSelectTodo(null)}
           >
-            <ChevronLeft size={14} strokeWidth={1.7} trigger="none" />
+            <ChevronLeft size={14} strokeWidth={1.7} />
             <span>列表</span>
           </button>
         </div>
         <div className="bt-empty-state">
-          <CircleAlert size={20} strokeWidth={1.6} className="bt-ico-muted" trigger="none" />
+          <CircleAlert size={20} strokeWidth={1.6} className="bt-ico-muted" />
           <div className="bt-empty-title">未找到事项 #{missingRef}</div>
           <div className="bt-empty-sub">该事项可能已被删除，或编号无效。</div>
           <button
@@ -810,7 +806,7 @@ export function BotTodoStagePanel({
             className="bt-back-btn"
             onClick={() => onSelectTodo(null)}
           >
-            <ChevronLeft size={14} strokeWidth={1.7} trigger="none" />
+            <ChevronLeft size={14} strokeWidth={1.7} />
             <span>列表</span>
           </button>
 
@@ -841,7 +837,7 @@ export function BotTodoStagePanel({
                   aria-label={`删除事项 #${todo.seq}`}
                   onClick={() => setConfirmDelete(true)}
                 >
-                  <Trash size={13} strokeWidth={1.6} trigger="none" />
+                  <Trash size={13} strokeWidth={1.6} />
                 </button>
               )}
             </div>
@@ -850,7 +846,7 @@ export function BotTodoStagePanel({
 
         {loadingDetail && !todo ? (
           <div className="bt-empty-state">
-            <LoaderCircle size={18} strokeWidth={1.7} className="spin" trigger="none" />
+            <LoaderCircle size={18} strokeWidth={1.7} className="spin" />
             <div className="bt-empty-sub">正在加载事项详情…</div>
           </div>
         ) : todo ? (
@@ -874,7 +870,7 @@ export function BotTodoStagePanel({
                     >
                       <StatusIcon status={todo.status} size={13} />
                       <span>{statusMeta?.label}</span>
-                      <ChevronDown size={11} strokeWidth={1.8} trigger="none" />
+                      <ChevronDown size={11} strokeWidth={1.8} />
                     </button>
 
                     {statusMenuOpen && (
@@ -899,7 +895,7 @@ export function BotTodoStagePanel({
 
                   {isPendingDecisionTodo(todo) && (
                     <span className="bt-decision-badge">
-                      <MessageCircleQuestion size={11} strokeWidth={1.8} trigger="none" />
+                      <MessageCircleQuestion size={11} strokeWidth={1.8} />
                       <span>待拍板</span>
                     </span>
                   )}
@@ -940,9 +936,9 @@ export function BotTodoStagePanel({
                       className="bt-thread-link"
                       onClick={() => onOpenThread(todo.threadId)}
                     >
-                      <MessageSquare size={12} strokeWidth={1.65} trigger="none" />
+                      <MessageSquare size={12} strokeWidth={1.65} />
                       <span>{todo.threadTitle || '主聊天'}</span>
-                      <ArrowUpRight size={11} strokeWidth={1.7} trigger="none" />
+                      <ArrowUpRight size={11} strokeWidth={1.7} />
                     </button>
                   ) : (
                     <span className="bt-meta-plain">{todo.threadTitle || '主聊天'}</span>
@@ -977,10 +973,10 @@ export function BotTodoStagePanel({
                           onClick={() => onOpenSubtask?.(st.childThreadId)}
                         >
                           <span className={`bt-subtask-dot tone-${st.status}`} aria-hidden="true" />
-                          <GitFork size={11} strokeWidth={1.6} trigger="none" />
+                          <GitFork size={11} strokeWidth={1.6} />
                           <span className="mono">@{st.slug.replace(/^@/, '')}</span>
                           <span className="bt-subtask-pill-st">{subtaskStatusLabel(st.status)}</span>
-                          <ArrowUpRight size={10} strokeWidth={1.7} trigger="none" />
+                          <ArrowUpRight size={10} strokeWidth={1.7} />
                         </button>
                       ))}
                     </div>
@@ -1060,7 +1056,7 @@ export function BotTodoStagePanel({
                         disabled={navTodos.length <= 1}
                         onClick={() => handleStepTodo(-1)}
                       >
-                        <ChevronUp size={13} strokeWidth={1.7} trigger="none" />
+                        <ChevronUp size={13} strokeWidth={1.7} />
                       </button>
                       <button
                         type="button"
@@ -1070,7 +1066,7 @@ export function BotTodoStagePanel({
                         disabled={navTodos.length <= 1}
                         onClick={() => handleStepTodo(1)}
                       >
-                        <ChevronDown size={13} strokeWidth={1.7} trigger="none" />
+                        <ChevronDown size={13} strokeWidth={1.7} />
                       </button>
                     </div>
                   )}
@@ -1093,9 +1089,9 @@ export function BotTodoStagePanel({
                     onClick={() => setSilentComment((v) => !v)}
                   >
                     {silentComment ? (
-                      <BellOff size={13} strokeWidth={1.75} trigger="none" />
+                      <BellOff size={13} strokeWidth={1.75} />
                     ) : (
-                      <Bell size={13} strokeWidth={1.75} trigger="none" />
+                      <Bell size={13} strokeWidth={1.75} />
                     )}
                   </button>
 
@@ -1111,7 +1107,7 @@ export function BotTodoStagePanel({
                     aria-label="发送评论"
                     onClick={() => void handleCommentSubmit()}
                   >
-                    <ArrowUp size={13} strokeWidth={2} trigger="none" />
+                    <ArrowUp size={13} strokeWidth={2} />
                   </button>
                 </div>
               </div>
@@ -1185,12 +1181,12 @@ export function BotTodoStagePanel({
         >
           {createOpen ? (
             <>
-              <X size={12} strokeWidth={1.7} trigger="none" />
+              <X size={12} strokeWidth={1.7} />
               <span>收起</span>
             </>
           ) : (
             <>
-              <Plus size={12} strokeWidth={1.7} trigger="none" />
+              <Plus size={12} strokeWidth={1.7} />
               <span>新建</span>
             </>
           )}
@@ -1278,12 +1274,12 @@ export function BotTodoStagePanel({
       <div className="bt-list-scroll">
         {loadingList && filteredTodos.length === 0 ? (
           <div className="bt-empty-state">
-            <LoaderCircle size={16} strokeWidth={1.7} className="spin" trigger="none" />
+            <LoaderCircle size={16} strokeWidth={1.7} className="spin" />
             <div className="bt-empty-sub">正在加载事项…</div>
           </div>
         ) : filteredTodos.length === 0 ? (
           <div className="bt-empty-state">
-            <CircleCheck size={20} strokeWidth={1.5} className="bt-ico-muted" trigger="none" />
+            <CircleCheck size={20} strokeWidth={1.5} className="bt-ico-muted" />
             <div className="bt-empty-title">
               {statusFilter === 'decision' ? '当前没有待拍板事项' : '暂无事项'}
             </div>
@@ -1361,7 +1357,7 @@ export function BotTodoStagePanel({
                     )}
                     {item.linkedSubtasks && item.linkedSubtasks.length > 0 && (
                       <span className="bt-list-subcount mono">
-                        <GitFork size={10} strokeWidth={1.6} trigger="none" />
+                        <GitFork size={10} strokeWidth={1.6} />
                         {item.linkedSubtasks.length}
                       </span>
                     )}

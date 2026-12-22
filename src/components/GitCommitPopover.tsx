@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpFromLine,
-  BroomSparkles,
+  Sparkles,
   Check,
   CircleAlert,
   CircleCheck,
@@ -14,10 +14,9 @@ import {
   Plus,
   RotateCw,
   Search,
-  Sparkles,
   Trash,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useImeGuard } from '../lib/ime';
 import { FAST_EXIT, SPRING_POPOVER } from '../lib/motion';
@@ -571,7 +570,7 @@ export function GitCommitPopover({
       {/* Header */}
       <div className="gdo-git-head">
         <div className="gdo-git-head-ident">
-          <GitBranch size={15} strokeWidth={1.65} color="var(--ink-secondary)" trigger="none" />
+          <GitBranch size={15} strokeWidth={1.65} color="var(--ink-secondary)" />
           <span className="gdo-git-head-title">{repoName || 'Git 工作区'}</span>
           <span className="gdo-git-head-branch" title={currentBranch}>
             {currentBranch || 'main'}
@@ -591,7 +590,6 @@ export function GitCommitPopover({
                 size={13}
                 strokeWidth={1.6}
                 className={refreshing || loading ? 'gdo-spin' : undefined}
-                trigger="none"
               />
             </button>
           )}
@@ -602,7 +600,7 @@ export function GitCommitPopover({
             aria-label="关闭 Git 面板"
             onClick={onClose}
           >
-            <X size={14} strokeWidth={1.6} trigger="none" />
+            <X size={14} strokeWidth={1.6} />
           </button>
         </div>
       </div>
@@ -616,19 +614,19 @@ export function GitCommitPopover({
                 id: 'commit',
                 label: '提交',
                 sub: totalChanged > 0 ? String(totalChanged) : undefined,
-                icon: <GitCommit size={12} strokeWidth={1.65} trigger="none" />,
+                icon: <GitCommit size={12} strokeWidth={1.65} />,
               },
               {
                 id: 'branch',
                 label: '分支',
                 sub: normalizedBranches.length > 0 ? String(normalizedBranches.length) : undefined,
-                icon: <GitBranch size={12} strokeWidth={1.65} trigger="none" />,
+                icon: <GitBranch size={12} strokeWidth={1.65} />,
               },
               {
                 id: 'worktrees',
                 label: '工作树',
                 sub: normalizedWorktrees.length > 0 ? String(normalizedWorktrees.length) : undefined,
-                icon: <FolderGit size={12} strokeWidth={1.65} trigger="none" />,
+                icon: <FolderGit size={12} strokeWidth={1.65} />,
               },
             ] as const
           ).map((tab) => {
@@ -659,14 +657,14 @@ export function GitCommitPopover({
       <div className="gdo-git-body">
         {errorMsg && (
           <div className="gdo-git-error" role="alert">
-            <CircleAlert size={14} strokeWidth={1.65} style={{ flexShrink: 0, marginTop: 1 }} trigger="none" />
+            <CircleAlert size={14} strokeWidth={1.65} style={{ flexShrink: 0, marginTop: 1 }} />
             <span>{errorMsg}</span>
           </div>
         )}
 
         {okBanner && (
           <div className="gdo-git-banner-ok" role="status">
-            <CircleCheck size={14} strokeWidth={1.65} style={{ flexShrink: 0 }} trigger="none" />
+            <CircleCheck size={14} strokeWidth={1.65} style={{ flexShrink: 0 }} />
             <span>{okBanner}</span>
           </div>
         )}
@@ -730,9 +728,9 @@ export function GitCommitPopover({
                   onClick={() => void handleGenerateMessage()}
                 >
                   {generatingMsg ? (
-                    <LoaderCircle size={12} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                    <LoaderCircle size={12} strokeWidth={1.7} className="gdo-spin" />
                   ) : (
-                    <Sparkles size={12} strokeWidth={1.7} trigger="none" />
+                    <Sparkles size={12} strokeWidth={1.7} />
                   )}
                   <span>{generatingMsg ? '生成中…' : 'AI 生成提交信息'}</span>
                 </button>
@@ -789,9 +787,9 @@ export function GitCommitPopover({
                 onClick={() => void handleExecuteCommit(false)}
               >
                 {committingMode === 'commit' ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                 ) : (
-                  <GitCommit size={13} strokeWidth={1.65} trigger="none" />
+                  <GitCommit size={13} strokeWidth={1.65} />
                 )}
                 <span>{committingMode === 'commit' ? '提交中…' : '提交'}</span>
               </button>
@@ -803,9 +801,9 @@ export function GitCommitPopover({
                 onClick={() => void handleExecuteCommit(true)}
               >
                 {committingMode === 'push' ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                 ) : (
-                  <ArrowUpFromLine size={13} strokeWidth={1.65} trigger="none" />
+                  <ArrowUpFromLine size={13} strokeWidth={1.65} />
                 )}
                 <span>{committingMode === 'push' ? '推送中…' : '提交并推送'}</span>
               </button>
@@ -818,7 +816,7 @@ export function GitCommitPopover({
           <>
             <div className="gdo-summary-card">
               <div className="gdo-branch-left">
-                <GitBranch size={14} strokeWidth={1.65} color="var(--accent-signal)" trigger="none" />
+                <GitBranch size={14} strokeWidth={1.65} color="var(--accent-signal)" />
                 <div className="gdo-branch-copy">
                   <span className="gdo-branch-name">{currentBranch || 'main'}</span>
                   <span className="gdo-branch-sub">当前检出分支</span>
@@ -833,7 +831,7 @@ export function GitCommitPopover({
 
             <div className="gdo-wt-toolbar">
               <div className="gdo-search-box" style={{ flex: 1 }}>
-                <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                <Search size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                 <input
                   type="text"
                   value={branchSearch}
@@ -852,7 +850,7 @@ export function GitCommitPopover({
                     aria-label="清空搜索"
                     onClick={() => setBranchSearch('')}
                   >
-                    <X size={11} strokeWidth={1.6} trigger="none" />
+                    <X size={11} strokeWidth={1.6} />
                   </button>
                 )}
               </div>
@@ -862,7 +860,7 @@ export function GitCommitPopover({
                 className="btn secondary sm"
                 onClick={() => setNewBranchOpen((v) => !v)}
               >
-                <GitBranchPlus size={13} strokeWidth={1.65} trigger="none" />
+                <GitBranchPlus size={13} strokeWidth={1.65} />
                 <span>新建分支</span>
               </button>
             </div>
@@ -906,9 +904,9 @@ export function GitCommitPopover({
                     disabled={!sanitizeBranchDraft(newBranchName) || busyBranch !== null || !onCreateBranch}
                   >
                     {busyBranch?.startsWith('create:') ? (
-                      <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                      <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                     ) : (
-                      <Plus size={11} strokeWidth={1.8} trigger="none" />
+                      <Plus size={11} strokeWidth={1.8} />
                     )}
                     <span>创建</span>
                   </button>
@@ -937,11 +935,11 @@ export function GitCommitPopover({
                     >
                       <div className="gdo-branch-left">
                         {isSwitching ? (
-                          <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                          <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                         ) : isCurrent ? (
-                          <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" trigger="none" />
+                          <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />
                         ) : (
-                          <GitBranch size={13} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+                          <GitBranch size={13} strokeWidth={1.6} color="var(--ink-muted)" />
                         )}
                         <div className="gdo-branch-copy">
                           <span className="gdo-branch-name">{b.name}</span>
@@ -974,7 +972,7 @@ export function GitCommitPopover({
                 className="btn secondary sm"
                 onClick={() => setNewWtOpen((v) => !v)}
               >
-                <Plus size={13} strokeWidth={1.7} trigger="none" />
+                <Plus size={13} strokeWidth={1.7} />
                 <span>新建隔离工作树</span>
               </button>
 
@@ -986,9 +984,9 @@ export function GitCommitPopover({
                 onClick={() => void handlePruneWorktrees()}
               >
                 {busyWtKey === 'prune' ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="gdo-spin" />
                 ) : (
-                  <BroomSparkles size={13} strokeWidth={1.6} trigger="none" />
+                  <Sparkles size={13} strokeWidth={1.6} />
                 )}
                 <span>清理过期 Worktree</span>
               </button>
@@ -1033,9 +1031,9 @@ export function GitCommitPopover({
                     disabled={!sanitizeBranchDraft(newWtBranch) || busyWtKey !== null || !onCreateWorktree}
                   >
                     {busyWtKey?.startsWith('create:') ? (
-                      <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                      <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                     ) : (
-                      <FolderGit size={11} strokeWidth={1.7} trigger="none" />
+                      <FolderGit size={11} strokeWidth={1.7} />
                     )}
                     <span>创建</span>
                   </button>
@@ -1065,7 +1063,7 @@ export function GitCommitPopover({
                     >
                       <div className="gdo-wt-head">
                         <span className="gdo-wt-branch" title={wt.branch}>
-                          <FolderGit size={13} strokeWidth={1.65} color={wt.isMain ? 'var(--accent-signal)' : 'var(--ink-secondary)'} trigger="none" />
+                          <FolderGit size={13} strokeWidth={1.65} color={wt.isMain ? 'var(--accent-signal)' : 'var(--ink-secondary)'} />
                           <span className="gdo-wt-branch-text">{wt.branch}</span>
                         </span>
                         {wt.isMain ? (
@@ -1121,7 +1119,7 @@ export function GitCommitPopover({
                                   setConfirmMergeBranch(wt.branch);
                                 }}
                               >
-                                <GitMerge size={11} strokeWidth={1.7} trigger="none" />
+                                <GitMerge size={11} strokeWidth={1.7} />
                                 <span>合并回主干</span>
                               </button>
                             )}
@@ -1138,7 +1136,7 @@ export function GitCommitPopover({
                                   setConfirmRemovePath(wt.path);
                                 }}
                               >
-                                <Trash size={11} strokeWidth={1.7} trigger="none" />
+                                <Trash size={11} strokeWidth={1.7} />
                               </button>
                             )}
                           </div>
@@ -1167,9 +1165,9 @@ export function GitCommitPopover({
                               onClick={() => void handleConfirmMergeWorktree(wt.branch)}
                             >
                               {busyWtKey === `merge:${wt.branch}` ? (
-                                <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                                <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                               ) : (
-                                <GitMerge size={11} strokeWidth={1.7} trigger="none" />
+                                <GitMerge size={11} strokeWidth={1.7} />
                               )}
                               <span>确认合并</span>
                             </button>
@@ -1196,7 +1194,7 @@ export function GitCommitPopover({
                               onClick={() => void handleConfirmRemoveWorktree(wt.path)}
                             >
                               {busyWtKey === `remove:${wt.path}` ? (
-                                <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" trigger="none" />
+                                <LoaderCircle size={11} strokeWidth={1.7} className="gdo-spin" />
                               ) : (
                                 <span>确认移除</span>
                               )}

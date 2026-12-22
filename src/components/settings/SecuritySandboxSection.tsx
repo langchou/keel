@@ -17,7 +17,7 @@ import {
   Trash,
   TriangleAlert,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { CollapseRegion } from '../motion/CollapseRegion';
 import { matchesSearchQuery } from './extSettings';
@@ -657,9 +657,9 @@ export function SecuritySandboxSection({
           <div className="ssx-cap-main">
             <span className="ssx-cap-icon" aria-hidden="true">
               {capability?.supported ? (
-                <ShieldCheck size={17} strokeWidth={1.7} trigger="none" />
+                <ShieldCheck size={17} strokeWidth={1.7} />
               ) : (
-                <ShieldAlert size={17} strokeWidth={1.7} trigger="none" />
+                <ShieldAlert size={17} strokeWidth={1.7} />
               )}
             </span>
             <div className="ssx-cap-copy">
@@ -680,7 +680,7 @@ export function SecuritySandboxSection({
               </p>
               {capability?.binaryPath && (
                 <span className="ssx-cap-path" title={capability.binaryPath}>
-                  <Terminal size={11} strokeWidth={1.6} trigger="none" />
+                  <Terminal size={11} strokeWidth={1.6} />
                   <span>{capability.binaryPath}</span>
                 </span>
               )}
@@ -696,7 +696,6 @@ export function SecuritySandboxSection({
             <RotateCw
               size={13}
               strokeWidth={1.7}
-              trigger="none"
               className={probingCap ? 'nqr-spin' : undefined}
             />
             <span>{probingCap ? '探测中' : '重新探测'}</span>
@@ -733,7 +732,7 @@ export function SecuritySandboxSection({
               ))}
             </select>
             <span className="ssx-select-chev" aria-hidden="true">
-              <ChevronDown size={13} strokeWidth={1.8} trigger="none" />
+              <ChevronDown size={13} strokeWidth={1.8} />
             </span>
           </div>
         </div>
@@ -771,7 +770,7 @@ export function SecuritySandboxSection({
           <div className="ks-row">
             <div className="ks-row-copy">
               <div className="ks-row-title-line">
-                <Globe size={14} strokeWidth={1.7} trigger="none" />
+                <Globe size={14} strokeWidth={1.7} />
                 <span className="ks-row-label">允许沙箱内进程访问外网</span>
               </div>
               <span className="ks-row-desc">
@@ -838,7 +837,6 @@ export function SecuritySandboxSection({
                 <ChevronRight
                   size={13}
                   strokeWidth={1.8}
-                  trigger="none"
                   style={{
                     transform: showExtraDirs ? 'rotate(90deg)' : 'rotate(0deg)',
                     transition: 'transform 160ms ease',
@@ -880,7 +878,7 @@ export function SecuritySandboxSection({
                     disabled={!dirInput.trim()}
                     onClick={handleAddExtraDir}
                   >
-                    <FolderPlus size={13} strokeWidth={1.7} trigger="none" />
+                    <FolderPlus size={13} strokeWidth={1.7} />
                     <span>添加目录</span>
                   </button>
                 </div>
@@ -896,7 +894,7 @@ export function SecuritySandboxSection({
                           aria-label={`移除目录 ${dir}`}
                           onClick={() => handleRemoveExtraDir(dir)}
                         >
-                          <X size={11} strokeWidth={1.8} trigger="none" />
+                          <X size={11} strokeWidth={1.8} />
                         </button>
                       </span>
                     ))}
@@ -938,9 +936,9 @@ export function SecuritySandboxSection({
                 onClick={() => void handleSavePolicy()}
               >
                 {savingPolicy ? (
-                  <LoaderCircle size={13} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                  <LoaderCircle size={13} strokeWidth={1.8} className="nqr-spin" />
                 ) : (
-                  <Check size={13} strokeWidth={1.8} trigger="none" />
+                  <Check size={13} strokeWidth={1.8} />
                 )}
                 <span>{savingPolicy ? '保存中…' : '保存策略'}</span>
               </button>
@@ -964,7 +962,7 @@ export function SecuritySandboxSection({
             <div className="ssx-calc-input-row">
               <div className="ssx-calc-input-wrap">
                 <span className="ssx-calc-prompt-icon" aria-hidden="true">
-                  <Terminal size={13} strokeWidth={1.7} trigger="none" />
+                  <Terminal size={13} strokeWidth={1.7} />
                 </span>
                 <input
                   type="text"
@@ -991,9 +989,9 @@ export function SecuritySandboxSection({
                 onClick={() => void runClassify(commandInput)}
               >
                 {classifying ? (
-                  <LoaderCircle size={13} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                  <LoaderCircle size={13} strokeWidth={1.8} className="nqr-spin" />
                 ) : (
-                  <Shield size={13} strokeWidth={1.7} trigger="none" />
+                  <Shield size={13} strokeWidth={1.7} />
                 )}
                 <span>试算风险</span>
               </button>
@@ -1027,7 +1025,7 @@ export function SecuritySandboxSection({
                     </span>
                     {riskAssessment.requiresHardConfirmation && (
                       <span className="ssx-pill danger">
-                        <TriangleAlert size={11} strokeWidth={1.8} trigger="none" />
+                        <TriangleAlert size={11} strokeWidth={1.8} />
                         <span>触发高危硬拦截</span>
                       </span>
                     )}
@@ -1082,7 +1080,6 @@ export function SecuritySandboxSection({
               <RotateCw
                 size={12}
                 strokeWidth={1.7}
-                trigger="none"
                 className={loadingAudit ? 'nqr-spin' : undefined}
               />
               <span>刷新</span>
@@ -1093,7 +1090,7 @@ export function SecuritySandboxSection({
               disabled={auditEntries.length === 0 || clearingAudit}
               onClick={() => setConfirmClearAudit(true)}
             >
-              <Trash size={12} strokeWidth={1.7} trigger="none" />
+              <Trash size={12} strokeWidth={1.7} />
               <span>清空</span>
             </button>
           </>
@@ -1129,7 +1126,7 @@ export function SecuritySandboxSection({
           {confirmClearAudit && (
             <div className="ssx-confirm-bar" role="alert">
               <span className="ssx-confirm-copy">
-                <TriangleAlert size={14} strokeWidth={1.8} trigger="none" />
+                <TriangleAlert size={14} strokeWidth={1.8} />
                 <span>确认永久清空历史工具调用审计日志？此操作不可撤销。</span>
               </span>
               <div className="ssx-confirm-actions">
@@ -1157,7 +1154,7 @@ export function SecuritySandboxSection({
           <div className="ssx-audit-toolbar">
             <div className="ssx-audit-search">
               <span className="ssx-audit-search-icon" aria-hidden="true">
-                <Search size={13} strokeWidth={1.7} trigger="none" />
+                <Search size={13} strokeWidth={1.7} />
               </span>
               <input
                 type="text"
@@ -1181,7 +1178,7 @@ export function SecuritySandboxSection({
                   aria-label="清除搜索关键词"
                   onClick={() => setAuditKeyword('')}
                 >
-                  <X size={11} strokeWidth={1.8} trigger="none" />
+                  <X size={11} strokeWidth={1.8} />
                 </button>
               )}
             </div>
@@ -1268,9 +1265,9 @@ export function SecuritySandboxSection({
                             aria-label={entry.sandboxed ? '沙箱已隔离' : '未沙箱隔离'}
                           >
                             {entry.sandboxed ? (
-                              <ShieldCheck size={13} strokeWidth={1.8} trigger="none" />
+                              <ShieldCheck size={13} strokeWidth={1.8} />
                             ) : (
-                              <ShieldOff size={13} strokeWidth={1.6} trigger="none" />
+                              <ShieldOff size={13} strokeWidth={1.6} />
                             )}
                           </span>
                         </td>
@@ -1290,7 +1287,7 @@ export function SecuritySandboxSection({
             </div>
           ) : (
             <div className="ssx-empty-box">
-              <Info size={16} strokeWidth={1.6} trigger="none" />
+              <Info size={16} strokeWidth={1.6} />
               <span className="ssx-empty-title">
                 {auditEntries.length === 0 ? '暂无工具调用审计记录' : '没有符合筛选条件的审计记录'}
               </span>

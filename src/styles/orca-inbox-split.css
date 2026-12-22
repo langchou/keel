@@ -75,7 +75,7 @@
   }
 
   .ois-spin {
-    animation: ois-spin-kf 0.9s linear infinite;
+    animation: keel-spin 0.9s linear infinite;
     flex-shrink: 0;
   }
 
@@ -1756,15 +1756,6 @@
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-  }
-
-  @keyframes ois-spin-kf {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {

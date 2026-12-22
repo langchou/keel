@@ -13,7 +13,7 @@ import {
   RotateCcw,
   Send,
   Trash,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { MarkdownContent } from './MarkdownContent';
 import '../styles/nqr-orca.css';
@@ -435,7 +435,7 @@ export function PlanArtifactAnnotator({
           <span className="paa-note-status">
             {ann.resolved ? (
               <>
-                <CircleCheck size={12} strokeWidth={1.8} trigger="none" />
+                <CircleCheck size={12} strokeWidth={1.8} />
                 <span>已解决</span>
               </>
             ) : (
@@ -456,12 +456,12 @@ export function PlanArtifactAnnotator({
             >
               {ann.resolved ? (
                 <>
-                  <RotateCcw size={11} strokeWidth={1.7} trigger="none" />
+                  <RotateCcw size={11} strokeWidth={1.7} />
                   <span>重开</span>
                 </>
               ) : (
                 <>
-                  <Check size={11} strokeWidth={1.8} trigger="none" />
+                  <Check size={11} strokeWidth={1.8} />
                   <span>解决</span>
                 </>
               )}
@@ -475,7 +475,7 @@ export function PlanArtifactAnnotator({
               title="删除这条批注"
               aria-label="删除批注"
             >
-              <Trash size={11} strokeWidth={1.7} trigger="none" />
+              <Trash size={11} strokeWidth={1.7} />
             </button>
           )}
         </div>
@@ -495,7 +495,7 @@ export function PlanArtifactAnnotator({
       <div className={`paa-header ${hideHeaderTitle ? 'paa-header-compact' : ''}`}>
         {!hideHeaderTitle && (
           <div className="paa-header-left">
-            <FileText size={14} strokeWidth={1.7} trigger="none" />
+            <FileText size={14} strokeWidth={1.7} />
             <span className="paa-title">
               {title || (targetType === 'plan' ? '执行方案' : '产物文档')}
             </span>
@@ -513,7 +513,7 @@ export function PlanArtifactAnnotator({
             className={`paa-tab ${activeTab === 'document' ? 'active' : ''}`}
             onClick={() => setActiveTab('document')}
           >
-            <MessageSquarePlus size={12} strokeWidth={1.7} trigger="none" />
+            <MessageSquarePlus size={12} strokeWidth={1.7} />
             <span>文档与批注</span>
           </button>
           <button
@@ -523,7 +523,7 @@ export function PlanArtifactAnnotator({
             className={`paa-tab ${activeTab === 'history' ? 'active' : ''}`}
             onClick={() => setActiveTab('history')}
           >
-            <History size={12} strokeWidth={1.7} trigger="none" />
+            <History size={12} strokeWidth={1.7} />
             <span>版本历史 ({revisions.length})</span>
           </button>
         </div>
@@ -570,7 +570,7 @@ export function PlanArtifactAnnotator({
                         onClick={() => openEditorForBlock(block.blockId)}
                         title="对此段落添加行内批注"
                       >
-                        <MessageSquarePlus size={11} strokeWidth={1.8} trigger="none" />
+                        <MessageSquarePlus size={11} strokeWidth={1.8} />
                         <span>+ 批注</span>
                       </button>
                     )}
@@ -620,11 +620,10 @@ export function PlanArtifactAnnotator({
                                 <LoaderCircle
                                   size={11}
                                   strokeWidth={1.8}
-                                  trigger="none"
                                   className="nqr-spin"
                                 />
                               ) : (
-                                <Check size={11} strokeWidth={1.8} trigger="none" />
+                                <Check size={11} strokeWidth={1.8} />
                               )}
                               <span>添加批注</span>
                             </button>
@@ -660,12 +659,12 @@ export function PlanArtifactAnnotator({
           <div className="paa-rev-list">
             {loadingRevisions ? (
               <div className="ssx-empty-box">
-                <LoaderCircle size={16} strokeWidth={1.7} trigger="none" className="nqr-spin" />
+                <LoaderCircle size={16} strokeWidth={1.7} className="nqr-spin" />
                 <span>正在加载版本历史…</span>
               </div>
             ) : sortedRevisions.length === 0 ? (
               <div className="ssx-empty-box">
-                <History size={16} strokeWidth={1.6} trigger="none" />
+                <History size={16} strokeWidth={1.6} />
                 <span className="ssx-empty-title">暂无版本历史</span>
                 <span>每次发布或修订产物后，系统会自动保存快照与相对上一版的行级 Diff。</span>
               </div>
@@ -686,9 +685,9 @@ export function PlanArtifactAnnotator({
                     >
                       <div className="paa-rev-head-left">
                         {isOpen ? (
-                          <ChevronDown size={13} strokeWidth={1.8} trigger="none" />
+                          <ChevronDown size={13} strokeWidth={1.8} />
                         ) : (
-                          <ChevronRight size={13} strokeWidth={1.8} trigger="none" />
+                          <ChevronRight size={13} strokeWidth={1.8} />
                         )}
                         <span className="paa-rev-ver">v{rev.version}</span>
                         <span className="paa-rev-title">{rev.title}</span>
@@ -696,7 +695,7 @@ export function PlanArtifactAnnotator({
                       </div>
 
                       <span className="paa-rev-time">
-                        <Clock size={11} strokeWidth={1.6} trigger="none" />
+                        <Clock size={11} strokeWidth={1.6} />
                         <span>{formatRevisionTime(rev.createdAt)}</span>
                       </span>
                     </button>
@@ -779,9 +778,9 @@ export function PlanArtifactAnnotator({
                 onClick={() => void onReviseWithAnnotations(unresolvedAnnotations)}
               >
                 {revising ? (
-                  <LoaderCircle size={13} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                  <LoaderCircle size={13} strokeWidth={1.8} className="nqr-spin" />
                 ) : (
-                  <Send size={12} strokeWidth={1.8} trigger="none" />
+                  <Send size={12} strokeWidth={1.8} />
                 )}
                 <span>
                   {revising
@@ -799,9 +798,9 @@ export function PlanArtifactAnnotator({
                 onClick={() => void onApproveAndExecute()}
               >
                 {approving ? (
-                  <LoaderCircle size={13} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                  <LoaderCircle size={13} strokeWidth={1.8} className="nqr-spin" />
                 ) : (
-                  <Play size={12} strokeWidth={1.8} trigger="none" />
+                  <Play size={12} strokeWidth={1.8} />
                 )}
                 <span>{approving ? '执行中…' : '批准并执行'}</span>
               </button>

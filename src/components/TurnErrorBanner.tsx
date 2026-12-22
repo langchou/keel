@@ -17,7 +17,7 @@ import {
   TriangleAlert,
   WifiOff,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type { EngineId } from '../types/ipc';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { AnchoredPopover } from './motion/Overlays';
@@ -129,22 +129,22 @@ function formatApproxTokens(tokens: number): string {
 function ErrorGlyph({ kind }: { kind: AcpTurnErrorKind }) {
   switch (kind.type) {
     case 'rate_limit':
-      return <Clock size={15} strokeWidth={1.7} trigger="none" />;
+      return <Clock size={15} strokeWidth={1.7} />;
     case 'auth_expired':
-      return <KeyRound size={15} strokeWidth={1.7} trigger="none" />;
+      return <KeyRound size={15} strokeWidth={1.7} />;
     case 'context_overflow':
-      return <Layers size={15} strokeWidth={1.7} trigger="none" />;
+      return <Layers size={15} strokeWidth={1.7} />;
     case 'process_crashed':
-      return <Terminal size={15} strokeWidth={1.7} trigger="none" />;
+      return <Terminal size={15} strokeWidth={1.7} />;
     case 'idle_timeout':
-      return <Clock size={15} strokeWidth={1.7} trigger="none" />;
+      return <Clock size={15} strokeWidth={1.7} />;
     case 'network':
-      return <WifiOff size={15} strokeWidth={1.7} trigger="none" />;
+      return <WifiOff size={15} strokeWidth={1.7} />;
     case 'cancelled':
-      return <CircleStop size={15} strokeWidth={1.7} trigger="none" />;
+      return <CircleStop size={15} strokeWidth={1.7} />;
     case 'unknown':
     default:
-      return <TriangleAlert size={15} strokeWidth={1.7} trigger="none" />;
+      return <TriangleAlert size={15} strokeWidth={1.7} />;
   }
 }
 
@@ -331,7 +331,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
               className="teb-partial-pill"
               title="中断前已流式输出的内容已安全保存在对话历史中"
             >
-              <ShieldCheck size={11.5} strokeWidth={1.75} trigger="none" />
+              <ShieldCheck size={11.5} strokeWidth={1.75} />
               <span>已保留半截输出</span>
             </span>
           )}
@@ -345,7 +345,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
             title="关闭"
             onClick={onDismiss}
           >
-            <X size={13} strokeWidth={1.7} trigger="none" />
+            <X size={13} strokeWidth={1.7} />
           </button>
         )}
       </div>
@@ -358,7 +358,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
         {error.kind.type === 'rate_limit' && (
           <div className="teb-context-row">
             <span className="teb-metric-pill warn mono">
-              <Clock size={11.5} strokeWidth={1.7} trigger="none" />
+              <Clock size={11.5} strokeWidth={1.7} />
               <span>
                 {remainingSec > 0 ? `重试倒计时 ${remainingSec}s` : '冷却已结束，可立即重试'}
               </span>
@@ -372,7 +372,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
         {error.kind.type === 'auth_expired' && (
           <div className="teb-context-row">
             <span className="teb-metric-pill warn">
-              <KeyRound size={11.5} strokeWidth={1.7} trigger="none" />
+              <KeyRound size={11.5} strokeWidth={1.7} />
               <span>
                 认证来源：{error.kind.providerHint || engineName || '当前 ACP 引擎'}
               </span>
@@ -386,7 +386,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
         {error.kind.type === 'context_overflow' && (
           <div className="teb-context-row">
             <span className="teb-metric-pill warn mono">
-              <Layers size={11.5} strokeWidth={1.7} trigger="none" />
+              <Layers size={11.5} strokeWidth={1.7} />
               <span>
                 {typeof error.kind.approxTokens === 'number' && error.kind.approxTokens > 0
                   ? `当前上下文约 ${formatApproxTokens(error.kind.approxTokens)} Tokens`
@@ -427,7 +427,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
           <div className="teb-context-row">
             {error.kind.detail && error.kind.detail !== error.message && (
               <span className="teb-metric-pill neutral mono">
-                <CircleAlert size={11.5} strokeWidth={1.7} trigger="none" />
+                <CircleAlert size={11.5} strokeWidth={1.7} />
                 <span>{error.kind.detail}</span>
               </span>
             )}
@@ -446,7 +446,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
               aria-expanded={stderrOpen}
               onClick={() => setStderrOpen((prev) => !prev)}
             >
-              <ChevronRight size={12} strokeWidth={1.7} className="teb-stderr-chev" trigger="none" />
+              <ChevronRight size={12} strokeWidth={1.7} className="teb-stderr-chev" />
               <span>{stderrOpen ? '收起 stderr 诊断日志' : '展开 stderr 诊断日志'}</span>
             </button>
             <CollapseRegion open={stderrOpen}>
@@ -461,12 +461,12 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   >
                     {copiedStderr ? (
                       <>
-                        <Check size={11.5} strokeWidth={1.8} trigger="none" />
+                        <Check size={11.5} strokeWidth={1.8} />
                         <span>已复制</span>
                       </>
                     ) : (
                       <>
-                        <Copy size={11.5} strokeWidth={1.7} trigger="none" />
+                        <Copy size={11.5} strokeWidth={1.7} />
                         <span>复制</span>
                       </>
                     )}
@@ -493,9 +493,9 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   onClick={() => void onRetry()}
                 >
                   {retrying ? (
-                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
                   ) : (
-                    <RotateCcw size={13} strokeWidth={1.7} trigger="none" />
+                    <RotateCcw size={13} strokeWidth={1.7} />
                   )}
                   <span>{retrying ? '正在重试…' : '立即重试'}</span>
                 </button>
@@ -538,7 +538,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   disabled={retrying}
                   onClick={() => void onRelogin(engine)}
                 >
-                  <KeyRound size={13} strokeWidth={1.7} trigger="none" />
+                  <KeyRound size={13} strokeWidth={1.7} />
                   <span>重新登录</span>
                 </button>
               )}
@@ -550,9 +550,9 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   onClick={() => void onRetry()}
                 >
                   {retrying ? (
-                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
                   ) : (
-                    <RotateCcw size={13} strokeWidth={1.7} trigger="none" />
+                    <RotateCcw size={13} strokeWidth={1.7} />
                   )}
                   <span>重新检测并重试</span>
                 </button>
@@ -571,9 +571,9 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   onClick={() => void onCompactAndRetry()}
                 >
                   {retrying ? (
-                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                    <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
                   ) : (
-                    <Layers size={13} strokeWidth={1.7} trigger="none" />
+                    <Layers size={13} strokeWidth={1.7} />
                   )}
                   <span>压缩上下文 (/compact) 并重试</span>
                 </button>
@@ -585,7 +585,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                   disabled={retrying}
                   onClick={() => void onRetry()}
                 >
-                  <RotateCcw size={13} strokeWidth={1.7} trigger="none" />
+                  <RotateCcw size={13} strokeWidth={1.7} />
                   <span>直接重试</span>
                 </button>
               )}
@@ -606,9 +606,9 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                 onClick={() => void onRetry()}
               >
                 {retrying ? (
-                  <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" trigger="none" />
+                  <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
                 ) : (
-                  <RotateCcw size={13} strokeWidth={1.7} trigger="none" />
+                  <RotateCcw size={13} strokeWidth={1.7} />
                 )}
                 <span>
                   {retrying
@@ -632,13 +632,12 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
               aria-expanded={engineMenuOpen}
               onClick={() => setEngineMenuOpen((prev) => !prev)}
             >
-              <ArrowLeftRight size={12.5} strokeWidth={1.7} trigger="none" />
+              <ArrowLeftRight size={12.5} strokeWidth={1.7} />
               <span>换引擎续跑</span>
               <ChevronDown
                 size={12}
                 strokeWidth={1.7}
                 className={`teb-drop-chev ${engineMenuOpen ? 'open' : ''}`}
-                trigger="none"
               />
             </button>
 

@@ -10,7 +10,7 @@ import {
   Pencil,
   Send,
   Sparkles,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useImeGuard } from '../lib/ime';
 import { FAST_EXIT, THREAD_TRANSITION } from '../lib/motion';
@@ -596,7 +596,7 @@ export function AskQuestionsCard({
         <div className="aqc-head">
           <div className="aqc-head-left">
             <span className="aqc-head-icon" aria-hidden="true">
-              <CircleCheck size={14} strokeWidth={1.8} trigger="none" />
+              <CircleCheck size={14} strokeWidth={1.8} />
             </span>
             <h4 className="aqc-title">{questionSet.title || '决策确认'}</h4>
           </div>
@@ -625,7 +625,7 @@ export function AskQuestionsCard({
                 <div className="aqc-summary-vals">
                   {selectedLabels.map((lbl, i) => (
                     <span key={`${lbl}-${i}`} className="aqc-answer-chip">
-                      <Check size={11} strokeWidth={2} trigger="none" />
+                      <Check size={11} strokeWidth={2} />
                       <span>{lbl}</span>
                     </span>
                   ))}
@@ -719,7 +719,7 @@ export function AskQuestionsCard({
                     <span className="aqc-option-leading" aria-hidden="true">
                       {q.multiSelect && (
                         <span className="aqc-indicator checkbox">
-                          {selected && <Check size={11} strokeWidth={2.4} trigger="none" />}
+                          {selected && <Check size={11} strokeWidth={2.4} />}
                         </span>
                       )}
                       {shortcutDigit ? (
@@ -738,7 +738,7 @@ export function AskQuestionsCard({
                         <span className="aqc-option-label">{labelText}</span>
                         {recommended && (
                           <span className="aqc-rec-pill">
-                            <Sparkles size={10} strokeWidth={2} trigger="none" />
+                            <Sparkles size={10} strokeWidth={2} />
                             <span>推荐</span>
                           </span>
                         )}
@@ -750,7 +750,7 @@ export function AskQuestionsCard({
 
                     {!isSingleQuickPick && selected && !q.multiSelect && (
                       <span className="aqc-option-check" aria-hidden="true">
-                        <Check size={13} strokeWidth={2.4} trigger="none" />
+                        <Check size={13} strokeWidth={2.4} />
                       </span>
                     )}
                   </button>
@@ -770,7 +770,7 @@ export function AskQuestionsCard({
                         </>
                       ) : (
                         <>
-                          <Send size={11} strokeWidth={2} trigger="none" />
+                          <Send size={11} strokeWidth={2} />
                           <span>直接选</span>
                         </>
                       )}
@@ -796,7 +796,7 @@ export function AskQuestionsCard({
               }`}
             >
               <span className="aqc-freetext-icon" aria-hidden="true">
-                <Pencil size={12} strokeWidth={1.8} trigger="none" />
+                <Pencil size={12} strokeWidth={1.8} />
               </span>
               <input
                 id={`aqc-free-${questionSet.id}-${q.id}`}
@@ -853,7 +853,7 @@ export function AskQuestionsCard({
       <div className="aqc-head">
         <div className="aqc-head-left">
           <span className="aqc-head-icon" aria-hidden="true">
-            <MessageCircleQuestion size={14} strokeWidth={1.8} trigger="none" />
+            <MessageCircleQuestion size={14} strokeWidth={1.8} />
           </span>
           <div className="aqc-head-copy">
             <h4 className="aqc-title">{questionSet.title || '需要你的选择'}</h4>
@@ -881,7 +881,7 @@ export function AskQuestionsCard({
                     className={`aqc-step-dot ${active ? 'active' : ''} ${filled ? 'filled' : ''}`}
                     onClick={() => navigateToStep(idx)}
                   >
-                    {filled && !active && <Check size={9} strokeWidth={2.4} trigger="none" />}
+                    {filled && !active && <Check size={9} strokeWidth={2.4} />}
                     <span>{idx + 1}</span>
                   </button>
                 );
@@ -915,7 +915,7 @@ export function AskQuestionsCard({
               onClick={onMinimize}
             >
               <span>自由输入</span>
-              <ChevronDown size={12} strokeWidth={1.8} trigger="none" />
+              <ChevronDown size={12} strokeWidth={1.8} />
             </button>
           )}
         </div>
@@ -962,7 +962,7 @@ export function AskQuestionsCard({
                     navigateToStep(idx);
                   }}
                 >
-                  {filled && <Check size={10} strokeWidth={2.2} trigger="none" />}
+                  {filled && <Check size={10} strokeWidth={2.2} />}
                   <span>{idx + 1}</span>
                 </button>
               );
@@ -1013,7 +1013,7 @@ export function AskQuestionsCard({
         <div className="aqc-footer-hint">
           {allReady ? (
             <span className="aqc-ready-hint">
-              <Check size={12} strokeWidth={2.2} trigger="none" />
+              <Check size={12} strokeWidth={2.2} />
               <span>
                 {isSingleQuickPick && singleSelectedLabel
                   ? `已选「${truncateText(singleSelectedLabel, 24)}」`
@@ -1061,7 +1061,7 @@ export function AskQuestionsCard({
                 disabled={safeStepIdx === 0 || busy}
                 onClick={() => navigateToStep(safeStepIdx - 1)}
               >
-                <ChevronLeft size={13} strokeWidth={1.8} trigger="none" />
+                <ChevronLeft size={13} strokeWidth={1.8} />
                 <span>上一题</span>
               </button>
               {!isLastStep && (
@@ -1072,7 +1072,7 @@ export function AskQuestionsCard({
                   onClick={() => navigateToStep(safeStepIdx + 1)}
                 >
                   <span>{activeQuestion?.required === false && !activeStepAnswered ? '跳过' : '下一题'}</span>
-                  <ChevronRight size={13} strokeWidth={1.8} trigger="none" />
+                  <ChevronRight size={13} strokeWidth={1.8} />
                 </button>
               )}
             </>
@@ -1086,9 +1086,9 @@ export function AskQuestionsCard({
               onClick={() => void submitWithDrafts()}
             >
               {busy ? (
-                <LoaderCircle size={13} strokeWidth={1.8} trigger="none" className="nqr-spin" />
+                <LoaderCircle size={13} strokeWidth={1.8} className="nqr-spin" />
               ) : (
-                <Send size={12} strokeWidth={1.8} trigger="none" />
+                <Send size={12} strokeWidth={1.8} />
               )}
               <span>
                 {busy

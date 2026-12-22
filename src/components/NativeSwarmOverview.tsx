@@ -14,12 +14,16 @@ import {
   Users,
   Waypoints,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
 import { ipc } from '../lib/ipc';
 import type { DiffFile, EngineId, GitDiffResponse, WorktreeRichStatus } from '../types/ipc';
-import { ThinkingSpark } from './LiveStreamView';
-import { KeelDinoAvatar, describeDinoTraits, type DinoAvatarState } from './KeelDinoAvatar';
+import {
+  EntityMonogram,
+  EntityMonogramStack,
+  type EntityMonogramStackItem,
+  type EntityMonogramStatus,
+} from './EntityMonogram';
 import { SlidingIndicator } from './motion/SlidingIndicator';
 import {
   SwarmWorkerInspector,
@@ -160,7 +164,7 @@ function normalizeMemberState(raw: string): MemberStateMeta {
   return { tone: 'neutral', label: raw || '未知', raw: s || 'unknown' };
 }
 
-function memberToneToDinoState(tone: NormalizedMemberTone): DinoAvatarState {
+function memberToneToMonogramStatus(tone: NormalizedMemberTone): EntityMonogramStatus {
   if (tone === 'working') return 'working';
   if (tone === 'starting') return 'starting';
   if (tone === 'waiting') return 'waiting';
@@ -209,21 +213,21 @@ function SwarmStatePill({ state, compact = false }: { state: string; compact?: b
       title={meta.raw}
     >
       {meta.tone === 'working' ? (
-        <ThinkingSpark active />
+        <LoaderCircle size={11} strokeWidth={1.85} className="run-icon" />
       ) : meta.tone === 'starting' ? (
-        <LoaderCircle size={11} strokeWidth={1.85} trigger="none" className="tcb-spin" />
+        <LoaderCircle size={11} strokeWidth={1.85} className="tcb-spin" />
       ) : meta.tone === 'done' ? (
-        <CircleCheck size={11} strokeWidth={1.8} trigger="none" />
+        <CircleCheck size={11} strokeWidth={1.8} />
       ) : meta.tone === 'blocked' || meta.tone === 'failed' ? (
-        <CircleAlert size={11} strokeWidth={1.8} trigger="none" />
+        <CircleAlert size={11} strokeWidth={1.8} />
       ) : meta.tone === 'stopped' ? (
-        <CirclePause size={11} strokeWidth={1.7} trigger="none" />
+        <CirclePause size={11} strokeWidth={1.7} />
       ) : meta.tone === 'killed' ? (
-        <CircleStop size={11} strokeWidth={1.7} trigger="none" />
+        <CircleStop size={11} strokeWidth={1.7} />
       ) : meta.tone === 'waiting' ? (
         <span className="nsw-wait-dot" aria-hidden="true" />
       ) : (
-        <CircleMinus size={11} strokeWidth={1.6} trigger="none" />
+        <CircleMinus size={11} strokeWidth={1.6} />
       )}
       <span>{meta.label}</span>
     </span>
@@ -277,7 +281,7 @@ function SwarmScreenshotThumb({
           <img src={src} alt={shot.caption || fileName} loading="lazy" draggable={false} />
         ) : (
           <div className="nsw-shot-placeholder" aria-hidden="true">
-            <ImageIcon size={18} strokeWidth={1.5} trigger="none" />
+            <ImageIcon size={18} strokeWidth={1.5} />
             <span className="mono">{fileName}</span>
           </div>
         )}
@@ -614,6 +618,28 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
       : [];
   }, [members, tasksMap, threads]);
 
+  const groupStackItemsById = useMemo(() => {
+    const map = new Map<string, ReadonlyArray<EntityMonogramStackItem>>();
+    for (const group of groupedOverview) {
+      if (group.tasks.length <= 1) continue;
+      map.set(
+        group.id,
+        group.tasks.map((memberName) => {
+          const m = memberMap.get(memberName);
+          const isCoordMember = isCoordinatorAgent(memberName, m?.role);
+          return {
+            id: memberName,
+            seed: memberName,
+            label: memberName,
+            variant: isCoordMember ? 'coordinator' : 'default',
+            title: `@${memberName}`,
+          };
+        }),
+      );
+    }
+    return map;
+  }, [groupedOverview, memberMap]);
+
   useEffect(() => {
     if (activeTab !== 'board' || highlightedSeq === null) return;
     const el = postRefs.current.get(highlightedSeq);
@@ -707,7 +733,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                   {source === 'native_agy' ? (
                     <VendorLogo vendor="antigravity" size={13} title="Antigravity Swarm" />
                   ) : (
-                    <Waypoints size={13} strokeWidth={1.7} trigger="none" />
+                    <Waypoints size={13} strokeWidth={1.7} />
                   )}
                   <span>{sourceLabel}</span>
                 </span>
@@ -743,7 +769,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
           {/* Outcome-Grouped Thread Cards */}
           {groupedOverview.length === 0 ? (
             <div className="nsw-empty">
-              <Users size={18} strokeWidth={1.5} trigger="none" />
+              <Users size={18} strokeWidth={1.5} />
               <div className="nsw-empty-title">暂无分组线程</div>
               <div className="nsw-empty-sub">分配任务成员后将在此按目标归类展示进度</div>
             </div>
@@ -760,24 +786,32 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                   else if (tone === 'done') doneInGroup += 1;
                 }
                 const allDoneInGroup = group.tasks.length > 0 && doneInGroup === group.tasks.length;
+                const stackItems = groupStackItemsById.get(group.id);
 
                 return (
                   <section key={group.id} className="nsw-thread-card">
                     <header className="nsw-thread-head">
                       <div className="nsw-thread-title-row">
                         <h4 className="nsw-thread-title">{group.title}</h4>
-                        <span className="kda-thread-stats mono">
+                        <span className="nsw-thread-stats mono">
+                          {stackItems && (
+                            <EntityMonogramStack
+                              size={16}
+                              maxVisible={4}
+                              items={stackItems}
+                            />
+                          )}
                           {workingInGroup > 0 && (
-                            <span className="kda-thread-working">
+                            <span className="nsw-thread-working">
                               <span className="nsw-live-dot" aria-hidden="true" />
                               {workingInGroup} 运行中
                             </span>
                           )}
                           {blockedInGroup > 0 && (
-                            <span className="kda-thread-blocked">{blockedInGroup} 待确认</span>
+                            <span className="nsw-thread-blocked">{blockedInGroup} 待确认</span>
                           )}
                           {doneInGroup > 0 ? (
-                            <span className={allDoneInGroup ? 'kda-thread-done' : 'nsw-thread-count'}>
+                            <span className={allDoneInGroup ? 'nsw-thread-done' : 'nsw-thread-count'}>
                               {doneInGroup}/{group.tasks.length} 完成
                             </span>
                           ) : workingInGroup === 0 && blockedInGroup === 0 ? (
@@ -798,25 +832,25 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                         const stateStr = member?.state ?? 'waiting';
                         const memberMeta = normalizeMemberState(stateStr);
                         const isCoord = isCoordinatorAgent(memberName, member?.role);
-                        const traits = describeDinoTraits(memberName);
                         const taskDesc = tasksMap?.[memberName] ?? member?.summary ?? '';
                         const clickable = Boolean(member || onSelectMember);
                         const content = (
                           <>
-                            <span className="kda-task-leading">
-                              <KeelDinoAvatar
+                            <span className="nsw-task-leading">
+                              <EntityMonogram
                                 seed={memberName}
-                                size={26}
-                                state={memberToneToDinoState(memberMeta.tone)}
-                                variant={isCoord ? 'coordinator' : 'plate'}
+                                label={memberName}
+                                size={24}
+                                status={memberToneToMonogramStatus(memberMeta.tone)}
+                                variant={isCoord ? 'coordinator' : 'default'}
                                 showDoneCheck
-                                title={`@${memberName} · ${traits.summary}`}
+                                title={`@${memberName}`}
                               />
                             </span>
                             <div className="nsw-task-main">
                               <div className="nsw-task-ident">
                                 <span className="nsw-member-name mono">{memberName}</span>
-                                {isCoord && <span className="kda-coord-badge">总控</span>}
+                                {isCoord && <span className="nsw-coord-badge">总控</span>}
                                 {member?.role && member.role !== memberName && !isCoord && (
                                   <span className="nsw-member-role">{member.role}</span>
                                 )}
@@ -833,7 +867,6 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                                 <ChevronRight
                                   size={13}
                                   strokeWidth={1.65}
-                                  trigger="none"
                                   className="nsw-row-chevron"
                                 />
                               )}
@@ -869,7 +902,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
             <section className="nsw-shots-section" aria-label="执行快照">
               <div className="nsw-section-head">
                 <span className="nsw-section-title">
-                  <ImageIcon size={13} strokeWidth={1.65} trigger="none" />
+                  <ImageIcon size={13} strokeWidth={1.65} />
                   <span>执行快照</span>
                 </span>
                 <span className="nsw-section-count mono">{screenshots.length}</span>
@@ -898,7 +931,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
         >
           {members.length === 0 ? (
             <div className="nsw-empty">
-              <Users size={18} strokeWidth={1.5} trigger="none" />
+              <Users size={18} strokeWidth={1.5} />
               <div className="nsw-empty-title">暂无成员</div>
               <div className="nsw-empty-sub">成员加入协同后将在此显示模型、工作区与最新摘要</div>
             </div>
@@ -908,26 +941,26 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                 const summary = member.summary || tasksMap?.[member.name] || '';
                 const memberMeta = normalizeMemberState(member.state);
                 const isCoord = isCoordinatorAgent(member.name, member.role);
-                const traits = describeDinoTraits(member.name);
                 const clickable = true;
                 const rowInner = (
-                  <div className="kda-roster-row-flex">
-                    <span className="kda-task-leading">
-                      <KeelDinoAvatar
+                  <div className="nsw-roster-row-flex">
+                    <span className="nsw-task-leading">
+                      <EntityMonogram
                         seed={member.name}
-                        size={30}
-                        state={memberToneToDinoState(memberMeta.tone)}
-                        variant={isCoord ? 'coordinator' : 'plate'}
+                        label={member.name}
+                        size={28}
+                        status={memberToneToMonogramStatus(memberMeta.tone)}
+                        variant={isCoord ? 'coordinator' : 'default'}
                         showDoneCheck
-                        title={`@${member.name} · ${traits.summary}`}
+                        title={`@${member.name}`}
                       />
                     </span>
 
-                    <div className="kda-roster-body">
+                    <div className="nsw-roster-body">
                       <div className="nsw-member-top">
                         <div className="nsw-member-ident">
                           <span className="nsw-member-name mono">{member.name}</span>
-                          {isCoord && <span className="kda-coord-badge">总控</span>}
+                          {isCoord && <span className="nsw-coord-badge">总控</span>}
                           {member.role && member.role !== member.name && !isCoord && (
                             <span className="nsw-member-role">{member.role}</span>
                           )}
@@ -939,7 +972,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                           )}
                           {member.workspace && (
                             <span className="nsw-ws-pill mono" title={`工作区：${member.workspace}`}>
-                              <GitBranch size={11} strokeWidth={1.6} trigger="none" />
+                              <GitBranch size={11} strokeWidth={1.6} />
                               <span>{member.workspace}</span>
                             </span>
                           )}
@@ -951,7 +984,6 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                             <ChevronRight
                               size={13}
                               strokeWidth={1.65}
-                              trigger="none"
                               className="nsw-row-chevron"
                             />
                           )}
@@ -999,7 +1031,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
           <div className="nsw-board-feed">
             {board.length === 0 ? (
               <div className="nsw-empty">
-                <MessageSquare size={18} strokeWidth={1.5} trigger="none" />
+                <MessageSquare size={18} strokeWidth={1.5} />
                 <div className="nsw-empty-title">讨论板暂无消息</div>
                 <div className="nsw-empty-sub">成员间的任务分配、提问与完成汇报会实时汇聚在此</div>
               </div>
@@ -1010,22 +1042,22 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                 const isHighlighted = highlightedSeq === post.seq;
                 const authorMember = memberMap.get(post.agent);
                 const isCoord = isCoordinatorAgent(post.agent, authorMember?.role);
-                const authorTraits = describeDinoTraits(post.agent);
                 const postMarkedDone =
                   post.kind?.trim().toLowerCase() === 'done' || post.text.includes('[done]');
-                const authorDinoState: DinoAvatarState = authorMember
-                  ? memberToneToDinoState(normalizeMemberState(authorMember.state).tone)
+                const authorStatus: EntityMonogramStatus = authorMember
+                  ? memberToneToMonogramStatus(normalizeMemberState(authorMember.state).tone)
                   : postMarkedDone
                     ? 'done'
                     : 'idle';
                 const avatarNode = (
-                  <KeelDinoAvatar
+                  <EntityMonogram
                     seed={post.agent}
+                    label={post.agent}
                     size={22}
-                    state={authorDinoState}
-                    variant={isCoord ? 'coordinator' : 'plate'}
+                    status={authorStatus}
+                    variant={isCoord ? 'coordinator' : 'default'}
                     showDoneCheck
-                    title={`@${post.agent} · ${authorTraits.summary}`}
+                    title={`@${post.agent}`}
                   />
                 );
 
@@ -1043,8 +1075,8 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                         {agentClickable ? (
                           <button
                             type="button"
-                            className="kda-post-avatar-btn"
-                            title={`检视 @${post.agent} · ${authorTraits.summary}`}
+                            className="nsw-post-avatar-btn"
+                            title={`检视 @${post.agent}`}
                             onClick={() => handleInspectMember(post.agent)}
                           >
                             {avatarNode}
@@ -1064,7 +1096,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                         ) : (
                           <span className="nsw-post-agent mono">{post.agent}</span>
                         )}
-                        {isCoord && <span className="kda-coord-badge">总控</span>}
+                        {isCoord && <span className="nsw-coord-badge">总控</span>}
                         {kindLabel && <span className="nsw-post-kind">{kindLabel}</span>}
                       </div>
                       {post.time && <span className="nsw-post-time mono">{post.time}</span>}
@@ -1121,9 +1153,9 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                   onClick={() => void handlePostSubmit()}
                 >
                   {posting ? (
-                    <LoaderCircle size={13} strokeWidth={1.85} trigger="none" className="tcb-spin" />
+                    <LoaderCircle size={13} strokeWidth={1.85} className="tcb-spin" />
                   ) : (
-                    <Send size={13} strokeWidth={1.7} trigger="none" />
+                    <Send size={13} strokeWidth={1.7} />
                   )}
                   <span>{posting ? '发送中' : '发送'}</span>
                 </button>
@@ -1173,7 +1205,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                 aria-label="关闭预览"
                 onClick={() => setLightbox(null)}
               >
-                <X size={14} strokeWidth={1.75} trigger="none" />
+                <X size={14} strokeWidth={1.75} />
               </button>
             </div>
 
@@ -1182,7 +1214,7 @@ export const NativeSwarmOverview = React.memo(function NativeSwarmOverview({
                 <img src={lightbox.src} alt={lightbox.shot.caption} />
               ) : (
                 <div className="nsw-lightbox-fallback">
-                  <ImageIcon size={24} strokeWidth={1.5} trigger="none" />
+                  <ImageIcon size={24} strokeWidth={1.5} />
                   <span className="mono">{lightbox.shot.path}</span>
                 </div>
               )}

@@ -6,7 +6,7 @@ import {
   RotateCw,
   Settings,
   ShieldAlert,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import {
   buildExtensionPanelSrcDoc,
   extractThemeCssVars,
@@ -190,7 +190,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
         <div className="ext-stage-devbar">
           <div className="ext-stage-devbar-left">
             <span className="ext-badge tone-accent">
-              <Link size={10} strokeWidth={1.7} trigger="none" />
+              <Link size={10} strokeWidth={1.7} />
               <span>开发链接</span>
             </span>
             {descriptor.sourcePath && (
@@ -211,7 +211,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
                 onClick={() => void handleReload()}
                 title="重新加载开发目录扩展"
               >
-                <RotateCw size={12} strokeWidth={1.65} trigger="none" />
+                <RotateCw size={12} strokeWidth={1.65} />
                 <span>{reloading ? '重载中' : 'Reload'}</span>
               </button>
             )}
@@ -223,7 +223,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
                 title="扩展设置"
                 aria-label="扩展设置"
               >
-                <Settings size={13} strokeWidth={1.6} trigger="none" />
+                <Settings size={13} strokeWidth={1.6} />
               </button>
             ) : null}
           </div>
@@ -233,7 +233,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
       {runnable && firstPendingOrigin && (
         <div className="ext-stage-origin-bar" role="status">
           <div className="ext-stage-origin-copy">
-            <ShieldAlert size={14} strokeWidth={1.7} trigger="none" />
+            <ShieldAlert size={14} strokeWidth={1.7} />
             <span>
               扩展请求访问域名 <strong className="mono">{firstPendingOrigin.origin}</strong>（
               {firstPendingOrigin.methods.join(', ')}）
@@ -263,7 +263,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
 
       {descriptor.loadError ? (
         <div className="ext-stage-guard">
-          <CircleAlert size={20} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />
+          <CircleAlert size={20} strokeWidth={1.6} color="var(--danger-ink)" />
           <h4 className="ext-stage-guard-title">扩展清单加载失败</h4>
           <p className="ext-stage-guard-desc">{descriptor.loadError}</p>
           <div className="ext-stage-guard-actions">
@@ -273,7 +273,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
                 className="btn secondary sm"
                 onClick={() => void handleReload()}
               >
-                <RotateCw size={13} strokeWidth={1.6} trigger="none" />
+                <RotateCw size={13} strokeWidth={1.6} />
                 <span>重试加载</span>
               </button>
             )}
@@ -281,7 +281,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
         </div>
       ) : needsConsent ? (
         <div className="ext-stage-guard">
-          <ShieldAlert size={22} strokeWidth={1.6} color="var(--warn-ink)" trigger="none" />
+          <ShieldAlert size={22} strokeWidth={1.6} color="var(--warn-ink)" />
           <h4 className="ext-stage-guard-title">需要确认扩展权限后方可运行</h4>
           <p className="ext-stage-guard-desc">
             {descriptor.installed
@@ -302,7 +302,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
         </div>
       ) : !descriptor.installed ? (
         <div className="ext-stage-guard">
-          <CircleAlert size={20} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+          <CircleAlert size={20} strokeWidth={1.6} color="var(--ink-muted)" />
           <h4 className="ext-stage-guard-title">扩展当前已停用</h4>
           <p className="ext-stage-guard-desc">
             可在「扩展与接入」页面重新启用「{descriptor.name}」以恢复面板与后台同步。
@@ -310,7 +310,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
         </div>
       ) : loadError ? (
         <div className="ext-stage-guard">
-          <CircleAlert size={20} strokeWidth={1.6} color="var(--danger-ink)" trigger="none" />
+          <CircleAlert size={20} strokeWidth={1.6} color="var(--danger-ink)" />
           <h4 className="ext-stage-guard-title">无法加载沙箱面板</h4>
           <p className="ext-stage-guard-desc">{loadError}</p>
           <div className="ext-stage-guard-actions">
@@ -320,7 +320,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
                 className="btn secondary sm"
                 onClick={() => void handleReload()}
               >
-                <RotateCw size={13} strokeWidth={1.6} trigger="none" />
+                <RotateCw size={13} strokeWidth={1.6} />
                 <span>重新加载</span>
               </button>
             )}
@@ -328,7 +328,7 @@ const ExtensionPanelFrame = React.memo(function ExtensionPanelFrame({
         </div>
       ) : loading || !srcDoc || !bridgeMeta ? (
         <div className="ext-stage-guard">
-          <LoaderCircle size={18} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+          <LoaderCircle size={18} strokeWidth={1.6} color="var(--ink-muted)" />
           <p className="ext-stage-guard-desc">正在加载隔离扩展面板…</p>
         </div>
       ) : (
@@ -453,7 +453,7 @@ export function ExtensionStagePanel({
       })}
       {visible && activeExtId && !activeDescriptor && (
         <div className="ext-stage-guard">
-          <CircleAlert size={20} strokeWidth={1.6} color="var(--ink-muted)" trigger="none" />
+          <CircleAlert size={20} strokeWidth={1.6} color="var(--ink-muted)" />
           <h4 className="ext-stage-guard-title">未找到扩展 {activeExtId}</h4>
           <p className="ext-stage-guard-desc">该扩展可能已被移除或尚未扫描加载。</p>
         </div>

@@ -10,7 +10,7 @@ import {
   Sliders,
   Terminal,
   X,
-} from 'kubai-icons-react/line';
+} from 'lucide-react';
 import type {
   AcpConfigChoice,
   AcpConfigOption,
@@ -467,7 +467,7 @@ export function ModelEffortPicker({
                       </span>
                       <span className="mep-agent-name">{meta.name}</span>
                       {selected ? (
-                        <ChevronRight size={12} strokeWidth={1.8} className="mep-agent-arrow" trigger="none" />
+                        <ChevronRight size={12} strokeWidth={1.8} className="mep-agent-arrow" />
                       ) : !enabled ? (
                         <span className="mep-agent-tag">已停用</span>
                       ) : adapterNeeded ? (
@@ -495,11 +495,11 @@ export function ModelEffortPicker({
                           onClick={() => onSelectCustomAgent(ca.id)}
                         >
                           <span className="mep-agent-logo">
-                            <Terminal size={14} strokeWidth={1.6} color="var(--ink-secondary)" trigger="none" />
+                            <Terminal size={14} strokeWidth={1.6} color="var(--ink-secondary)" />
                           </span>
                           <span className="mep-agent-name">{ca.name}</span>
                           {selected && (
-                            <ChevronRight size={12} strokeWidth={1.8} className="mep-agent-arrow" trigger="none" />
+                            <ChevronRight size={12} strokeWidth={1.8} className="mep-agent-arrow" />
                           )}
                         </button>
                       );
@@ -517,7 +517,7 @@ export function ModelEffortPicker({
                     onOpenSettings();
                   }}
                 >
-                  <Sliders size={13} strokeWidth={1.6} trigger="none" />
+                  <Sliders size={13} strokeWidth={1.6} />
                   <span>管理 AI 供应商…</span>
                 </button>
               </div>
@@ -548,7 +548,6 @@ export function ModelEffortPicker({
                       size={12}
                       strokeWidth={1.6}
                       className={loading ? 'mep-spin' : undefined}
-                      trigger="none"
                     />
                   </button>
                 )}
@@ -586,7 +585,7 @@ export function ModelEffortPicker({
               ) : loading && !modelOption ? (
                 <div className="mep-col-empty">
                   <span className="mep-spin" aria-hidden="true">
-                    <LoaderCircle size={15} strokeWidth={1.7} trigger="none" />
+                    <LoaderCircle size={15} strokeWidth={1.7} />
                   </span>
                   <div className="mep-col-empty-sub">正在获取可用模型…</div>
                 </div>
@@ -606,7 +605,7 @@ export function ModelEffortPicker({
                 <>
                   {showModelSearch && (
                     <div className="mep-search">
-                      <Search size={12} strokeWidth={1.6} trigger="none" />
+                      <Search size={12} strokeWidth={1.6} />
                       <input
                         ref={searchInputRef}
                         type="text"
@@ -625,7 +624,7 @@ export function ModelEffortPicker({
                           aria-label="清空搜索"
                           onClick={() => setSearchQuery('')}
                         >
-                          <X size={11} strokeWidth={1.7} trigger="none" />
+                          <X size={11} strokeWidth={1.7} />
                         </button>
                       )}
                     </div>
@@ -679,7 +678,7 @@ export function ModelEffortPicker({
                                 </span>
                                 {selected && (
                                   <span className="mep-row-check" aria-hidden="true">
-                                    <Check size={13} strokeWidth={1.8} trigger="none" />
+                                    <Check size={13} strokeWidth={1.8} />
                                   </span>
                                 )}
                               </button>
@@ -807,7 +806,7 @@ export function ModelEffortPicker({
           {activeCustomAgent ? (
             <>
               <span className="mep-pill-logo">
-                <Terminal size={14} strokeWidth={1.6} color="var(--ink-primary)" trigger="none" />
+                <Terminal size={14} strokeWidth={1.6} color="var(--ink-primary)" />
               </span>
               <span className="mep-pill-name">{activeCustomAgent.name}</span>
             </>
@@ -837,7 +836,7 @@ export function ModelEffortPicker({
                 </>
               ) : loading && activeEngineReady ? (
                 <span className="mep-spin mep-pill-loading-icon" aria-hidden="true">
-                  <LoaderCircle size={12} strokeWidth={1.7} trigger="none" />
+                  <LoaderCircle size={12} strokeWidth={1.7} />
                 </span>
               ) : null}
             </>
@@ -848,7 +847,7 @@ export function ModelEffortPicker({
             </span>
           )}
           <span className="mep-pill-caret" aria-hidden="true">
-            <ChevronDown size={12} strokeWidth={1.6} trigger="none" />
+            <ChevronDown size={12} strokeWidth={1.6} />
           </span>
         </button>
       </div>
