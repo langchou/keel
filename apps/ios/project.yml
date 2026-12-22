@@ -1,0 +1,105 @@
+name: KeelMobile
+options:
+  bundleIdPrefix: ai.keel
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    MARKETING_VERSION: "0.4.24"
+    CURRENT_PROJECT_VERSION: "24"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+targets:
+  KeelMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: KeelMobile
+        excludes:
+          - "**/.DS_Store"
+          - "KeelSideload.entitlements"
+    dependencies:
+      - sdk: Security.framework
+      - sdk: Network.framework
+      - sdk: AVFoundation.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.keel.mobile
+        PRODUCT_NAME: Keel
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: KeelMobile/KeelSideload.entitlements
+        INFOPLIST_KEY_CFBundleDisplayName: Keel
+        INFOPLIST_KEY_NSCameraUsageDescription: "用于扫描 Keel 配对二维码及拍摄问题截图发送给智能体。"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "用于从相册选择架构图或错误截图作为对话附件发送。"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "用于连接局域网或自托管网关上的 Keel 节点服务。"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: KeelMobile/Info.plist
+      properties:
+        CFBundleDisplayName: Keel
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSCameraUsageDescription: "用于扫描 Keel 配对二维码及拍摄问题截图发送给智能体。"
+        NSPhotoLibraryUsageDescription: "用于从相册选择架构图或错误截图作为对话附件发送。"
+        NSLocalNetworkUsageDescription: "用于连接局域网或自托管网关上的 Keel 节点服务。"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.keel.mobile.deeplink
+            CFBundleURLSchemes:
+              - keel
+
+  KeelMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: KeelMobileTests
+        excludes:
+          - "**/.DS_Store"
+    dependencies:
+      - target: KeelMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.keel.mobile.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Keel.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Keel"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  KeelMobile:
+    build:
+      targets:
+        KeelMobile: all
+        KeelMobileTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - KeelMobileTests
+    archive:
+      config: Release

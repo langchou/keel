@@ -1,0 +1,31 @@
+[package]
+name = "keel-mobile-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "Keel shared pure-Rust iroh P2P client core exported via UniFFI for native iOS (Swift) & Android (Kotlin)"
+license-file = "../../LICENSE"
+repository = "https://github.com/langchou/keel"
+
+[lib]
+name = "keel_mobile_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+
+[dependencies]
+uniffi = { version = "0.29", features = ["cli", "tokio"] }
+iroh = "1.6"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.21"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

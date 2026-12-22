@@ -1,0 +1,335 @@
+@layer themes {
+  /* =====================================================================
+     Geist (Airy Daylight — Orca Light / Minimal Agent / Codelytic)
+     ===================================================================== */
+  :root,
+  [data-theme="geist"] {
+    color-scheme: light;
+    --fg: 17 24 39;
+
+    /* Calm cool-neutral layered daylight planes */
+    --surface-canvas: #F5F6F8;
+    --surface-panel: #FFFFFF;
+    --surface-elevated: #FFFFFF;
+    --surface-recessed: #F3F4F6;
+
+    /* High-legibility ink hierarchy (>= 4.6:1 contrast) */
+    --ink-primary: #111318;
+    --ink-secondary: #4B5162;
+    --ink-muted: #767D8E;
+    --on-ink: #FFFFFF;
+    --ink-hover: #242834;
+
+    /* Whisper-fine native hairlines (never harsh black grids) */
+    --line-soft: rgba(17, 24, 39, 0.07);
+    --line-mid: rgba(17, 24, 39, 0.115);
+    --line-strong: rgba(17, 24, 39, 0.22);
+    --window-border: rgba(17, 24, 39, 0.10);
+    --hair: inset 0 0 0 1px var(--line-soft);
+
+    /* Subtle tactile interaction fills */
+    --hover: rgba(17, 24, 39, 0.042);
+    --selected: rgba(17, 24, 39, 0.068);
+    --pill-bg: #FFFFFF;
+    --pill-shadow: 0 1px 2px rgba(17, 24, 39, 0.06), 0 0 0 1px rgba(17, 24, 39, 0.06);
+
+    /* Disciplined signal cobalt (focus, selection, active links only) */
+    --accent-signal: #2563EB;
+    --accent-ink: var(--accent-signal);
+    --accent-bg: rgba(37, 99, 235, 0.08);
+    --accent-wash: rgba(37, 99, 235, 0.045);
+    --accent-border: rgba(37, 99, 235, 0.24);
+    --accent-ring: rgba(37, 99, 235, 0.42);
+    --accent-sel: rgba(37, 99, 235, 0.15);
+
+    /* Semantic statuses */
+    --ok: #16A34A;
+    --ok-ink: #15803D;
+    --ok-bg: rgba(22, 163, 74, 0.09);
+    --ok-border: rgba(22, 163, 74, 0.24);
+
+    --warn: #D97706;
+    --warn-ink: #B45309;
+    --warn-bg: rgba(217, 119, 6, 0.09);
+    --warn-border: rgba(217, 119, 6, 0.26);
+
+    --danger: #DC2626;
+    --danger-ink: #B91C1C;
+    --danger-bg: rgba(220, 38, 38, 0.08);
+    --danger-border: rgba(220, 38, 38, 0.24);
+
+    /* Diff surfaces */
+    --diff-add-bg: rgba(22, 163, 74, 0.09);
+    --diff-add-ink: #166534;
+    --diff-del-bg: rgba(220, 38, 38, 0.08);
+    --diff-del-ink: #991B1B;
+
+    /* Modern soft elevation shadows (zero hard offset pixel shadows) */
+    --shadow-panel: 0 0 0 1px rgba(17, 24, 39, 0.065), 0 1px 3px rgba(17, 24, 39, 0.035);
+    --shadow-card: 0 0 0 1px rgba(17, 24, 39, 0.06), 0 1px 2px rgba(17, 24, 39, 0.03);
+    --shadow-card-hover: 0 0 0 1px rgba(17, 24, 39, 0.12), 0 4px 12px -2px rgba(17, 24, 39, 0.07);
+    --shadow-float: 0 0 0 1px rgba(17, 24, 39, 0.08), 0 12px 32px -4px rgba(17, 24, 39, 0.12), 0 2px 6px rgba(17, 24, 39, 0.05);
+    --shadow-composer: 0 0 0 1px rgba(17, 24, 39, 0.09), 0 2px 10px -2px rgba(17, 24, 39, 0.05);
+    --shadow-composer-focus: 0 0 0 1.5px rgba(37, 99, 235, 0.34), 0 6px 20px -4px rgba(17, 24, 39, 0.09);
+    --shadow-btn: 0 1px 2px rgba(17, 24, 39, 0.08);
+    --shadow-btn-hover: 0 2px 6px rgba(17, 24, 39, 0.12);
+    --scrim: rgba(15, 23, 42, 0.26);
+
+    /* Thinking shimmer & live metrics */
+    --matrix-cell-ink: #5A6170;
+    --matrix-cell-ghost: rgba(17, 24, 39, 0.08);
+    --matrix-cell-hot: #111318;
+    --matrix-pill-bg: #F3F4F6;
+    --matrix-pill-border: rgba(17, 24, 39, 0.10);
+    --matrix-pill-hover: #EAECEF;
+    --pixel-dot-grid: transparent;
+
+    --sweep-peak: #2563EB;
+    --sweep-done-peak: #15803D;
+    --thought-base-ink: #8C92A0;
+    --thought-glow-ink: #111318;
+  }
+
+  /* =====================================================================
+     Linear (Native Charcoal Dark — Orca Dark / CodaAI / Sergushkin)
+     ===================================================================== */
+  [data-theme="linear"] {
+    color-scheme: dark;
+    --fg: 243 244 246;
+
+    --surface-canvas: #0E0F12;
+    --surface-panel: #141519;
+    --surface-elevated: #1C1E24;
+    --surface-recessed: #191B20;
+
+    --ink-primary: #F2F3F5;
+    --ink-secondary: #A6ACBA;
+    --ink-muted: #767C8B;
+    --on-ink: #0D0E11;
+    --ink-hover: #FFFFFF;
+
+    --line-soft: rgba(255, 255, 255, 0.068);
+    --line-mid: rgba(255, 255, 255, 0.115);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --window-border: rgba(255, 255, 255, 0.10);
+    --hair: inset 0 0 0 1px var(--line-soft);
+
+    --hover: rgba(255, 255, 255, 0.05);
+    --selected: rgba(255, 255, 255, 0.082);
+    --pill-bg: #23262F;
+    --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+    --accent-signal: #5E8BFF;
+    --accent-ink: var(--accent-signal);
+    --accent-bg: rgba(94, 139, 255, 0.13);
+    --accent-wash: rgba(255, 255, 255, 0.045);
+    --accent-border: rgba(94, 139, 255, 0.30);
+    --accent-ring: rgba(94, 139, 255, 0.48);
+    --accent-sel: rgba(94, 139, 255, 0.24);
+
+    --ok: #34D399;
+    --ok-ink: #6EE7B7;
+    --ok-bg: rgba(52, 211, 153, 0.12);
+    --ok-border: rgba(52, 211, 153, 0.26);
+
+    --warn: #F59E0B;
+    --warn-ink: #FCD34D;
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(245, 158, 11, 0.28);
+
+    --danger: #F87171;
+    --danger-ink: #FCA5A5;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.28);
+
+    --diff-add-bg: rgba(52, 211, 153, 0.11);
+    --diff-add-ink: #A7F3D0;
+    --diff-del-bg: rgba(248, 113, 113, 0.12);
+    --diff-del-ink: #FECACA;
+
+    --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.068), 0 1px 3px rgba(0, 0, 0, 0.28);
+    --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.065), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-card-hover: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 6px 18px -4px rgba(0, 0, 0, 0.45);
+    --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.10), 0 16px 40px -6px rgba(0, 0, 0, 0.62);
+    --shadow-composer: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 4px 16px -4px rgba(0, 0, 0, 0.42);
+    --shadow-composer-focus: 0 0 0 1.5px rgba(94, 139, 255, 0.42), 0 8px 24px -4px rgba(0, 0, 0, 0.54);
+    --shadow-btn: 0 1px 3px rgba(0, 0, 0, 0.32);
+    --shadow-btn-hover: 0 3px 10px rgba(0, 0, 0, 0.44);
+    --scrim: rgba(0, 0, 0, 0.56);
+
+    --matrix-cell-ink: #9AA0AE;
+    --matrix-cell-ghost: rgba(255, 255, 255, 0.08);
+    --matrix-cell-hot: #FFFFFF;
+    --matrix-pill-bg: #1B1D23;
+    --matrix-pill-border: rgba(255, 255, 255, 0.10);
+    --matrix-pill-hover: #23262E;
+    --pixel-dot-grid: transparent;
+
+    --sweep-peak: #FFFFFF;
+    --sweep-done-peak: #6EE7B7;
+    --thought-base-ink: #767C8B;
+    --thought-glow-ink: #F5F6F8;
+  }
+
+  /* =====================================================================
+     Vesper (Warm Studio Charcoal Dark)
+     ===================================================================== */
+  [data-theme="vesper"] {
+    color-scheme: dark;
+    --fg: 240 236 230;
+
+    --surface-canvas: #100F0E;
+    --surface-panel: #161514;
+    --surface-elevated: #201E1C;
+    --surface-recessed: #1B1A18;
+
+    --ink-primary: #F0ECE6;
+    --ink-secondary: #ABA49C;
+    --ink-muted: #7F7972;
+    --on-ink: #0E0D0C;
+    --ink-hover: #FFFDF9;
+
+    --line-soft: rgba(255, 245, 235, 0.07);
+    --line-mid: rgba(255, 245, 235, 0.12);
+    --line-strong: rgba(255, 245, 235, 0.22);
+    --window-border: rgba(255, 245, 235, 0.10);
+    --hair: inset 0 0 0 1px var(--line-soft);
+
+    --hover: rgba(255, 245, 235, 0.05);
+    --selected: rgba(255, 245, 235, 0.085);
+    --pill-bg: #252321;
+    --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 245, 235, 0.08);
+
+    --accent-signal: #F3B178;
+    --accent-ink: var(--accent-signal);
+    --accent-bg: rgba(243, 177, 120, 0.12);
+    --accent-wash: rgba(255, 245, 235, 0.045);
+    --accent-border: rgba(243, 177, 120, 0.30);
+    --accent-ring: rgba(243, 177, 120, 0.45);
+    --accent-sel: rgba(243, 177, 120, 0.22);
+
+    --ok: #59C99B;
+    --ok-ink: #8CE5BE;
+    --ok-bg: rgba(89, 201, 155, 0.12);
+    --ok-border: rgba(89, 201, 155, 0.26);
+
+    --warn: #FFC799;
+    --warn-ink: #FFD8B6;
+    --warn-bg: rgba(255, 199, 153, 0.12);
+    --warn-border: rgba(255, 199, 153, 0.28);
+
+    --danger: #F07178;
+    --danger-ink: #FFA4AA;
+    --danger-bg: rgba(240, 113, 120, 0.12);
+    --danger-border: rgba(240, 113, 120, 0.28);
+
+    --diff-add-bg: rgba(89, 201, 155, 0.11);
+    --diff-add-ink: #ADF0D2;
+    --diff-del-bg: rgba(240, 113, 120, 0.12);
+    --diff-del-ink: #FFC7CB;
+
+    --shadow-panel: 0 0 0 1px rgba(255, 245, 235, 0.07), 0 1px 3px rgba(0, 0, 0, 0.30);
+    --shadow-card: 0 0 0 1px rgba(255, 245, 235, 0.065), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-card-hover: 0 0 0 1px rgba(255, 245, 235, 0.15), 0 6px 18px -4px rgba(0, 0, 0, 0.48);
+    --shadow-float: 0 0 0 1px rgba(255, 245, 235, 0.10), 0 16px 40px -6px rgba(0, 0, 0, 0.64);
+    --shadow-composer: 0 0 0 1px rgba(255, 245, 235, 0.095), 0 4px 16px -4px rgba(0, 0, 0, 0.44);
+    --shadow-composer-focus: 0 0 0 1.5px rgba(243, 177, 120, 0.45), 0 8px 24px -4px rgba(0, 0, 0, 0.56);
+    --shadow-btn: 0 1px 3px rgba(0, 0, 0, 0.34);
+    --shadow-btn-hover: 0 3px 10px rgba(0, 0, 0, 0.46);
+    --scrim: rgba(0, 0, 0, 0.58);
+
+    --matrix-cell-ink: #A09A92;
+    --matrix-cell-ghost: rgba(255, 245, 235, 0.08);
+    --matrix-cell-hot: #FFFDF9;
+    --matrix-pill-bg: #1B1A19;
+    --matrix-pill-border: rgba(255, 245, 235, 0.10);
+    --matrix-pill-hover: #242220;
+    --pixel-dot-grid: transparent;
+
+    --sweep-peak: #FFFFFF;
+    --sweep-done-peak: #8CE5BE;
+    --thought-base-ink: #7C7770;
+    --thought-glow-ink: #FFFDF9;
+  }
+
+  /* =====================================================================
+     Flexoki (Editorial Sage-Slate Dark)
+     ===================================================================== */
+  [data-theme="flexoki"] {
+    color-scheme: dark;
+    --fg: 206 205 195;
+
+    --surface-canvas: #100F0F;
+    --surface-panel: #171615;
+    --surface-elevated: #21201E;
+    --surface-recessed: #1C1B19;
+
+    --ink-primary: #E0DFD6;
+    --ink-secondary: #A2A096;
+    --ink-muted: #7C7A74;
+    --on-ink: #100F0F;
+    --ink-hover: #F2F0E5;
+
+    --line-soft: rgba(230, 228, 217, 0.075);
+    --line-mid: rgba(230, 228, 217, 0.125);
+    --line-strong: rgba(230, 228, 217, 0.24);
+    --window-border: rgba(230, 228, 217, 0.11);
+    --hair: inset 0 0 0 1px var(--line-soft);
+
+    --hover: rgba(230, 228, 217, 0.05);
+    --selected: rgba(230, 228, 217, 0.085);
+    --pill-bg: #292724;
+    --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(230, 228, 217, 0.08);
+
+    --accent-signal: #43B8AD;
+    --accent-ink: var(--accent-signal);
+    --accent-bg: rgba(67, 184, 173, 0.13);
+    --accent-wash: rgba(230, 228, 217, 0.045);
+    --accent-border: rgba(67, 184, 173, 0.30);
+    --accent-ring: rgba(67, 184, 173, 0.46);
+    --accent-sel: rgba(67, 184, 173, 0.22);
+
+    --ok: #879A39;
+    --ok-ink: #AFC45E;
+    --ok-bg: rgba(135, 154, 57, 0.13);
+    --ok-border: rgba(135, 154, 57, 0.28);
+
+    --warn: #D0A215;
+    --warn-ink: #E5BC4A;
+    --warn-bg: rgba(208, 162, 21, 0.13);
+    --warn-border: rgba(208, 162, 21, 0.28);
+
+    --danger: #D14D41;
+    --danger-ink: #EB8178;
+    --danger-bg: rgba(209, 77, 65, 0.13);
+    --danger-border: rgba(209, 77, 65, 0.28);
+
+    --diff-add-bg: rgba(135, 154, 57, 0.12);
+    --diff-add-ink: #C5DA78;
+    --diff-del-bg: rgba(209, 77, 65, 0.13);
+    --diff-del-ink: #F2A8A1;
+
+    --shadow-panel: 0 0 0 1px rgba(230, 228, 217, 0.075), 0 1px 3px rgba(0, 0, 0, 0.30);
+    --shadow-card: 0 0 0 1px rgba(230, 228, 217, 0.07), 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-card-hover: 0 0 0 1px rgba(230, 228, 217, 0.16), 0 6px 18px -4px rgba(0, 0, 0, 0.46);
+    --shadow-float: 0 0 0 1px rgba(230, 228, 217, 0.11), 0 16px 40px -6px rgba(0, 0, 0, 0.62);
+    --shadow-composer: 0 0 0 1px rgba(230, 228, 217, 0.10), 0 4px 16px -4px rgba(0, 0, 0, 0.42);
+    --shadow-composer-focus: 0 0 0 1.5px rgba(67, 184, 173, 0.45), 0 8px 24px -4px rgba(0, 0, 0, 0.54);
+    --shadow-btn: 0 1px 3px rgba(0, 0, 0, 0.32);
+    --shadow-btn-hover: 0 3px 10px rgba(0, 0, 0, 0.44);
+    --scrim: rgba(0, 0, 0, 0.56);
+
+    --matrix-cell-ink: #9A988E;
+    --matrix-cell-ghost: rgba(230, 228, 217, 0.08);
+    --matrix-cell-hot: #F2F0E5;
+    --matrix-pill-bg: #1F1E1C;
+    --matrix-pill-border: rgba(230, 228, 217, 0.10);
+    --matrix-pill-hover: #282623;
+    --pixel-dot-grid: transparent;
+
+    --sweep-peak: #FFFFFF;
+    --sweep-done-peak: #AFC45E;
+    --thought-base-ink: #77756D;
+    --thought-glow-ink: #F2F0E5;
+  }
+}

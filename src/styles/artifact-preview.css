@@ -1,0 +1,508 @@
+@layer tokens, themes, base, layout, components, motion;
+
+@layer components {
+  /* =====================================================================
+     Artifact Preview Workbench — Single-Row Toolbar, Auto-Fit Scaling &
+     In-Place Fullscreen (Zero-Conflict Standalone Stylesheet)
+     ===================================================================== */
+
+  /* Elevate stage-panel above sidebar (35), drawer (70), and narrow-screen stage (30),
+     while remaining safely below global modals (--z-modal: 100) and toasts (--z-toast: 130). */
+  .stage-panel.has-artifact-fullscreen {
+    z-index: 85;
+  }
+
+  /* Prevent split-resizer pointer drags from being swallowed by embedded iframes */
+  .keel-workspace[data-resizing="true"] .artifact-iframe {
+    pointer-events: none;
+  }
+
+  .artifact-workbench {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: var(--surface-panel);
+    overflow: hidden;
+  }
+
+  .artifact-workbench.is-fullscreen {
+    position: fixed;
+    top: var(--titlebar-h, 38px);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: auto;
+    z-index: 85;
+    background: var(--surface-panel);
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* Single-row 38px toolbar — strictly no-wrap across all pane widths (>= 360px) */
+  .artifact-workbench .artifact-toolbar {
+    height: 38px;
+    min-height: 38px;
+    max-height: 38px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--surface-panel);
+    position: relative;
+    z-index: 2;
+  }
+
+  .artifact-toolbar-identity-wrap {
+    flex: 1 1 0%;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .artifact-toolbar-identity {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 2px;
+    overflow: hidden;
+    color: var(--ink-primary);
+  }
+
+  .artifact-switcher-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 7px 0 6px;
+    margin-left: -6px;
+    overflow: hidden;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-primary);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  .artifact-switcher-btn:hover,
+  .artifact-switcher-btn.open {
+    background: var(--hover);
+    border-color: var(--line-soft);
+  }
+
+  .artifact-switcher-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .artifact-identity-icon {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
+  }
+
+  .artifact-identity-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--t-ui);
+    font-weight: 550;
+    line-height: 1.25;
+    color: var(--ink-primary);
+  }
+
+  .artifact-identity-version {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .artifact-switcher-count {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+    padding-left: 2px;
+  }
+
+  .artifact-switcher-chevron {
+    flex-shrink: 0;
+    color: var(--ink-muted);
+    transition: transform var(--dur-fast) var(--ease-fast);
+  }
+
+  .artifact-switcher-chevron.rotated {
+    transform: rotate(180deg);
+  }
+
+  /* Compact right-side controls */
+  .artifact-toolbar-controls {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .artifact-scale-pill {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--line-soft);
+    background: var(--surface-recessed);
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .artifact-scale-pill:hover {
+    background: var(--hover);
+    border-color: var(--line-mid);
+    color: var(--ink-primary);
+  }
+
+  .artifact-scale-pill.is-actual {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+    color: var(--accent-ink);
+  }
+
+  .artifact-scale-pill:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .artifact-mobile-chip {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-bg);
+    color: var(--accent-ink);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background var(--dur-fast) var(--ease-fast);
+  }
+
+  .artifact-mobile-chip:hover {
+    background: var(--accent-sel);
+  }
+
+  .artifact-mobile-chip:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .artifact-mode-seg {
+    padding: 2px;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .artifact-mode-btn {
+    width: 26px;
+    height: 22px;
+    padding: 0;
+  }
+
+  .artifact-toolbar-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--line-soft);
+    flex-shrink: 0;
+  }
+
+  .artifact-toolbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .artifact-workbench .icon-btn.artifact-toolbar-icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+
+  .artifact-popover-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* Popovers opened from toolbar sit at z-index: 95 (above fullscreen 85, below modal 100) */
+  .artifact-popover {
+    position: absolute;
+    top: calc(100% + 5px);
+    padding: 4px;
+    border-radius: var(--r-surface);
+    background: var(--surface-elevated);
+    border: 1px solid var(--line-soft);
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    z-index: calc(var(--z-modal) - 5);
+  }
+
+  .artifact-switcher-popover {
+    left: 0;
+    min-width: 196px;
+    max-width: min(360px, calc(100vw - 24px));
+    max-height: min(360px, 60vh);
+    overflow-y: auto;
+  }
+
+  .artifact-more-popover {
+    right: 0;
+    width: 216px;
+  }
+
+  .artifact-menu-item {
+    width: 100%;
+    min-height: 30px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: var(--r-ctl);
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--t-small);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .artifact-menu-item:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .artifact-menu-item.active {
+    background: var(--selected);
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+
+  .artifact-menu-item:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: -1px;
+  }
+
+  .artifact-menu-item-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .artifact-menu-item-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .artifact-menu-item-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    color: var(--ink-muted);
+  }
+
+  .artifact-menu-sep {
+    height: 1px;
+    margin: 3px 6px;
+    background: var(--line-soft);
+  }
+
+  /* Main canvas region below the 38px toolbar — isolated at z-index: 1 so sticky
+     inner footers (e.g. .paa-footer z-index: 10) never paint over toolbar popovers. */
+  .artifact-canvas-host {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .artifact-viewport-clip {
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .artifact-workbench .artifact-iframe.full.is-scaled {
+    flex: none;
+    min-height: 0;
+  }
+
+  .artifact-workbench .artifact-stage.is-mobile {
+    padding: 16px;
+    overflow: auto;
+  }
+
+  .artifact-workbench .ui-mockup-frame.live.mobile {
+    margin: auto;
+    height: 100%;
+    max-height: 844px;
+    flex: 0 1 auto;
+  }
+
+  .artifact-workbench .ui-mockup-frame.live.mobile.is-scaled {
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+
+  /* Raster image preview — removes legacy 360px cap and supports fit / 100% toggle */
+  .artifact-image-stage {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    padding: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-recessed);
+    overflow: hidden;
+  }
+
+  .artifact-image-stage.is-actual {
+    align-items: flex-start;
+    justify-content: flex-start;
+    overflow: auto;
+  }
+
+  .artifact-image-stage.is-fit .artifact-img-preview {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: var(--r-sm);
+    display: block;
+  }
+
+  .artifact-image-stage.is-actual .artifact-img-preview {
+    max-width: none;
+    max-height: none;
+    width: auto;
+    height: auto;
+    flex-shrink: 0;
+    margin: auto;
+    border-radius: var(--r-sm);
+    display: block;
+  }
+
+  /* Source code and inline document annotator containers */
+  .artifact-src-host {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    overflow: auto;
+    padding: 14px 16px;
+    background: var(--surface-recessed);
+  }
+
+  .artifact-src-host > .artifact-src {
+    min-height: 100%;
+    border-radius: var(--r-ctl);
+  }
+
+  .artifact-doc-host {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* PlanArtifactAnnotator embedded inside workbench — zero nested border / zero duplicate title */
+  .paa-shell.paa-in-workbench {
+    border: none;
+    border-radius: 0;
+  }
+
+  .paa-shell.paa-in-workbench .paa-header {
+    padding: 6px 14px;
+    background: var(--surface-panel);
+  }
+}
+
+@layer motion {
+  /* Disable opacity-fill animation stacking context during fullscreen so sibling
+     .stage-head (z-index: 10) can never bleed above .artifact-workbench.is-fullscreen (85). */
+  .stage-panel.has-artifact-fullscreen .stage-tab-fade {
+    animation: none;
+  }
+}

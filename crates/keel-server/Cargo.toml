@@ -1,0 +1,58 @@
+[package]
+name = "keel-server"
+version = "0.4.24"
+edition = "2021"
+description = "Keel Tier-2 Headless Super-Node: Zero-Knowledge Hub Mailbox, Lease Witness, Rendezvous, and 7x24 Shared BOT Runtime (zero GUI, zero OpenSSL)"
+license-file = "../../LICENSE"
+repository = "https://github.com/langchou/keel"
+
+[lib]
+name = "keel_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "keel-server"
+path = "src/main.rs"
+
+[dependencies]
+keel-mesh = { path = "../keel-mesh" }
+keel-sync = { path = "../keel-sync" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "net", "macros", "process", "signal", "fs"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1"
+chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "3", features = ["serde", "rand_core", "zeroize"] }
+futures-util = "0.3"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-stream = "0.1"
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1.9", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+async-trait = "0.1"
+blake3 = "1.8"
+sha2 = "0.11"
+subtle = "2.6"
+url = "2"
+iroh = "1.6"
+dirs = "5"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = "symbols"
+codegen-units = 16
+debug = false

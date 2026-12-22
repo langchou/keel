@@ -1,0 +1,631 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0BA6B3DB60C00E87F59E8E20 /* KeelCryptoBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115ADC0C21F25497C3B91CF2 /* KeelCryptoBox.swift */; };
+		0D0D995EF616ECD9591DAC1E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 83F6F590E82E6F13D0C71E65 /* Assets.xcassets */; };
+		1AFF3F7DC347B2D9172BD652 /* KeelAppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05935C4C76971B48A18F1F2E /* KeelAppStore.swift */; };
+		27A74AB2C06C2A1DC9E40D7D /* PushChannelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58708138E88DAA45CF434E43 /* PushChannelService.swift */; };
+		320486A82D5D84603F48014D /* KeelMobileCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37DBE99D5B1C60DD2E813F1F /* KeelMobileCoreTests.swift */; };
+		403DD90E43941C01DF7FBFE1 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BE9DBA87C90BED14A16542EB /* Security.framework */; };
+		48768D7D85EC0257FE570A96 /* DecisionSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0DCE0C82ACBFA71CFDEA279 /* DecisionSheetView.swift */; };
+		4F3B2E039C8206B6897EAAF9 /* KeelKeychainVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D7533B9FDB2855D282F0D1 /* KeelKeychainVault.swift */; };
+		5FB5E43850B9107FE3478F73 /* SubagentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E0308519EE8C4B445F7DAB1 /* SubagentDetailView.swift */; };
+		7A53EDE3C55ACE624DAA3932 /* KeelModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF6F1DC970D3DE8FFE1CA5B2 /* KeelModels.swift */; };
+		81B0FC586887A3B5C855E2FC /* KeelDeepLinkRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA3B70BFC9A6DDC01ED29E1E /* KeelDeepLinkRouter.swift */; };
+		8261135FC48F9CB88AE22862 /* KeelTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4DFCA1909824E39EFAF0F5 /* KeelTheme.swift */; };
+		8A6490914170DA544193FAA6 /* ChatDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A83A7F1A7C2AE53689AF835 /* ChatDetailView.swift */; };
+		937CFD8F9301E332DC8597E9 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2A44575FA0F86006D2F62EA /* AVFoundation.framework */; };
+		9FDA848240124AD737A76163 /* WorkTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E0966866743B80C0B9FCFC /* WorkTabView.swift */; };
+		9FF7723AE98BADEF7B6A1F70 /* KeelGatewayClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18C42DD770DC67C35CB617B1 /* KeelGatewayClient.swift */; };
+		A394DC99EDF987F31844C057 /* SettingsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A682E3837BB2E1C77871F3D /* SettingsTabView.swift */; };
+		A45A201A18CF866112D182FE /* QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD428D5E5A63B9C63D303427 /* QRScannerSheet.swift */; };
+		B75D8A0374F6E2CC4B3DEA50 /* KeelMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5955B5EBCE695767B3F163E6 /* KeelMobileApp.swift */; };
+		C555154E70CF3493BFBEDEDE /* KeelImageDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = D97F6D73665C8B7D2CE3F05C /* KeelImageDraft.swift */; };
+		E1015BFC800D445859FC9D63 /* ChatsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A93383448D5E168814C7747 /* ChatsTabView.swift */; };
+		F0800A47F25C16EEB6D67BDA /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2BA1CE5FCDB3B60D49C0323 /* Network.framework */; };
+		F2F834B0F667D56984D38A34 /* BotsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B989B897FA5A09A57EFF672E /* BotsTabView.swift */; };
+		F5E517E18DF3DD20D82217FC /* ConnectDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B12902473AC6FCCF7EA21F47 /* ConnectDetailView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		26C36E9553E0B9B35BAF3E4C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8BE3F835A27792728777381D /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 28D147997E85549C9CADDC3D;
+			remoteInfo = KeelMobile;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		05935C4C76971B48A18F1F2E /* KeelAppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelAppStore.swift; sourceTree = "<group>"; };
+		115ADC0C21F25497C3B91CF2 /* KeelCryptoBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelCryptoBox.swift; sourceTree = "<group>"; };
+		18C42DD770DC67C35CB617B1 /* KeelGatewayClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelGatewayClient.swift; sourceTree = "<group>"; };
+		37DBE99D5B1C60DD2E813F1F /* KeelMobileCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelMobileCoreTests.swift; sourceTree = "<group>"; };
+		4A83A7F1A7C2AE53689AF835 /* ChatDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDetailView.swift; sourceTree = "<group>"; };
+		4E0308519EE8C4B445F7DAB1 /* SubagentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentDetailView.swift; sourceTree = "<group>"; };
+		58708138E88DAA45CF434E43 /* PushChannelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushChannelService.swift; sourceTree = "<group>"; };
+		5955B5EBCE695767B3F163E6 /* KeelMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelMobileApp.swift; sourceTree = "<group>"; };
+		6ABEDC14B506F411E55208FC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		7A682E3837BB2E1C77871F3D /* SettingsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabView.swift; sourceTree = "<group>"; };
+		83F6F590E82E6F13D0C71E65 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8A93383448D5E168814C7747 /* ChatsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsTabView.swift; sourceTree = "<group>"; };
+		A0D7533B9FDB2855D282F0D1 /* KeelKeychainVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelKeychainVault.swift; sourceTree = "<group>"; };
+		A0DCE0C82ACBFA71CFDEA279 /* DecisionSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecisionSheetView.swift; sourceTree = "<group>"; };
+		B12902473AC6FCCF7EA21F47 /* ConnectDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectDetailView.swift; sourceTree = "<group>"; };
+		B989B897FA5A09A57EFF672E /* BotsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotsTabView.swift; sourceTree = "<group>"; };
+		BE9DBA87C90BED14A16542EB /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		CDD17AF61ADE7FDD3BDF8C18 /* KeelMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = KeelMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D2A44575FA0F86006D2F62EA /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
+		D2BA1CE5FCDB3B60D49C0323 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		D97F6D73665C8B7D2CE3F05C /* KeelImageDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelImageDraft.swift; sourceTree = "<group>"; };
+		DED7C97C4B450F14338810D3 /* KeelMobileTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KeelMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DF4DFCA1909824E39EFAF0F5 /* KeelTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelTheme.swift; sourceTree = "<group>"; };
+		E8E0966866743B80C0B9FCFC /* WorkTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkTabView.swift; sourceTree = "<group>"; };
+		EA3B70BFC9A6DDC01ED29E1E /* KeelDeepLinkRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelDeepLinkRouter.swift; sourceTree = "<group>"; };
+		EF6F1DC970D3DE8FFE1CA5B2 /* KeelModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeelModels.swift; sourceTree = "<group>"; };
+		FD428D5E5A63B9C63D303427 /* QRScannerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerSheet.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DDB8B3D6F6CA6B04AA26BDA8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				403DD90E43941C01DF7FBFE1 /* Security.framework in Frameworks */,
+				F0800A47F25C16EEB6D67BDA /* Network.framework in Frameworks */,
+				937CFD8F9301E332DC8597E9 /* AVFoundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		070A9C4E0B98AF8EBE5A312D /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				D97F6D73665C8B7D2CE3F05C /* KeelImageDraft.swift */,
+				EF6F1DC970D3DE8FFE1CA5B2 /* KeelModels.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		14D0DB097859D5FED2A3C2B2 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				5955B5EBCE695767B3F163E6 /* KeelMobileApp.swift */,
+				5A7C063BF3BDF2DCADA248B7 /* Crypto */,
+				070A9C4E0B98AF8EBE5A312D /* Models */,
+				7454D0D38D00186C4CCC8444 /* Navigation */,
+				6EFF0EE85276C645C83592EE /* Networking */,
+				D6F370E1F1D59F1AB094851D /* Services */,
+				C829B9EDCE80FE09BC06B9EB /* Store */,
+				8215410F0968EE5B20E4881E /* Theme */,
+				B9EE45111AC2D63447D4DF68 /* Views */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		3F672660278BAD8A0EAA81FE = {
+			isa = PBXGroup;
+			children = (
+				C7DFDABEEF4326A7BC4D2ECC /* KeelMobile */,
+				E8C61A16793E9FE46FD7D285 /* KeelMobileTests */,
+				8062C1892469CA379516723A /* Frameworks */,
+				74E374BFB3A5D4E24BA1AC65 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5A7C063BF3BDF2DCADA248B7 /* Crypto */ = {
+			isa = PBXGroup;
+			children = (
+				115ADC0C21F25497C3B91CF2 /* KeelCryptoBox.swift */,
+				A0D7533B9FDB2855D282F0D1 /* KeelKeychainVault.swift */,
+			);
+			path = Crypto;
+			sourceTree = "<group>";
+		};
+		6EFF0EE85276C645C83592EE /* Networking */ = {
+			isa = PBXGroup;
+			children = (
+				18C42DD770DC67C35CB617B1 /* KeelGatewayClient.swift */,
+			);
+			path = Networking;
+			sourceTree = "<group>";
+		};
+		7454D0D38D00186C4CCC8444 /* Navigation */ = {
+			isa = PBXGroup;
+			children = (
+				EA3B70BFC9A6DDC01ED29E1E /* KeelDeepLinkRouter.swift */,
+			);
+			path = Navigation;
+			sourceTree = "<group>";
+		};
+		74E374BFB3A5D4E24BA1AC65 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				CDD17AF61ADE7FDD3BDF8C18 /* KeelMobile.app */,
+				DED7C97C4B450F14338810D3 /* KeelMobileTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8062C1892469CA379516723A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				D2A44575FA0F86006D2F62EA /* AVFoundation.framework */,
+				D2BA1CE5FCDB3B60D49C0323 /* Network.framework */,
+				BE9DBA87C90BED14A16542EB /* Security.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		8215410F0968EE5B20E4881E /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				DF4DFCA1909824E39EFAF0F5 /* KeelTheme.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		ABE7AAA1EE5E4814C4501E4E /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				83F6F590E82E6F13D0C71E65 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		B9EE45111AC2D63447D4DF68 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				B989B897FA5A09A57EFF672E /* BotsTabView.swift */,
+				4A83A7F1A7C2AE53689AF835 /* ChatDetailView.swift */,
+				8A93383448D5E168814C7747 /* ChatsTabView.swift */,
+				B12902473AC6FCCF7EA21F47 /* ConnectDetailView.swift */,
+				A0DCE0C82ACBFA71CFDEA279 /* DecisionSheetView.swift */,
+				FD428D5E5A63B9C63D303427 /* QRScannerSheet.swift */,
+				7A682E3837BB2E1C77871F3D /* SettingsTabView.swift */,
+				4E0308519EE8C4B445F7DAB1 /* SubagentDetailView.swift */,
+				E8E0966866743B80C0B9FCFC /* WorkTabView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		C7DFDABEEF4326A7BC4D2ECC /* KeelMobile */ = {
+			isa = PBXGroup;
+			children = (
+				6ABEDC14B506F411E55208FC /* Info.plist */,
+				ABE7AAA1EE5E4814C4501E4E /* Resources */,
+				14D0DB097859D5FED2A3C2B2 /* Sources */,
+			);
+			path = KeelMobile;
+			sourceTree = "<group>";
+		};
+		C829B9EDCE80FE09BC06B9EB /* Store */ = {
+			isa = PBXGroup;
+			children = (
+				05935C4C76971B48A18F1F2E /* KeelAppStore.swift */,
+			);
+			path = Store;
+			sourceTree = "<group>";
+		};
+		D6F370E1F1D59F1AB094851D /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				58708138E88DAA45CF434E43 /* PushChannelService.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		E8C61A16793E9FE46FD7D285 /* KeelMobileTests */ = {
+			isa = PBXGroup;
+			children = (
+				37DBE99D5B1C60DD2E813F1F /* KeelMobileCoreTests.swift */,
+			);
+			path = KeelMobileTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		28D147997E85549C9CADDC3D /* KeelMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FBA65E793B6921525DA1AE15 /* Build configuration list for PBXNativeTarget "KeelMobile" */;
+			buildPhases = (
+				F7CF20D20298B6C659D36682 /* Sources */,
+				EF20C4A2A62A97B63CE4BC02 /* Resources */,
+				DDB8B3D6F6CA6B04AA26BDA8 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = KeelMobile;
+			packageProductDependencies = (
+			);
+			productName = KeelMobile;
+			productReference = CDD17AF61ADE7FDD3BDF8C18 /* KeelMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F816FAACE9143965E92AA5BA /* KeelMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7439C7FC8E0B484AC12A063C /* Build configuration list for PBXNativeTarget "KeelMobileTests" */;
+			buildPhases = (
+				4D21F9319775C6E603BF3132 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F9428FB5FD7F7AE79733C895 /* PBXTargetDependency */,
+			);
+			name = KeelMobileTests;
+			packageProductDependencies = (
+			);
+			productName = KeelMobileTests;
+			productReference = DED7C97C4B450F14338810D3 /* KeelMobileTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		8BE3F835A27792728777381D /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					28D147997E85549C9CADDC3D = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					F816FAACE9143965E92AA5BA = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 9741E6726CDEE2AE4D7E0990 /* Build configuration list for PBXProject "KeelMobile" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 3F672660278BAD8A0EAA81FE;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 74E374BFB3A5D4E24BA1AC65 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				28D147997E85549C9CADDC3D /* KeelMobile */,
+				F816FAACE9143965E92AA5BA /* KeelMobileTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EF20C4A2A62A97B63CE4BC02 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0D0D995EF616ECD9591DAC1E /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		4D21F9319775C6E603BF3132 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				320486A82D5D84603F48014D /* KeelMobileCoreTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F7CF20D20298B6C659D36682 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2F834B0F667D56984D38A34 /* BotsTabView.swift in Sources */,
+				8A6490914170DA544193FAA6 /* ChatDetailView.swift in Sources */,
+				E1015BFC800D445859FC9D63 /* ChatsTabView.swift in Sources */,
+				F5E517E18DF3DD20D82217FC /* ConnectDetailView.swift in Sources */,
+				48768D7D85EC0257FE570A96 /* DecisionSheetView.swift in Sources */,
+				1AFF3F7DC347B2D9172BD652 /* KeelAppStore.swift in Sources */,
+				0BA6B3DB60C00E87F59E8E20 /* KeelCryptoBox.swift in Sources */,
+				81B0FC586887A3B5C855E2FC /* KeelDeepLinkRouter.swift in Sources */,
+				9FF7723AE98BADEF7B6A1F70 /* KeelGatewayClient.swift in Sources */,
+				C555154E70CF3493BFBEDEDE /* KeelImageDraft.swift in Sources */,
+				4F3B2E039C8206B6897EAAF9 /* KeelKeychainVault.swift in Sources */,
+				B75D8A0374F6E2CC4B3DEA50 /* KeelMobileApp.swift in Sources */,
+				7A53EDE3C55ACE624DAA3932 /* KeelModels.swift in Sources */,
+				8261135FC48F9CB88AE22862 /* KeelTheme.swift in Sources */,
+				27A74AB2C06C2A1DC9E40D7D /* PushChannelService.swift in Sources */,
+				A45A201A18CF866112D182FE /* QRScannerSheet.swift in Sources */,
+				A394DC99EDF987F31844C057 /* SettingsTabView.swift in Sources */,
+				5FB5E43850B9107FE3478F73 /* SubagentDetailView.swift in Sources */,
+				9FDA848240124AD737A76163 /* WorkTabView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		F9428FB5FD7F7AE79733C895 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 28D147997E85549C9CADDC3D /* KeelMobile */;
+			targetProxy = 26C36E9553E0B9B35BAF3E4C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		24B6AD9CADCF61D96DEF5227 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = KeelMobile/KeelSideload.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = KeelMobile/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Keel;
+				INFOPLIST_KEY_NSCameraUsageDescription = "用于扫描 Keel 配对二维码及拍摄问题截图发送给智能体。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "用于连接局域网或自托管网关上的 Keel 节点服务。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于从相册选择架构图或错误截图作为对话附件发送。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.keel.mobile;
+				PRODUCT_NAME = Keel;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		7AD1C6B94D3895C6BFE15333 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = KeelMobile/KeelSideload.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = KeelMobile/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Keel;
+				INFOPLIST_KEY_NSCameraUsageDescription = "用于扫描 Keel 配对二维码及拍摄问题截图发送给智能体。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "用于连接局域网或自托管网关上的 Keel 节点服务。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于从相册选择架构图或错误截图作为对话附件发送。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.keel.mobile;
+				PRODUCT_NAME = Keel;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		7C10EC0BC1A4EB4DFDD4FA98 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.keel.mobile.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Keel.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Keel";
+			};
+			name = Release;
+		};
+		8B97B6CA514BF00C2D8C0174 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.keel.mobile.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Keel.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Keel";
+			};
+			name = Debug;
+		};
+		8D6CBE4D2E2FF60480CBF47F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 24;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.24;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		8DA2FCDCA67604C373F314C7 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 24;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.24;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7439C7FC8E0B484AC12A063C /* Build configuration list for PBXNativeTarget "KeelMobileTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8B97B6CA514BF00C2D8C0174 /* Debug */,
+				7C10EC0BC1A4EB4DFDD4FA98 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9741E6726CDEE2AE4D7E0990 /* Build configuration list for PBXProject "KeelMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8D6CBE4D2E2FF60480CBF47F /* Debug */,
+				8DA2FCDCA67604C373F314C7 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FBA65E793B6921525DA1AE15 /* Build configuration list for PBXNativeTarget "KeelMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				24B6AD9CADCF61D96DEF5227 /* Debug */,
+				7AD1C6B94D3895C6BFE15333 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 8BE3F835A27792728777381D /* Project object */;
+}

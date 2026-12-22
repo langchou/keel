@@ -1,0 +1,44 @@
+[Unit]
+Description=Keel Tier-2 Headless Super-Node (Hub Mailbox, Lease Witness, Rendezvous & Shared BOTs)
+Documentation=https://github.com/langchou/keel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=keel
+Group=keel
+StateDirectory=keel-server
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/keel-server
+
+# Optional operator env file (chmod 0600 root:keel) for KEEL_SERVER_API_TOKEN / KEEL_PUSH_WEBHOOK_URL / KEEL_RELAY_URL.
+# NEVER hardcode tokens, passwords, or webhook secrets in this unit file.
+EnvironmentFile=-/etc/keel-server/env
+Environment=RUST_LOG=keel_server=info,keel_mesh=info
+Environment=KEEL_SERVER_DATA_DIR=/var/lib/keel-server
+Environment=KEEL_PRIVACY_MODE=direct-or-private-relay
+
+# Strictly binds the internal HTTP ops API to loopback 127.0.0.1:8790.
+ExecStart=/usr/local/bin/keel-server --data-dir /var/lib/keel-server run --listen 127.0.0.1:8790
+
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+# Systemd defense-in-depth hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/keel-server
+
+[Install]
+WantedBy=multi-user.target

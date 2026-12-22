@@ -1,0 +1,49 @@
+{
+  "name": "keel",
+  "private": true,
+  "version": "0.4.24",
+  "description": "Keel — Lightweight Cross-Platform Personal ADE (Tauri v2 + Rust Microkernel + ACP + React 19)",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/langchou/keel.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "self:host": "node scripts/keel-self-debug.mjs --host",
+    "self:check": "pnpm build && cargo test --manifest-path src-tauri/Cargo.toml --lib --no-fail-fast && cargo check --manifest-path src-tauri/Cargo.toml --bins",
+    "self:debug": "node scripts/keel-self-debug.mjs",
+    "self:web": "node scripts/keel-self-debug.mjs --web-only",
+    "web:dev": "pnpm --dir apps/web dev",
+    "web:build": "pnpm --dir apps/web build",
+    "account:serve": "cargo run --manifest-path crates/keel-server/Cargo.toml -- account-serve --listen 127.0.0.1:8791 --web-dist-dir apps/web/dist --allow-dev-login true"
+  },
+  "dependencies": {
+    "@lobehub/icons-static-svg": "^1.83.0",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.1",
+    "@tauri-apps/plugin-shell": "^2.2.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "highlight.js": "^11.12.0",
+    "kubai-icons-react": "^0.23.1",
+    "marked": "^18.4.1",
+    "motion": "^15.0.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

@@ -1,0 +1,277 @@
+@layer tokens, themes, base, layout, components, motion;
+
+@layer components {
+  /* =====================================================================
+     Shared Orca File Explorer & Rich File Viewer Token Upgrades
+     (Harmonious with existing .file-preview-* & .fp-* classes)
+     ===================================================================== */
+
+  .file-explorer-layout,
+  .fp-layout {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .file-explorer-sidebar,
+  .fp-tree-sidebar {
+    width: 224px;
+    min-width: 180px;
+    max-width: 45%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface-recessed);
+    border-right: 1px solid var(--line-soft);
+    flex-shrink: 0;
+  }
+
+  .file-explorer-search,
+  .fp-tree-search {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--line-soft);
+    flex-shrink: 0;
+  }
+
+  .file-explorer-search input,
+  .fp-tree-search input {
+    width: 100%;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-ctl);
+    border: 1px solid var(--line-soft);
+    background: var(--surface-panel);
+    color: var(--ink-primary);
+    font-size: var(--t-small);
+    outline: none;
+    transition: border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  .file-explorer-search input:focus,
+  .fp-tree-search input:focus {
+    border-color: var(--accent-border);
+  }
+
+  .file-explorer-tree,
+  .fp-tree-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .file-explorer-row,
+  .fp-tree-row {
+    width: 100%;
+    height: 26px;
+    padding: 0 7px;
+    border: none;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: var(--t-small);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .file-explorer-row:hover,
+  .fp-tree-row:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .file-explorer-row.active,
+  .fp-tree-row.active {
+    background: var(--selected);
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+
+  /* Clickable Path Breadcrumbs */
+  .file-preview-breadcrumbs,
+  .fp-breadcrumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    color: var(--ink-muted);
+  }
+
+  .file-preview-crumb,
+  .fp-crumb {
+    padding: 1px 4px;
+    border-radius: 4px;
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .file-preview-crumb:hover,
+  .fp-crumb:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  /* In-File Find Bar */
+  .file-preview-findbar,
+  .fp-find-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: var(--surface-recessed);
+    border-bottom: 1px solid var(--line-soft);
+    flex-shrink: 0;
+  }
+
+  .file-preview-findbar input,
+  .fp-find-input {
+    flex: 1;
+    min-width: 100px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-ctl);
+    border: 1px solid var(--line-soft);
+    background: var(--surface-panel);
+    color: var(--ink-primary);
+    font-size: var(--t-small);
+    outline: none;
+  }
+
+  .file-preview-findbar input:focus,
+  .fp-find-input:focus {
+    border-color: var(--accent-border);
+  }
+
+  .fp-find-mark {
+    background: var(--warn-bg);
+    color: var(--ink-primary);
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px var(--warn-border);
+  }
+
+  .fp-find-mark.active {
+    background: var(--accent-sel);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+
+  /* Rich CSV/TSV Table & Editor Surface */
+  .file-preview-table-wrap,
+  .fp-table-wrap {
+    padding: 12px 16px 24px;
+    overflow: auto;
+  }
+
+  .file-preview-table,
+  .fp-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--t-small);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-ctl);
+    overflow: hidden;
+  }
+
+  .file-preview-table th,
+  .fp-table th {
+    position: sticky;
+    top: 0;
+    padding: 7px 10px;
+    text-align: left;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    background: var(--surface-recessed);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .file-preview-table td,
+  .fp-table td {
+    padding: 6px 10px;
+    color: var(--ink-primary);
+    border-bottom: 1px solid var(--line-soft);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .file-preview-table tr:last-child td,
+  .fp-table tr:last-child td {
+    border-bottom: none;
+  }
+
+  .file-preview-editor,
+  .fp-editor-textarea {
+    width: 100%;
+    height: 100%;
+    min-height: 320px;
+    padding: 14px 16px;
+    border: none;
+    outline: none;
+    resize: none;
+    background: var(--surface-panel);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.62;
+    tab-size: 2;
+  }
+
+  /* Theme-Safe Zero-Dep Syntax Highlight Tokens */
+  .fp-tok-kw {
+    color: #7C3AED;
+    font-weight: 500;
+  }
+  .fp-tok-str {
+    color: #0F766E;
+  }
+  .fp-tok-num {
+    color: #B45309;
+  }
+  .fp-tok-com {
+    color: var(--ink-muted);
+    font-style: italic;
+  }
+  .fp-tok-type {
+    color: #1D4ED8;
+  }
+
+  [data-theme="linear"] .fp-tok-kw,
+  [data-theme="vesper"] .fp-tok-kw,
+  [data-theme="flexoki"] .fp-tok-kw {
+    color: #C4B5FD;
+  }
+
+  [data-theme="linear"] .fp-tok-str,
+  [data-theme="vesper"] .fp-tok-str,
+  [data-theme="flexoki"] .fp-tok-str {
+    color: #6EE7B7;
+  }
+
+  [data-theme="linear"] .fp-tok-num,
+  [data-theme="vesper"] .fp-tok-num,
+  [data-theme="flexoki"] .fp-tok-num {
+    color: #FCD34D;
+  }
+
+  [data-theme="linear"] .fp-tok-type,
+  [data-theme="vesper"] .fp-tok-type,
+  [data-theme="flexoki"] .fp-tok-type {
+    color: #93C5FD;
+  }
+}

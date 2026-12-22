@@ -1,0 +1,995 @@
+@layer tokens, themes, base, layout, components, motion;
+
+@layer components {
+  /* =====================================================================
+     Orca-Caliber Floating Composer + Context Meta Footer
+     ===================================================================== */
+  .orca-composer-wrap {
+    padding: 6px 24px 12px;
+    flex-shrink: 0;
+  }
+
+  .orca-composer-anchor {
+    max-width: 740px;
+    margin: 0 auto;
+    position: relative;
+  }
+
+  .orca-composer-card {
+    border-radius: 16px;
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle, var(--line-mid));
+    box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.08);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    container-type: inline-size;
+    container-name: composer-box;
+    transition:
+      border-color var(--dur-base) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out),
+      background var(--dur-base) var(--ease-out);
+  }
+
+  [data-theme="linear"] .orca-composer-card,
+  [data-theme="vesper"] .orca-composer-card,
+  [data-theme="flexoki"] .orca-composer-card {
+    box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.36);
+  }
+
+  .orca-composer-card:hover {
+    border-color: var(--line-strong);
+  }
+
+  .orca-composer-card:focus-within {
+    border-color: var(--line-strong);
+    box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.14);
+  }
+
+  [data-theme="linear"] .orca-composer-card:focus-within,
+  [data-theme="vesper"] .orca-composer-card:focus-within,
+  [data-theme="flexoki"] .orca-composer-card:focus-within {
+    box-shadow: 0 8px 26px -6px rgba(0, 0, 0, 0.48);
+  }
+
+  .orca-composer-card.drag-over {
+    border-color: var(--accent-signal);
+    box-shadow: 0 0 0 1px var(--accent-border), 0 8px 24px -6px rgba(0, 0, 0, 0.18);
+  }
+
+  /* Docked Trays inside Composer (preserve 16px top radius without clipping popovers) */
+  .orca-composer-card .composer-tray {
+    border-radius: 0;
+  }
+
+  .orca-composer-card > .collapse-region:first-child .composer-tray,
+  .orca-composer-card > .composer-tray:first-child {
+    border-radius: 15px 15px 0 0;
+  }
+
+  .orca-composer-drop-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-bottom: 1px dashed var(--accent-border);
+    background: var(--accent-bg);
+    color: var(--accent-ink);
+    font-size: var(--t-small);
+    font-weight: 500;
+    border-radius: 15px 15px 0 0;
+  }
+
+  /* Top Multi-Target @Bot Routing Preview Strip */
+  .orca-routing-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 9px 14px 7px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .orca-routing-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .orca-routing-chips {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .orca-routing-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 4px 0 7px;
+    border-radius: var(--r-sm);
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+    color: var(--accent-signal);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    max-width: 220px;
+  }
+
+  .orca-routing-chip.kind-worker {
+    background: var(--emerald-bg, var(--accent-bg));
+    box-shadow: inset 0 0 0 1px var(--emerald-border, var(--accent-border));
+    color: var(--emerald-ink, var(--accent-signal));
+  }
+
+  .orca-routing-chip-handle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .orca-routing-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    color: currentColor;
+    opacity: 0.72;
+    transition: opacity 110ms var(--ease-fast), background 110ms var(--ease-fast);
+  }
+
+  .orca-routing-chip-remove:hover {
+    opacity: 1;
+    background: rgba(128, 128, 128, 0.14);
+  }
+
+  /* Textarea Input Area */
+  .orca-composer-input-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 13px 16px 6px;
+  }
+
+  .orca-routing-bar + .orca-composer-input-row {
+    padding-top: 9px;
+  }
+
+  .orca-composer-textarea {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    font-family: var(--font-sans);
+    font-size: var(--t-read);
+    line-height: 22px;
+    min-height: 24px;
+    max-height: 168px;
+    resize: none;
+    overflow-y: hidden;
+    padding: 0;
+    color: var(--ink-primary);
+    outline: none;
+  }
+
+  .orca-composer-textarea::placeholder {
+    color: var(--ink-muted);
+  }
+
+  .orca-composer-textarea:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  /* Atomic Inline Chip Plain-Text Composer Surface */
+  .orca-composer-editor {
+    position: relative;
+    overflow-y: auto;
+    overflow-x: hidden;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    cursor: text;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .orca-composer-editor[data-empty="true"]::before {
+    content: attr(data-placeholder);
+    position: absolute;
+    inset: 0;
+    color: var(--ink-muted);
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .orca-composer-editor.is-disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .orca-composer-editor.has-selected-chip {
+    caret-color: transparent;
+  }
+
+  /* Atomic Non-Editable Inline Image Chip ([图片 #N]) */
+  .orca-img-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3.5px;
+    height: 20px;
+    padding: 0 6px 0 5px;
+    margin: 0 1px;
+    vertical-align: -3px;
+    border-radius: 5px;
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
+    color: var(--accent-signal);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-modify: read-only;
+    transition:
+      background 110ms var(--ease-fast),
+      box-shadow 110ms var(--ease-fast);
+  }
+
+  .orca-img-chip:hover {
+    background: var(--accent-sel);
+  }
+
+  .orca-img-chip.is-selected {
+    background: var(--accent-sel);
+    box-shadow:
+      inset 0 0 0 1.25px var(--accent-signal),
+      0 0 0 2px var(--accent-ring);
+  }
+
+  .orca-img-chip-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0.9;
+    pointer-events: none;
+  }
+
+  .orca-img-chip-label {
+    letter-spacing: -0.005em;
+    pointer-events: none;
+  }
+
+  .orca-img-chip-idx {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    pointer-events: none;
+  }
+
+  /* Left / Right Split Bottom Toolbar */
+  .orca-composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px 9px;
+    min-height: 38px;
+  }
+
+  .orca-composer-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .orca-composer-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    min-width: 0;
+  }
+
+  /* Compact Toolbar Icon Triggers (+, Permission Shield) */
+  .orca-ctl-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .orca-icon-trigger {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-ctl);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .orca-icon-trigger:hover:not(:disabled),
+  .orca-icon-trigger.open {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .orca-icon-trigger.open {
+    border-color: var(--line-soft);
+  }
+
+  .orca-icon-trigger:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  .orca-icon-trigger:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .orca-icon-trigger:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .orca-icon-trigger.perm-auto {
+    color: var(--ink-secondary);
+  }
+
+  .orca-icon-trigger.perm-full {
+    color: var(--warn-ink);
+  }
+
+  .orca-icon-trigger.perm-full:hover:not(:disabled),
+  .orca-icon-trigger.perm-full.open {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+  }
+
+  /* Anchored Compact Popovers (+ Attach & Permission Mode) */
+  .orca-popover {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 0;
+    z-index: var(--z-popover);
+    border-radius: var(--r-surface);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle, var(--line-mid));
+    box-shadow: var(--shadow-float);
+    padding: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .orca-popover.plus-popover {
+    width: 272px;
+    max-width: min(272px, calc(100vw - 28px));
+  }
+
+  .orca-popover.perm-popover {
+    width: 248px;
+    max-width: min(248px, calc(100vw - 28px));
+  }
+
+  .orca-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px 5px;
+    font-size: var(--t-meta);
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+
+  .orca-popover-row {
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 8px;
+    border-radius: var(--r-ctl);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    color: var(--ink-primary);
+    background: transparent;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-popover-row:hover {
+    background: var(--hover);
+  }
+
+  .orca-popover-row.selected {
+    background: var(--selected);
+  }
+
+  .orca-popover-row-icon {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-secondary);
+    flex-shrink: 0;
+  }
+
+  .orca-popover-row.warn-row .orca-popover-row-icon {
+    color: var(--warn-ink);
+  }
+
+  .orca-popover-row-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .orca-popover-row-title {
+    font-size: var(--t-small);
+    font-weight: 500;
+    color: var(--ink-primary);
+    line-height: 1.3;
+  }
+
+  .orca-popover-row-sub {
+    font-size: var(--t-meta);
+    color: var(--ink-muted);
+    line-height: 1.35;
+  }
+
+  .orca-popover-row-end {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    flex-shrink: 0;
+  }
+
+  .orca-popover-row.selected .orca-popover-row-end {
+    color: var(--ink-primary);
+  }
+
+  .orca-popover-sep {
+    height: 1px;
+    background: var(--line-soft);
+    margin: 4px 6px;
+  }
+
+  .orca-path-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px 2px;
+  }
+
+  .orca-path-input {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--line-soft);
+    background: var(--surface-recessed);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    transition: border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-path-input::placeholder {
+    font-family: var(--font-sans);
+    color: var(--ink-muted);
+  }
+
+  .orca-path-input:focus {
+    outline: none;
+    border-color: var(--line-strong);
+  }
+
+  .orca-path-submit {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: var(--r-sm);
+    background: var(--surface-recessed);
+    border: 1px solid var(--line-mid);
+    color: var(--ink-primary);
+    font-size: var(--t-meta);
+    font-weight: 500;
+    flex-shrink: 0;
+    transition: background var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-path-submit:hover:not(:disabled) {
+    background: var(--selected);
+  }
+
+  .orca-path-submit:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Unified Compact Engine + Model + Effort Trigger Slot (Right-Aligned) */
+  .orca-composer-picker-slot {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .orca-composer-picker-slot .mep-pill.unified {
+    min-width: 0;
+    max-width: 290px;
+    height: 28px;
+    padding: 0 7px;
+    gap: 5px;
+    border-radius: var(--r-ctl);
+  }
+
+  .orca-composer-picker-slot .mep-pill.unified .mep-pill-agent-name.has-model,
+  .orca-composer-picker-slot .mep-pill.unified .mep-pill-sep,
+  .orca-composer-picker-slot .mep-pill.unified .mep-pill-sep + .mep-pill-logo {
+    display: none;
+  }
+
+  .orca-composer-picker-slot .mep-pill-text {
+    gap: 5px;
+  }
+
+  .orca-composer-picker-slot .mep-pill-effort {
+    color: var(--ink-muted);
+    font-weight: 400;
+  }
+
+  /* Circular SVG Context-Window Ring Meter */
+  .orca-ctx-ring-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .orca-ctx-ring-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--r-ctl);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-secondary);
+    background: transparent;
+    transition: background var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-ctx-ring-btn:hover,
+  .orca-ctx-ring-btn:focus-visible {
+    background: var(--hover);
+    outline: none;
+  }
+
+  .orca-ctx-ring-svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+    transform: rotate(-90deg);
+  }
+
+  .orca-ctx-ring-track {
+    fill: none;
+    stroke: var(--line-mid);
+    stroke-width: 1.85;
+  }
+
+  .orca-ctx-ring-arc {
+    fill: none;
+    stroke: var(--ink-primary);
+    stroke-opacity: 0.85;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    transition:
+      stroke-dashoffset 220ms var(--ease-out),
+      stroke var(--dur-base) var(--ease-fast);
+  }
+
+  .orca-ctx-ring-arc.tone-warn {
+    stroke: var(--warn);
+    stroke-opacity: 1;
+  }
+
+  .orca-ctx-ring-arc.tone-danger {
+    stroke: var(--danger);
+    stroke-opacity: 1;
+  }
+
+  .orca-ctx-tooltip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: -6px;
+    padding: 5px 9px;
+    border-radius: var(--r-ctl);
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-subtle, var(--line-mid));
+    box-shadow: var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(3px);
+    z-index: var(--z-popover);
+    transition:
+      opacity var(--dur-fast) var(--ease-fast),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .orca-ctx-ring-wrap:hover .orca-ctx-tooltip,
+  .orca-ctx-ring-wrap:focus-within .orca-ctx-tooltip {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .orca-ctx-tooltip-main {
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-primary);
+    line-height: 1.3;
+  }
+
+  .orca-ctx-tooltip-sub {
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    line-height: 1.25;
+  }
+
+  /* High-Contrast Stop / Send Action Cluster */
+  .orca-send-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .orca-action-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-pill);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast),
+      transform var(--dur-fast) var(--ease-out);
+  }
+
+  .orca-action-btn:active:not(:disabled) {
+    transform: scale(0.93);
+  }
+
+  .orca-action-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .orca-action-btn.send-ready {
+    background: var(--ink-primary);
+    color: var(--on-ink);
+    box-shadow: var(--shadow-btn);
+  }
+
+  .orca-action-btn.send-ready:hover {
+    background: var(--ink-hover);
+    box-shadow: var(--shadow-btn-hover);
+  }
+
+  .orca-action-btn.send-idle {
+    background: var(--surface-recessed);
+    color: var(--ink-muted);
+    border: 1px solid var(--line-soft);
+  }
+
+  .orca-action-btn.send-idle:hover {
+    background: var(--selected);
+    color: var(--ink-secondary);
+  }
+
+  .orca-action-btn.stop-busy {
+    background: var(--ink-primary);
+    color: var(--on-ink);
+    box-shadow: var(--shadow-btn);
+  }
+
+  .orca-action-btn.stop-busy:hover {
+    background: var(--ink-hover);
+    box-shadow: var(--shadow-btn-hover);
+  }
+
+  .orca-stop-glyph {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: currentColor;
+    display: block;
+  }
+
+  .orca-action-btn.queue-btn {
+    background: var(--surface-recessed);
+    color: var(--ink-primary);
+    border: 1px solid var(--line-mid);
+  }
+
+  .orca-action-btn.queue-btn:hover {
+    background: var(--selected);
+  }
+
+  /* Sub-Composer Context Meta Footer (12px muted monochrome strip) */
+  .orca-context-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 6px 0;
+    font-size: var(--t-small);
+    line-height: 1.35;
+    color: var(--ink-muted);
+    user-select: none;
+  }
+
+  .orca-context-footer-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .orca-context-footer-right {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .orca-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--ink-muted);
+    font-size: var(--t-small);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .orca-meta-item svg {
+    flex-shrink: 0;
+    opacity: 0.82;
+  }
+
+  .orca-meta-item-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .orca-meta-mono {
+    font-family: var(--font-mono);
+    font-size: var(--t-small);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .orca-meta-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 5px;
+    margin: -2px -5px;
+    border-radius: var(--r-sm);
+    color: var(--ink-muted);
+    font-size: var(--t-small);
+    background: transparent;
+    white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-meta-btn:hover {
+    background: var(--hover);
+    color: var(--ink-secondary);
+  }
+
+  .orca-meta-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+
+  .orca-meta-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--ok);
+    flex-shrink: 0;
+  }
+
+  .orca-meta-status-dot.unready,
+  .orca-meta-status-dot.pending-auth {
+    background: var(--warn);
+  }
+
+  .orca-meta-status-dot.not-installed {
+    background: var(--ink-muted);
+    opacity: 0.58;
+  }
+
+  /* Responsive compacting inside narrow composer containers */
+  @container composer-box (max-width: 460px) {
+    .orca-composer-picker-slot .mep-pill.unified {
+      max-width: 170px;
+    }
+
+    .orca-composer-picker-slot .mep-pill-effort {
+      display: none;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .orca-composer-wrap {
+      padding: 6px 12px 10px;
+    }
+
+    .orca-context-footer-left {
+      gap: 8px;
+    }
+
+    .orca-meta-branch {
+      display: none;
+    }
+  }
+
+  /* =====================================================================
+     Ultra-Slim Bottom Status Bar (24px Orca Telemetry Strip for Keel)
+     ===================================================================== */
+  .keel-bottom-bar {
+    height: 24px;
+    min-height: 24px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 10px;
+    background: var(--surface-canvas);
+    border-top: 1px solid var(--line-soft);
+    font-size: var(--t-meta);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    user-select: none;
+    z-index: var(--z-sticky);
+  }
+
+  .keel-bottom-left,
+  .keel-bottom-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 100%;
+  }
+
+  .keel-sbar-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--r-sm);
+    color: var(--ink-muted);
+    font-size: var(--t-meta);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+    background: transparent;
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast);
+  }
+
+  button.keel-sbar-item:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  button.keel-sbar-item:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 0;
+  }
+
+  .keel-sbar-item.active {
+    color: var(--ink-secondary);
+  }
+
+  .keel-sbar-item.tone-warn {
+    color: var(--warn-ink);
+  }
+
+  .keel-sbar-item.tone-danger {
+    color: var(--danger-ink);
+  }
+
+  .keel-sbar-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .keel-sbar-dot.online {
+    background: var(--ok);
+  }
+
+  .keel-sbar-dot.accent {
+    background: var(--accent-signal);
+  }
+
+  .keel-sbar-num {
+    font-family: var(--font-mono);
+    font-size: var(--t-meta);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .keel-sbar-sep {
+    width: 1px;
+    height: 11px;
+    background: var(--line-soft);
+    flex-shrink: 0;
+  }
+
+  .orca-composer-plan-slot {
+    margin-bottom: 8px;
+  }
+}

@@ -1,0 +1,392 @@
+@layer motion {
+  .st-unread {
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .st-run {
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .st-done {
+    color: var(--ink-primary);
+  }
+
+  /* Claude Desktop–aligned WKWebView-safe pure-glyph thinking shimmer & living spark:
+     Layer 1 (`.thought-label-base`) stays solid `var(--thought-base-ink)` (NEVER `color: transparent`
+     so WebKit can never drop text to invisible). Layer 2 (`.thought-label-glow`) stacks pixel-for-pixel
+     in the same inline-grid cell with `var(--thought-glow-ink)` and a soft alpha mask sweeping
+     continuously left-to-right — illuminating ONLY the font glyphs with zero background overlay box. */
+  .thought-label-base {
+    color: inherit;
+    transition: color 180ms var(--ease-out);
+  }
+
+  .thought-shimmer .thought-label-base {
+    color: var(--thought-base-ink);
+  }
+
+  .thought-label-glow {
+    color: var(--thought-glow-ink);
+    pointer-events: none;
+    user-select: none;
+    -webkit-mask-image: linear-gradient(
+      105deg,
+      transparent 0%,
+      transparent 36%,
+      rgba(0, 0, 0, 0.14) 41%,
+      rgba(0, 0, 0, 0.58) 46%,
+      #000000 50%,
+      rgba(0, 0, 0, 0.58) 54%,
+      rgba(0, 0, 0, 0.14) 59%,
+      transparent 64%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      105deg,
+      transparent 0%,
+      transparent 36%,
+      rgba(0, 0, 0, 0.14) 41%,
+      rgba(0, 0, 0, 0.58) 46%,
+      #000000 50%,
+      rgba(0, 0, 0, 0.58) 54%,
+      rgba(0, 0, 0, 0.14) 59%,
+      transparent 64%,
+      transparent 100%
+    );
+    -webkit-mask-size: 320% 100%;
+    mask-size: 320% 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: 100% 0;
+    mask-position: 100% 0;
+    animation: keel-thought-text-sweep 2.1s linear infinite;
+  }
+
+  .thought-spark.active svg {
+    animation: keel-spark-orbit 6s linear infinite;
+    transform-origin: center;
+    will-change: transform;
+  }
+
+  .thought-spark.active .spark-rays-primary {
+    animation: keel-spark-breathe 2.2s ease-in-out infinite;
+    transform-origin: 8px 8px;
+  }
+
+  .thought-spark.active .spark-rays-secondary {
+    animation: keel-spark-breathe 2.2s ease-in-out 1.1s infinite;
+    transform-origin: 8px 8px;
+  }
+
+  .thought-spark.active .spark-core {
+    animation: keel-spark-core 2.2s ease-in-out infinite;
+    transform-origin: 8px 8px;
+  }
+
+  .run-icon {
+    animation: keel-spin 0.95s linear infinite;
+  }
+
+  .stream-cursor {
+    animation: keel-blink 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .md-stream-seg {
+    animation: keel-stream-seg-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .msg-enter {
+    animation: keel-msg-in 140ms var(--ease-out) both;
+  }
+
+  /* ── Workbench View, Stage Tab & Micro-Interaction Motion Layer ── */
+  .view-motion-frame {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    position: relative;
+  }
+
+  .stage-tab-fade {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    animation: keel-soft-fade 150ms var(--ease-out) both;
+  }
+
+  .btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled),
+  .sb-new-btn:active:not(:disabled),
+  .sb-foot-btn:active:not(:disabled),
+  .sb-thread-row:active:not(:disabled),
+  .sb-nav-row:active:not(:disabled),
+  .cmd-trigger:active:not(:disabled),
+  .mesh-title-pill:active:not(:disabled),
+  .ois-inbox-trigger:active:not(:disabled),
+  .ois-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .starter-item {
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast),
+      box-shadow var(--dur-base) var(--ease-out);
+  }
+
+  .starter-item .starter-arrow {
+    display: inline-flex;
+    align-items: center;
+    transition: transform 170ms var(--ease-out), color var(--dur-fast) var(--ease-fast);
+  }
+
+  .starter-item:hover .starter-arrow {
+    transform: translate(2px, -2px);
+    color: var(--ink-primary);
+  }
+
+  .starter-item:active {
+    transform: scale(0.99);
+  }
+
+  .orca-composer-card {
+    transition:
+      border-color 180ms var(--ease-out),
+      box-shadow 200ms var(--ease-out),
+      background 160ms var(--ease-out);
+  }
+
+  .sb-bot-status.run {
+    animation: keel-subtle-breathe 2.2s ease-in-out infinite;
+  }
+
+  .tool-call-state-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+  }
+
+  @keyframes keel-soft-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes keel-subtle-breathe {
+    0%,
+    100% {
+      opacity: 0.72;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes keel-thought-text-sweep {
+    0% {
+      -webkit-mask-position: 100% 0;
+      mask-position: 100% 0;
+    }
+    100% {
+      -webkit-mask-position: 0% 0;
+      mask-position: 0% 0;
+    }
+  }
+
+  @keyframes keel-spark-orbit {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes keel-spark-breathe {
+    0%,
+    100% {
+      opacity: 0.42;
+      transform: scale(0.92);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.04);
+    }
+  }
+
+  @keyframes keel-spark-core {
+    0%,
+    100% {
+      opacity: 0.6;
+      transform: scale(0.88);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.12);
+    }
+  }
+
+  @keyframes keel-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes keel-blink {
+    0%,
+    100% {
+      opacity: 0.9;
+    }
+    50% {
+      opacity: 0.24;
+    }
+  }
+
+  @keyframes keel-stream-seg-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes keel-msg-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* High-contrast & reduced-motion degradation (@layer motion wins via cascade layer order) */
+  [data-reduced-motion="true"] *,
+  [data-reduced-motion="true"] *::before,
+  [data-reduced-motion="true"] *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+  }
+
+  [data-reduced-motion="true"] .st-run,
+  [data-reduced-motion="true"] .st-done {
+    color: var(--ink-primary);
+  }
+
+  [data-reduced-motion="true"] .thought-label-glow,
+  [data-reduced-motion="true"] .thought-spark.active svg,
+  [data-reduced-motion="true"] .thought-spark.active .spark-rays-primary,
+  [data-reduced-motion="true"] .thought-spark.active .spark-rays-secondary,
+  [data-reduced-motion="true"] .thought-spark.active .spark-core {
+    animation: none;
+  }
+
+  [data-reduced-motion="true"] .thought-label-glow {
+    display: none;
+  }
+
+  [data-reduced-motion="true"] .thought-shimmer .thought-label-base {
+    color: var(--ink-secondary);
+  }
+
+  [data-reduced-motion="true"] .run-icon,
+  [data-reduced-motion="true"] .stream-cursor,
+  [data-reduced-motion="true"] .md-stream-seg,
+  [data-reduced-motion="true"] .msg-enter,
+  [data-reduced-motion="true"] .stage-tab-fade,
+  [data-reduced-motion="true"] .sb-bot-status.run {
+    animation: none;
+  }
+
+  [data-reduced-motion="true"] .starter-item:hover .starter-arrow,
+  [data-reduced-motion="true"] .btn:active:not(:disabled),
+  [data-reduced-motion="true"] .icon-btn:active:not(:disabled),
+  [data-reduced-motion="true"] .sb-new-btn:active:not(:disabled),
+  [data-reduced-motion="true"] .sb-thread-row:active:not(:disabled) {
+    transform: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms;
+      animation-iteration-count: 1;
+      transition-duration: 0.01ms;
+    }
+
+    .st-run,
+    .st-done {
+      color: var(--ink-primary);
+    }
+
+    .thought-label-glow,
+    .thought-spark.active svg,
+    .thought-spark.active .spark-rays-primary,
+    .thought-spark.active .spark-rays-secondary,
+    .thought-spark.active .spark-core {
+      animation: none;
+    }
+
+    .thought-label-glow {
+      display: none;
+    }
+
+    .thought-shimmer .thought-label-base {
+      color: var(--ink-secondary);
+    }
+
+    .run-icon,
+    .stream-cursor,
+    .md-stream-seg,
+    .msg-enter,
+    .stage-tab-fade,
+    .sb-bot-status.run {
+      animation: none;
+    }
+
+    .starter-item:hover .starter-arrow,
+    .btn:active:not(:disabled),
+    .icon-btn:active:not(:disabled),
+    .sb-new-btn:active:not(:disabled),
+    .sb-thread-row:active:not(:disabled) {
+      transform: none;
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    .st-run,
+    .st-done {
+      color: var(--ink-primary);
+    }
+
+    .thought-label-glow,
+    .thought-spark.active svg,
+    .thought-spark.active .spark-rays-primary,
+    .thought-spark.active .spark-rays-secondary,
+    .thought-spark.active .spark-core {
+      animation: none;
+    }
+
+    .thought-label-glow {
+      display: none;
+    }
+
+    .thought-shimmer .thought-label-base {
+      color: var(--ink-secondary);
+    }
+  }
+}

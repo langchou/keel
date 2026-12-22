@@ -1,0 +1,34 @@
+# Keel Account Center & Official Web Portal (HTTPS Reverse Proxy via Caddy)
+#
+# Replace `keel.example.com` with your real public domain (with DNS A/AAAA pointing to this VPS).
+# Caddy automatically provisions and renews Let's Encrypt TLS certificates on TCP 80/443.
+#
+# SECURITY BOUNDARY:
+# - ONLY proxy the public Account & Web Portal listener (`127.0.0.1:8791`).
+# - NEVER expose `127.0.0.1:8790` (internal Super-Node `/v1/hub/*` ops API) in Caddy!
+#
+# NOTE on coexisting with `iroh-relay`:
+# If `iroh-relay` already binds public TCP 443 on the same IP, either:
+#   1) Run `keel.example.com` on a separate IP / host, OR
+#   2) Put Caddy on TCP 443 and reverse-proxy `relay.example.com` to `iroh-relay` on a loopback port.
+
+keel.example.com {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # Explicit defense-in-depth block against accidental internal ops route routing
+    @forbidden_ops path /v1/hub/* /status
+    respond @forbidden_ops 404
+
+    reverse_proxy 127.0.0.1:8791 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

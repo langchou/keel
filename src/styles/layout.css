@@ -1,0 +1,410 @@
+@layer layout {
+  .keel-shell {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface-canvas);
+    color: var(--ink-primary);
+    border: 1px solid var(--window-border);
+    position: relative;
+    overflow: hidden;
+    transition: background 180ms var(--ease-out), color 180ms var(--ease-out);
+  }
+
+  .keel-shell[data-window-maximized="true"],
+  .keel-shell[data-window-fullscreen="true"],
+  .keel-shell[data-platform="macos"],
+  .keel-shell[data-platform="linux"],
+  .keel-shell[data-desktop="false"] {
+    border-width: 0;
+  }
+
+  /* 8-direction invisible edge & corner resize handles for frameless desktop windows */
+  .win-resize-handle {
+    position: fixed;
+    z-index: var(--z-resize-handle);
+    background: transparent;
+  }
+
+  .win-resize-n {
+    top: 0;
+    left: 9px;
+    right: 9px;
+    height: 3px;
+    cursor: ns-resize;
+  }
+
+  .win-resize-s {
+    bottom: 0;
+    left: 9px;
+    right: 9px;
+    height: 5px;
+    cursor: ns-resize;
+  }
+
+  .win-resize-w {
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 5px;
+    cursor: ew-resize;
+  }
+
+  .win-resize-e {
+    right: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 5px;
+    cursor: ew-resize;
+  }
+
+  .win-resize-nw {
+    top: 0;
+    left: 0;
+    width: 9px;
+    height: 9px;
+    cursor: nwse-resize;
+  }
+
+  .win-resize-ne {
+    top: 0;
+    right: 0;
+    width: 9px;
+    height: 9px;
+    cursor: nesw-resize;
+  }
+
+  .win-resize-sw {
+    bottom: 0;
+    left: 0;
+    width: 9px;
+    height: 9px;
+    cursor: nesw-resize;
+  }
+
+  .win-resize-se {
+    bottom: 0;
+    right: 0;
+    width: 9px;
+    height: 9px;
+    cursor: nwse-resize;
+  }
+
+  /* Unified 38px Cross-Platform Frameless TitleBar (Orca-style seamless top bar) */
+  .titlebar {
+    height: var(--titlebar-h);
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr);
+    align-items: center;
+    padding: 0 10px 0 12px;
+    background: var(--surface-canvas);
+    border-bottom: none;
+    position: relative;
+    z-index: var(--z-titlebar);
+    transition: opacity 160ms var(--ease-out);
+  }
+
+  .titlebar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 100%;
+    transition: opacity 160ms var(--ease-out), padding-left 180ms var(--ease-out);
+  }
+
+  /* macOS Overlay TitleBar: clear native top-left traffic lights (red/yellow/green) */
+  .keel-shell[data-desktop="true"][data-platform="macos"]:not([data-window-fullscreen="true"]) .titlebar-left {
+    padding-left: 78px;
+  }
+
+  .brand-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 4px 0 2px;
+    font-size: var(--t-ui);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--ink-primary);
+  }
+
+  .brand-lockup > * {
+    pointer-events: none;
+  }
+
+  .titlebar-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    height: 100%;
+  }
+
+  .titlebar-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+    height: 100%;
+    transition: opacity 160ms var(--ease-out);
+  }
+
+  .titlebar-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--line-mid);
+    margin: 0 4px;
+  }
+
+  .win-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .win-ctl-btn {
+    width: 30px;
+    height: 26px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+    transition: background 120ms var(--ease-fast), color 120ms var(--ease-fast), transform 100ms var(--ease-out);
+  }
+
+  .win-ctl-btn:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .win-ctl-btn:active {
+    transform: scale(0.95);
+  }
+
+  .win-ctl-btn.close:hover {
+    background: var(--danger-bg);
+    color: var(--danger-ink);
+  }
+
+  .cmd-trigger {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--ink-muted);
+    font-size: var(--t-small);
+    transition: background 120ms var(--ease-fast), color 120ms var(--ease-fast);
+  }
+
+  .cmd-trigger:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  /* Main 3-region workspace below TitleBar (Orca inset rounded canvas on calm rail) */
+  .keel-workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    padding: 0 8px 8px 0;
+    gap: 0;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .keel-workspace[data-resizing="true"] {
+    user-select: none;
+  }
+
+  .keel-workspace[data-resizing="true"] * {
+    cursor: col-resize;
+  }
+
+  .keel-workspace[data-resizing="true"] .sidebar,
+  .keel-workspace[data-resizing="true"] .stage-panel,
+  .keel-workspace[data-resizing="true"] .main-panel {
+    transition: none;
+  }
+
+  /* Persistent collapsible sidebar (flush on canvas) */
+  .sidebar {
+    width: var(--side-w);
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 10px 4px 10px;
+    min-height: 0;
+    overflow: hidden;
+    transition: width var(--dur-panel) var(--ease-out), opacity 160ms var(--ease-out);
+  }
+
+  .sidebar.collapsed {
+    width: var(--side-rail-w);
+    padding: 2px 4px 4px 4px;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Main workspace body (Center panel + SplitResizer + RightStage, or Full Studio) */
+  .workspace-body {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    position: relative;
+  }
+
+  .main-panel,
+  .stage-panel {
+    background: var(--surface-panel);
+    border-radius: var(--r-panel);
+    box-shadow: var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    position: relative;
+    transition: background 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+  }
+
+  .main-panel {
+    flex: 1;
+  }
+
+  .main-panel.hidden-for-full {
+    display: none;
+  }
+
+  .stage-panel {
+    width: var(--stage-width);
+    flex-shrink: 0;
+    transition: width 220ms var(--ease-out), opacity 180ms var(--ease-out), transform 220ms var(--ease-out);
+  }
+
+  .stage-panel.stage-full {
+    width: 100%;
+    flex: 1;
+  }
+
+  .stage-panel.stage-closed {
+    width: 0;
+    opacity: 0;
+    pointer-events: none;
+    box-shadow: none;
+    overflow: hidden;
+  }
+
+  /* Draggable SplitResizer (8px hit seam + 2px reveal indicator) */
+  .split-resizer {
+    width: 8px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: var(--z-resizer);
+  }
+
+  .split-resizer.hidden {
+    display: none;
+  }
+
+  .split-resizer-bar {
+    width: 2px;
+    height: 36px;
+    border-radius: var(--r-pill);
+    background: transparent;
+    transition: background 130ms var(--ease-fast), height 160ms var(--ease-out), width 130ms var(--ease-fast);
+  }
+
+  .split-resizer:hover .split-resizer-bar {
+    background: var(--line-strong);
+    height: 48px;
+  }
+
+  .split-resizer.dragging .split-resizer-bar {
+    background: var(--accent-signal);
+    height: 72px;
+    width: 2.5px;
+  }
+
+  .split-resizer.sidebar-resizer {
+    width: 8px;
+    margin-left: -4px;
+    margin-right: -4px;
+  }
+
+  .drawer-backdrop {
+    position: fixed;
+    top: var(--titlebar-h);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--scrim);
+    z-index: 25;
+  }
+
+  @media (min-width: 1021px) {
+    .drawer-backdrop {
+      display: none;
+    }
+  }
+
+  /* Breakpoint 1: Right Stage becomes floating overlay drawer below TitleBar */
+  @media (max-width: 1020px) {
+    .stage-panel:not(.stage-closed):not(.stage-full) {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(500px, calc(100% - 8px));
+      z-index: 30;
+      box-shadow: var(--shadow-float);
+    }
+
+    .split-resizer:not(.sidebar-resizer) {
+      display: none;
+    }
+  }
+
+  /* Breakpoint 2: Left Sidebar slides in as mobile drawer below TitleBar */
+  @media (max-width: 760px) {
+    .split-resizer.sidebar-resizer {
+      display: none;
+    }
+    .titlebar {
+      grid-template-columns: auto 1fr auto;
+      padding: 0 6px 0 8px;
+    }
+
+    .keel-workspace {
+      padding: 0 6px 6px 6px;
+    }
+
+    .sidebar {
+      position: fixed;
+      top: calc(var(--titlebar-h) + 4px);
+      left: 6px;
+      bottom: 6px;
+      width: 264px;
+      padding: 6px;
+      background: var(--surface-canvas);
+      border-radius: var(--r-panel);
+      box-shadow: var(--shadow-float);
+      z-index: 35;
+    }
+
+    .sidebar.mobile-hidden {
+      display: none;
+    }
+  }
+}

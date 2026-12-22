@@ -1,0 +1,28 @@
+# Standalone iroh-relay configuration for Keel Tier-2 Super-Node (SG-Oracle 4C24G)
+#
+# Decoupled from `keel-server` so restarting or upgrading `keel-server` NEVER interrupts
+# active P2P blind relay connections between personal devices.
+#
+# Firewall requirements (Oracle Cloud VCN Security List + host ufw/iptables):
+#   - TCP 443  : HTTPS / WebSocket blind E2EE relay
+#   - UDP 3478 : QUIC Address Discovery (QAD) for NAT hole-punching
+#   - TCP 80   : Optional ACME HTTP-01 challenge when using LetsEncrypt mode
+
+enable_relay = true
+http_bind_addr = "[::]:80"
+
+enable_quic_addr_discovery = true
+quic_bind_addr = "[::]:3478"
+
+# Metrics strictly bound to loopback (NEVER expose publicly)
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+
+[tls]
+https_bind_addr = "[::]:443"
+cert_mode = "LetsEncrypt"
+# Replace with your DNS A/AAAA record pointing to the SG-Oracle public IPv4/IPv6
+hostname = "relay.example.com"
+contact = "ops@example.com"
+prod_tls = true
+cert_dir = "/var/lib/iroh-relay/certs"

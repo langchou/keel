@@ -1,0 +1,68 @@
+# Keel Tier-2 Super-Node — SG-Oracle 4C24G Linux Deployment
+#
+# Architecture:
+#   1. `iroh-relay`: Isolated private blind relay (TCP 443 + UDP 3478 QAD).
+#   2. `keel-server`: Headless zero-GUI Super-Node (Hub Mailbox + Lease Witness +
+#      Rendezvous + 7x24 Shared BOT runtime).
+#
+# Security invariants:
+#   - ZERO hardcoded passwords, API tokens, or webhook URLs.
+#   - Supply runtime secrets via host `.env` (chmod 0600) or container secrets.
+#   - Internal HTTP ops API binds STRICTLY to `127.0.0.1:8790` (loopback-only).
+
+services:
+  iroh-relay:
+    image: n0computer/iroh-relay:latest
+    container_name: keel-iroh-relay
+    restart: unless-stopped
+    ports:
+      - "443:443/tcp"
+      - "80:80/tcp"
+      - "3478:3478/udp"
+    volumes:
+      - ./iroh-relay.toml:/etc/iroh-relay/iroh-relay.toml:ro
+      - iroh_relay_certs:/var/lib/iroh-relay/certs
+    command: ["--config-path", "/etc/iroh-relay/iroh-relay.toml"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+
+  keel-server:
+    image: ghcr.io/langchou/keel-server:latest
+    container_name: keel-server
+    restart: unless-stopped
+    ports:
+      # STRICTLY loopback-only: NEVER bind 0.0.0.0:8790 on a public VPS!
+      - "127.0.0.1:8790:8790/tcp"
+    environment:
+      RUST_LOG: "keel_server=info,keel_mesh=info"
+      KEEL_SERVER_DATA_DIR: "/var/lib/keel-server"
+      KEEL_SERVER_LISTEN: "127.0.0.1:8790"
+      KEEL_RELAY_URL: "${KEEL_RELAY_URL:-}"
+      KEEL_PRIVACY_MODE: "${KEEL_PRIVACY_MODE:-direct-or-private-relay}"
+      # Optional overrides (never commit values; leave unset to use auto-generated 0600 api.token)
+      KEEL_SERVER_API_TOKEN: "${KEEL_SERVER_API_TOKEN:-}"
+      KEEL_PUSH_WEBHOOK_URL: "${KEEL_PUSH_WEBHOOK_URL:-}"
+    volumes:
+      - keel_server_data:/var/lib/keel-server
+    command: ["run", "--listen", "127.0.0.1:8790"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8790/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  iroh_relay_certs:
+  keel_server_data:

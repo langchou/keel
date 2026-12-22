@@ -1,0 +1,83 @@
+[package]
+name = "keel"
+version = "0.4.24"
+description = "Keel — Lightweight Cross-Platform Personal ADE"
+authors = ["langchou"]
+license-file = "../LICENSE"
+repository = "https://github.com/langchou/keel"
+edition = "2021"
+default-run = "keel"
+autobins = false
+
+[lib]
+name = "keel_lib"
+crate-type = ["rlib"]
+
+[features]
+default = []
+legacy-server = []
+
+[[bin]]
+name = "keel"
+path = "src/main.rs"
+
+[[bin]]
+name = "keel-mcp-bridge"
+path = "src/bin/keel_mcp_bridge.rs"
+
+[[bin]]
+name = "keel-server"
+path = "src/bin/keel_server.rs"
+required-features = ["legacy-server"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools", "tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+portable-pty = "0.8"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dirs = "5"
+which = "7"
+toml = "0.8"
+axum = "0.8"
+async-trait = "0.1"
+base64 = "0.21"
+iroh = "1.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+sha2 = "0.11"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["serde", "rand_core", "zeroize"] }
+subtle = "2.6"
+zeroize = "1.9"
+futures-util = "0.3"
+url = "2"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+keel-mesh = { path = "../crates/keel-mesh" }
+keel-sync = { path = "../crates/keel-sync" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = "symbols"
+codegen-units = 16
+debug = false

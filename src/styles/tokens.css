@@ -1,0 +1,55 @@
+@layer tokens {
+  :root {
+    --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", "Menlo", ui-monospace, monospace;
+
+    /* 4px architectural spacing grid */
+    --sp-1: 4px;
+    --sp-2: 8px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+    --sp-5: 20px;
+    --sp-6: 24px;
+    --sp-8: 32px;
+
+    /* Modern native desktop radii (Orca / macOS restraint — zero sharp 2px pixel boxes) */
+    --r-panel: 10px;
+    --r-surface: 12px;
+    --r-pill-card: 10px;
+    --r-ctl: 8px;
+    --r-sm: 6px;
+    --r-pill: 999px;
+
+    /* Refined Operate-mode type ramp */
+    --t-meta: 11px;
+    --t-small: 12px;
+    --t-ui: 13px;
+    --t-read: 14px;
+    --t-title: 14.5px;
+    --t-display: 22px;
+
+    /* Calm native timing & easing */
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-fast: cubic-bezier(0.2, 0, 0, 1);
+    --dur-fast: 120ms;
+    --dur-base: 160ms;
+    --dur-panel: 220ms;
+
+    /* Z-index ladder */
+    --z-base: 1;
+    --z-sticky: 10;
+    --z-resizer: 20;
+    --z-titlebar: 40;
+    --z-resize-handle: 45;
+    --z-popover: 60;
+    --z-drawer: 70;
+    --z-modal: 100;
+    --z-toast: 130;
+
+    /* Layout shell dimensions */
+    --titlebar-h: 38px;
+    --side-w: 244px;
+    --side-rail-w: 52px;
+    --stage-width: 46%;
+  }
+}
