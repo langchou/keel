@@ -3,9 +3,10 @@ use crate::commands::plan_qa::{
 };
 use crate::store::Store;
 use crate::types::{
-    AddBotTodoActivityParams, BotTodoActivity, BotTodoCreateOutcome, BotTodoDetail, BotTodoRecord,
-    CreateBotTodoParams, DeleteBotTodoResponse, EngineId, LinkedSubtaskBrief, ListBotTodosParams,
-    UpdateBotTodoParams,
+    AddBotTodoActivityParams, BotTodoActivity, BotTodoCreateOutcome, BotTodoDeliverableLink,
+    BotTodoDeliverablePayload, BotTodoDetail, BotTodoRecord, CreateBotTodoParams,
+    DeleteBotTodoResponse, EngineId, LinkedSubtaskBrief, ListBotTodosParams,
+    MarkBotTodoDeliverableReadResponse, UpdateBotTodoParams,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, SecondsFormat, Utc};
@@ -135,7 +136,14 @@ fn parse_todo_ref(raw: &str) -> Result<TodoRef> {
     Ok(TodoRef::Id(trimmed.to_string()))
 }
 
+const MAX_DELIVERABLE_LINKS: usize = 8;
+const MAX_WAITING_NOTE_CHARS: usize = 200;
+
 fn row_to_todo_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotTodoRecord> {
+    let deliverable_json: Option<String> = row.get(20).ok().flatten();
+    let deliverable: Option<BotTodoDeliverablePayload> = deliverable_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
     Ok(BotTodoRecord {
         id: row.get(0)?,
         seq: row.get(1)?,
@@ -159,8 +167,310 @@ fn row_to_todo_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotTodoRecord> 
         updated_at: row.get(16)?,
         closed_at: row.get(17)?,
         firewall_tainted: row.get::<_, i64>(18).unwrap_or(0) != 0,
+        deliverable_unread: row.get::<_, i64>(19).unwrap_or(0) != 0,
+        deliverable,
+        version: row.get::<_, i64>(21).unwrap_or(1).max(1),
+        dedup_key: row.get(22).ok().flatten(),
+        waiting_note: row.get(23).ok().flatten(),
+        closed_by: row.get(24).ok().flatten(),
         activity_count: None,
     })
+}
+
+const TODO_SELECT_COLUMNS: &str = "id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id, \
+    child_thread_id, question_set_id, title, acceptance_criteria, \
+    status, priority, resolution_summary, created_by, \
+    created_at, updated_at, closed_at, COALESCE(firewall_tainted, 0), \
+    COALESCE(deliverable_unread, 0), deliverable_json, COALESCE(version, 1), \
+    dedup_key, waiting_note, closed_by";
+
+fn trim_link_token_edges(raw: &str) -> &str {
+    raw.trim().trim_matches(|c: char| {
+        matches!(
+            c,
+            '`' | '\''
+                | '"'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | ','
+                | ';'
+                | '，'
+                | '。'
+                | '；'
+                | '）'
+                | '（'
+                | '】'
+                | '【'
+        )
+    })
+}
+
+fn classify_local_path_kind(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".md")
+        && (lower.contains("/specs/")
+            || lower.contains("spec")
+            || lower.contains("prd")
+            || lower.contains("plan")
+            || lower.contains("report")
+            || lower.contains("review"))
+    {
+        "spec"
+    } else {
+        "file"
+    }
+}
+
+fn basename_label(target: &str) -> String {
+    let cleaned = target.split('#').next().unwrap_or(target);
+    cleaned
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cleaned)
+        .to_string()
+}
+
+fn looks_like_extractable_file_path(token: &str) -> bool {
+    let base = token.split('#').next().unwrap_or(token);
+    let starts_valid = base.starts_with("~/")
+        || base.starts_with("/Users/")
+        || base.starts_with("/home/")
+        || base.starts_with("/tmp/")
+        || base.starts_with("/private/tmp/")
+        || base.starts_with("/opt/")
+        || base.starts_with("/var/");
+    if !starts_valid || base.len() < 6 || base.contains("..") {
+        return false;
+    }
+    const EXTS: &[&str] = &[
+        ".md", ".rs", ".ts", ".tsx", ".js", ".mjs", ".css", ".json", ".toml", ".yaml", ".yml",
+        ".txt", ".log", ".patch", ".diff", ".pdf", ".html", ".py", ".sh", ".sql",
+    ];
+    let lower = base.to_ascii_lowercase();
+    EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn expand_tilde_for_target(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest).to_string_lossy().to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn is_hex_commit_token(tok: &str) -> bool {
+    (7..=40).contains(&tok.len())
+        && tok.bytes().all(|b| b.is_ascii_hexdigit())
+        && tok.bytes().any(|b| b.is_ascii_digit())
+        && tok.bytes().any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'))
+}
+
+/// Zero-burden automatic deliverable link extractor: merges explicit `deliverable_links`,
+/// extracts Spec/file/URL/commit/release references from `summary` markdown, and attaches
+/// Diff links for linked child subtasks with file modifications (capped at 8 links).
+fn build_deliverable_links(
+    conn: &Connection,
+    todo_id: &str,
+    summary: &str,
+    explicit: Option<&[BotTodoDeliverableLink]>,
+) -> Vec<BotTodoDeliverableLink> {
+    let mut links: Vec<BotTodoDeliverableLink> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    fn push_deliverable_link(
+        links: &mut Vec<BotTodoDeliverableLink>,
+        seen: &mut HashSet<(String, String)>,
+        kind: &str,
+        label: String,
+        target: String,
+    ) {
+        if links.len() >= MAX_DELIVERABLE_LINKS {
+            return;
+        }
+        let clean_target = target.trim().to_string();
+        if clean_target.is_empty() {
+            return;
+        }
+        let clean_label = if label.trim().is_empty() {
+            basename_label(&clean_target)
+        } else {
+            truncate_chars(&label, 64)
+        };
+        if seen.insert((kind.to_string(), clean_target.clone())) {
+            links.push(BotTodoDeliverableLink {
+                kind: kind.to_string(),
+                label: clean_label,
+                target: clean_target,
+            });
+        }
+    }
+
+    // 1. Explicit links first (strictly validate local path traversal & URL schemes)
+    if let Some(items) = explicit {
+        for item in items {
+            let kind = match item.kind.trim().to_ascii_lowercase().as_str() {
+                "spec" => "spec",
+                "file" => "file",
+                "diff" => "diff",
+                "commit" => "commit",
+                "release" => "release",
+                "chat_anchor" => "chat_anchor",
+                _ => "url",
+            };
+            let clean_target = item.target.trim();
+            if clean_target.is_empty() || clean_target.contains('\0') {
+                continue;
+            }
+            let safe = match kind {
+                "spec" | "file" => {
+                    let normalized = clean_target.replace('\\', "/");
+                    !normalized.split('/').any(|seg| seg == "..")
+                }
+                "url" | "release" => {
+                    clean_target.starts_with("https://") || clean_target.starts_with("http://")
+                }
+                "commit" => {
+                    clean_target.starts_with("https://")
+                        || clean_target.starts_with("http://")
+                        || (clean_target.len() >= 7
+                            && clean_target.len() <= 40
+                            && clean_target.bytes().all(|b| b.is_ascii_hexdigit()))
+                }
+                _ => true,
+            };
+            if safe {
+                push_deliverable_link(
+                    &mut links,
+                    &mut seen,
+                    kind,
+                    item.label.clone(),
+                    clean_target.to_string(),
+                );
+            }
+        }
+    }
+
+    // 2. Scan Markdown / plaintext summary for file://, local paths, URLs, commits & releases
+    let tokens: Vec<&str> = summary.split_whitespace().collect();
+    for (idx, raw_tok) in tokens.iter().enumerate() {
+        if links.len() >= MAX_DELIVERABLE_LINKS {
+            break;
+        }
+        // Handle Markdown link syntax `[label](target)` cleanly
+        let candidate_inner = if let Some(paren_start) = raw_tok.find("](") {
+            let after = &raw_tok[paren_start + 2..];
+            after.split(')').next().unwrap_or(after)
+        } else {
+            raw_tok
+        };
+        let cleaned = trim_link_token_edges(candidate_inner);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(rest) = cleaned.strip_prefix("file://") {
+            let local_path = rest.split('#').next().unwrap_or(rest);
+            if !local_path.is_empty() && !local_path.contains("..") {
+                let kind = classify_local_path_kind(local_path);
+                push_deliverable_link(&mut links, &mut seen, kind, basename_label(local_path), local_path.to_string());
+            }
+            continue;
+        }
+        if cleaned.starts_with("https://") || cleaned.starts_with("http://") {
+            let lower = cleaned.to_ascii_lowercase();
+            let kind = if lower.contains("/releases/") || lower.contains("/release/") {
+                "release"
+            } else if lower.contains("/commit/") {
+                "commit"
+            } else {
+                "url"
+            };
+            let label = if kind == "release" {
+                format!("Release · {}", basename_label(cleaned))
+            } else if kind == "commit" {
+                let sha = basename_label(cleaned);
+                let short_sha: String = sha.chars().take(7).collect();
+                format!("Commit {short_sha}")
+            } else {
+                cleaned
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .chars()
+                    .take(40)
+                    .collect()
+            };
+            push_deliverable_link(&mut links, &mut seen, kind, label, cleaned.to_string());
+            continue;
+        }
+        if looks_like_extractable_file_path(cleaned) {
+            let bare = cleaned.split('#').next().unwrap_or(cleaned);
+            let expanded = expand_tilde_for_target(bare);
+            let kind = classify_local_path_kind(&expanded);
+            push_deliverable_link(&mut links, &mut seen, kind, basename_label(&expanded), expanded);
+            continue;
+        }
+        // Detect explicit commit SHA references preceded by "commit" / "提交" / "sha"
+        if is_hex_commit_token(cleaned) {
+            let prev_hint = idx
+                .checked_sub(1)
+                .and_then(|p| tokens.get(p))
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if prev_hint.contains("commit")
+                || prev_hint.contains("sha")
+                || prev_hint.contains("提交")
+                || prev_hint.contains("哈希")
+            {
+                let short = &cleaned[..cleaned.len().min(7)];
+                push_deliverable_link(&mut links, &mut seen, "commit", format!("Commit {short}"), cleaned.to_string());
+            }
+        }
+    }
+
+    // 3. Extract Diff links from linked child subtasks that touched files
+    if links.len() < MAX_DELIVERABLE_LINKS {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, slug, files_json FROM threads WHERE linked_todo_id = ?1 ORDER BY updated_at DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![todo_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if links.len() >= MAX_DELIVERABLE_LINKS {
+                        break;
+                    }
+                    let (cid, slug, files_json) = row;
+                    if let Ok(files) = serde_json::from_str::<Vec<Value>>(&files_json) {
+                        if !files.is_empty() {
+                            let mut add_sum = 0i64;
+                            let mut del_sum = 0i64;
+                            for f in &files {
+                                add_sum += f.get("add").and_then(Value::as_i64).unwrap_or(0);
+                                del_sum += f.get("del").and_then(Value::as_i64).unwrap_or(0);
+                            }
+                            let label = if add_sum > 0 || del_sum > 0 {
+                                format!("Diff · @{} (+{} -{})", slug.trim_start_matches('@'), add_sum, del_sum)
+                            } else {
+                                format!("Diff · @{} ({} 文件)", slug.trim_start_matches('@'), files.len())
+                            };
+                            push_deliverable_link(&mut links, &mut seen, "diff", label, cid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    links
 }
 
 fn row_to_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotTodoActivity> {
@@ -274,28 +584,14 @@ fn find_todo_base_conn(conn: &Connection, todo_ref: &str) -> Result<Option<BotTo
     let row = match parsed {
         TodoRef::Seq(seq) => conn
             .query_row(
-                r#"
-                SELECT id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id,
-                       child_thread_id, question_set_id, title, acceptance_criteria,
-                       status, priority, resolution_summary, created_by,
-                       created_at, updated_at, closed_at, COALESCE(firewall_tainted, 0)
-                FROM bot_todos
-                WHERE seq = ?1
-                "#,
+                &format!("SELECT {TODO_SELECT_COLUMNS} FROM bot_todos WHERE seq = ?1"),
                 params![seq],
                 row_to_todo_base,
             )
             .optional()?,
         TodoRef::Id(id) => conn
             .query_row(
-                r#"
-                SELECT id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id,
-                       child_thread_id, question_set_id, title, acceptance_criteria,
-                       status, priority, resolution_summary, created_by,
-                       created_at, updated_at, closed_at, COALESCE(firewall_tainted, 0)
-                FROM bot_todos
-                WHERE id = ?1
-                "#,
+                &format!("SELECT {TODO_SELECT_COLUMNS} FROM bot_todos WHERE id = ?1"),
                 params![id],
                 row_to_todo_base,
             )
@@ -732,19 +1028,86 @@ impl Store {
             .map(str::to_string)
             .or_else(|| (created_by == "bot").then(|| bot_handle.clone()));
 
-        let client_op_id = req
+        let raw_op_id = req
             .client_op_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let (client_op_id, dedup_key) = match raw_op_id {
+            Some(ref raw) if raw.starts_with("dedup:") => {
+                let dk = raw
+                    .strip_prefix("dedup:")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                (None, dk)
+            }
+            other => (other, None),
+        };
 
         let mut conn = self.lock_conn()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("begin immediate bot_todo_create tx")?;
 
-        if let Some(ref op_id) = client_op_id {
+        if let Some(ref dk) = dedup_key {
+            let existing_open: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM bot_todos \
+                     WHERE bot_id = ?1 AND dedup_key = ?2 \
+                       AND status NOT IN ('done', 'cancelled') \
+                     LIMIT 1",
+                    params![bot_id, dk],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(dup_id) = existing_open {
+                let now = now_utc_iso();
+                if req.firewall_tainted {
+                    tx.execute(
+                        "UPDATE bot_todos SET firewall_tainted = 1, updated_at = ?2 WHERE id = ?1",
+                        params![&dup_id, &now],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE bot_todos SET updated_at = ?2 WHERE id = ?1",
+                        params![&dup_id, &now],
+                    )?;
+                }
+                if let Some(body) = req
+                    .initial_body
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = insert_activity_conn(
+                        &tx,
+                        &dup_id,
+                        created_by,
+                        req.actor_id.as_deref(),
+                        &actor_name,
+                        actor_handle.as_deref(),
+                        "comment",
+                        None,
+                        None,
+                        body,
+                        Some(thread_id),
+                        req.child_thread_id.as_deref(),
+                        req.question_set_id.as_deref(),
+                        &json!({ "dedupKey": dk }),
+                        &now,
+                    );
+                }
+                let detail = load_todo_detail_conn(&tx, &dup_id)?
+                    .ok_or_else(|| anyhow!("failed to reload deduped bot_todo `{dup_id}`"))?;
+                tx.commit()?;
+                return Ok(BotTodoCreateOutcome {
+                    detail,
+                    deduped: true,
+                });
+            }
+        } else if let Some(ref op_id) = client_op_id {
             let existing_by_op: Option<String> = tx
                 .query_row(
                     "SELECT id FROM bot_todos WHERE client_op_id = ?1 LIMIT 1",
@@ -833,12 +1196,14 @@ impl Store {
                 id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id,
                 child_thread_id, question_set_id, title, acceptance_criteria,
                 status, priority, resolution_summary, created_by,
-                created_at, updated_at, closed_at, client_op_id, firewall_tainted
+                created_at, updated_at, closed_at, client_op_id, firewall_tainted,
+                deliverable_unread, deliverable_json, version, dedup_key, waiting_note, closed_by
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11,
                 ?12, ?13, NULL, ?14,
-                ?15, ?15, ?16, ?17, ?18
+                ?15, ?15, ?16, ?17, ?18,
+                0, NULL, 1, ?19, NULL, ?20
             )
             "#,
             params![
@@ -860,6 +1225,8 @@ impl Store {
                 closed_at,
                 client_op_id,
                 firewall_tainted_int,
+                dedup_key,
+                is_closed_status(status).then_some(created_by),
             ],
         )?;
 
@@ -913,6 +1280,19 @@ impl Store {
         let existing = find_todo_base_conn(&tx, &req.todo_ref)?
             .ok_or_else(|| anyhow!("未找到事项 `{}`", req.todo_ref))?;
 
+        // 1. Optimistic concurrency lock (`expected_version`)
+        if let Some(expected) = req.expected_version {
+            if existing.version != expected {
+                bail!(
+                    "CONFLICT_VERSION_MISMATCH: 事项 #{} 当前版本为 {}，传入期望版本为 {}，请重新读取最新状态后再更新。",
+                    existing.seq,
+                    existing.version,
+                    expected
+                );
+            }
+        }
+
+        let actor_kind = normalize_actor_kind(req.actor_kind.as_deref().unwrap_or("bot"));
         let now = now_utc_iso();
         let next_title = match req.title.as_deref() {
             Some(t) if !t.trim().is_empty() => normalize_todo_title(t)?,
@@ -926,11 +1306,70 @@ impl Store {
             Some(s) if !s.trim().is_empty() => normalize_todo_status(s)?.to_string(),
             _ => existing.status.clone(),
         };
+
+        // 2. Prevent Bots from unilaterally reopening or completing a Todo that the user explicitly cancelled.
+        if existing.status == "cancelled"
+            && existing.closed_by.as_deref() == Some("user")
+            && actor_kind == "bot"
+            && next_status != "cancelled"
+        {
+            bail!(
+                "USER_CANCELLED_LOCKED: 事项 #{} 已由主人手动取消，Bot 不可擅自重开或改判完成。",
+                existing.seq
+            );
+        }
+
+        // 3. Hard Close Guard: block closing (`done` / `cancelled`) while any linked subtask
+        //    is active or any decision is pending, unless an explicit `force_reason` is supplied.
+        let force_reason = req
+            .force_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if is_closed_status(&next_status) && !is_closed_status(&existing.status) {
+            let active_subtasks = count_active_linked_subtasks_conn(&tx, &existing.id, None)?;
+            let pending_decisions = count_pending_decisions_for_todo_conn(&tx, &existing.id, None)?;
+            if (active_subtasks > 0 || pending_decisions > 0) && force_reason.is_none() {
+                let mut blocking_parts: Vec<String> = Vec::new();
+                if active_subtasks > 0 {
+                    let mut stmt = tx.prepare(
+                        "SELECT slug, COALESCE(delegated_status, 'running') FROM threads \
+                         WHERE linked_todo_id = ?1 \
+                           AND COALESCE(delegated_status, '') IN ('running', 'waiting_reply')",
+                    )?;
+                    let slugs: Vec<String> = stmt
+                        .query_map(params![&existing.id], |r| {
+                            Ok(format!(
+                                "@{} ({})",
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?
+                            ))
+                        })?
+                        .filter_map(|r| r.ok())
+                        .collect();
+                    blocking_parts.push(format!(
+                        "{active_subtasks} 个活跃子任务 [{}]",
+                        slugs.join(", ")
+                    ));
+                }
+                if pending_decisions > 0 {
+                    blocking_parts.push(format!("{pending_decisions} 个待拍板决策"));
+                }
+                bail!(
+                    "CLOSE_GUARD_BLOCKED: 事项 #{} 仍有未结阻塞项（{}），拒绝假结单；请先等待子任务与拍板收敛，或显式传入 force_reason 强制关单。",
+                    existing.seq,
+                    blocking_parts.join("、")
+                );
+            }
+        }
+
         let next_priority = match req.priority.as_deref() {
             Some(p) => normalize_todo_priority(Some(p))?,
             None => existing.priority.clone(),
         };
-        let next_resolution = match req.resolution_summary.as_deref() {
+        let body_text = req.body.as_deref().unwrap_or("").trim();
+        let mut next_resolution = match req.resolution_summary.as_deref() {
             Some(r) => {
                 let c = truncate_chars(r, MAX_BODY_CHARS);
                 if c.is_empty() {
@@ -941,6 +1380,28 @@ impl Store {
             }
             None => existing.resolution_summary.clone(),
         };
+        if next_status == "done" && next_resolution.is_none() && !body_text.is_empty() {
+            next_resolution = Some(truncate_chars(body_text, MAX_BODY_CHARS));
+        }
+
+        let next_waiting_note = match req.waiting_note.as_deref() {
+            Some(n) => {
+                let clean = truncate_chars(n, MAX_WAITING_NOTE_CHARS);
+                if clean.is_empty() {
+                    None
+                } else {
+                    Some(clean)
+                }
+            }
+            None => {
+                if next_status == "waiting" {
+                    existing.waiting_note.clone()
+                } else {
+                    None
+                }
+            }
+        };
+
         let next_bot_id = req
             .assignee_bot_id
             .as_deref()
@@ -984,6 +1445,92 @@ impl Store {
         } else {
             None
         };
+        let next_closed_by = if is_closed_status(&next_status) {
+            if status_changed || existing.closed_by.is_none() {
+                Some(actor_kind.to_string())
+            } else {
+                existing.closed_by.clone()
+            }
+        } else {
+            None
+        };
+
+        // 4. Deliverable Inbox payload & unread flag (Spec 2B M3):
+        //    - Only `actor_kind == "bot"` closing to `done` (or updating deliverable on `done`)
+        //      sets `deliverable_unread = 1`, completely isolated from chat `seenSessions`.
+        //    - Automatically extracts Spec/File/Diff/Commit/Release/URL links when omitted.
+        let deliverable_updated_by_req = req.resolution_summary.is_some()
+            || req.deliverable_links.is_some()
+            || req.anchor_stream_item_id.is_some();
+        let (next_deliverable_unread, next_deliverable_json): (i64, Option<String>) =
+            if next_status == "done" {
+                let summary_md = next_resolution
+                    .clone()
+                    .or_else(|| {
+                        existing
+                            .deliverable
+                            .as_ref()
+                            .map(|d| d.summary_markdown.clone())
+                    })
+                    .unwrap_or_default();
+                let links = build_deliverable_links(
+                    &tx,
+                    &existing.id,
+                    &summary_md,
+                    req.deliverable_links.as_deref().or_else(|| {
+                        existing.deliverable.as_ref().map(|d| d.links.as_slice())
+                    }),
+                );
+                let anchor_id = req
+                    .anchor_stream_item_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        existing
+                            .deliverable
+                            .as_ref()
+                            .and_then(|d| d.anchor_stream_item_id.clone())
+                    });
+                let delivered_at = if status_changed || deliverable_updated_by_req {
+                    now.clone()
+                } else {
+                    existing
+                        .deliverable
+                        .as_ref()
+                        .map(|d| d.delivered_at.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| now.clone())
+                };
+                let payload = BotTodoDeliverablePayload {
+                    summary_markdown: summary_md,
+                    links,
+                    delivered_at,
+                    anchor_stream_item_id: anchor_id,
+                };
+                let encoded = serde_json::to_string(&payload).ok();
+                let unread_flag = if req.mark_deliverable_read == Some(true) {
+                    0
+                } else if actor_kind == "bot" && (status_changed || deliverable_updated_by_req) {
+                    1
+                } else if actor_kind == "user" && status_changed {
+                    0
+                } else if existing.deliverable_unread {
+                    1
+                } else {
+                    0
+                };
+                (unread_flag, encoded)
+            } else {
+                let preserved = existing
+                    .deliverable
+                    .as_ref()
+                    .and_then(|d| serde_json::to_string(d).ok());
+                (0, preserved)
+            };
+
+        let next_version = existing.version.saturating_add(1);
 
         tx.execute(
             r#"
@@ -999,8 +1546,13 @@ impl Store {
                 child_thread_id = ?9,
                 question_set_id = ?10,
                 updated_at = ?11,
-                closed_at = ?12
-            WHERE id = ?13
+                closed_at = ?12,
+                deliverable_unread = ?13,
+                deliverable_json = ?14,
+                version = ?15,
+                waiting_note = ?16,
+                closed_by = ?17
+            WHERE id = ?18
             "#,
             params![
                 next_title,
@@ -1015,6 +1567,11 @@ impl Store {
                 next_question_set_id,
                 now,
                 next_closed_at,
+                next_deliverable_unread,
+                next_deliverable_json,
+                next_version,
+                next_waiting_note,
+                next_closed_by,
                 existing.id,
             ],
         )?;
@@ -1031,7 +1588,6 @@ impl Store {
             );
         }
 
-        let actor_kind = normalize_actor_kind(req.actor_kind.as_deref().unwrap_or("bot"));
         let actor_name = req
             .actor_name
             .as_deref()
@@ -1059,9 +1615,12 @@ impl Store {
             .filter(|s| !s.is_empty())
             .or_else(|| (actor_kind == "bot").then_some(next_bot_id.as_str()));
 
-        let body_text = req.body.as_deref().unwrap_or("").trim();
-
         if status_changed {
+            let meta_val = if let Some(ref fr) = force_reason {
+                json!({ "forceReason": fr })
+            } else {
+                json!({})
+            };
             insert_activity_conn(
                 &tx,
                 &existing.id,
@@ -1076,7 +1635,7 @@ impl Store {
                 Some(&existing.thread_id),
                 req.child_thread_id.as_deref(),
                 req.question_set_id.as_deref(),
-                &json!({}),
+                &meta_val,
                 &now,
             )?;
         }
@@ -1237,19 +1796,17 @@ impl Store {
         };
 
         let sql = format!(
-            "SELECT id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id, \
-                    child_thread_id, question_set_id, title, acceptance_criteria, \
-                    status, priority, resolution_summary, created_by, \
-                    created_at, updated_at, closed_at, COALESCE(firewall_tainted, 0) \
+            "SELECT {TODO_SELECT_COLUMNS} \
              FROM bot_todos \
              {where_clause} \
              ORDER BY \
-               CASE status \
-                 WHEN 'waiting' THEN 0 \
-                 WHEN 'in_progress' THEN 1 \
-                 WHEN 'todo' THEN 2 \
-                 WHEN 'done' THEN 3 \
-                 ELSE 4 \
+               CASE \
+                 WHEN status = 'done' AND COALESCE(deliverable_unread, 0) != 0 THEN 0 \
+                 WHEN status = 'waiting' THEN 1 \
+                 WHEN status = 'in_progress' THEN 2 \
+                 WHEN status = 'todo' THEN 3 \
+                 WHEN status = 'done' THEN 4 \
+                 ELSE 5 \
                END ASC, \
                updated_at DESC, \
                seq DESC \
@@ -1308,6 +1865,82 @@ impl Store {
         })
     }
 
+    /// Marks one (`todo_ref`) or all (`"all"`, optionally filtered by `bot_id`) unread Bot
+    /// deliverables as read (`deliverable_unread = 0`), permanently preserving `deliverable_json`
+    /// and `resolution_summary` for future inspection.
+    pub fn bot_todo_mark_deliverable_read(
+        &self,
+        todo_ref: &str,
+        bot_id: Option<&str>,
+    ) -> Result<MarkBotTodoDeliverableReadResponse> {
+        let clean_ref = todo_ref.trim();
+        if clean_ref.is_empty() {
+            bail!("todo_ref 不能为空");
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("begin immediate bot_todo_mark_deliverable_read tx")?;
+
+        let mut updated_todos: Vec<BotTodoRecord> = if clean_ref.eq_ignore_ascii_case("all") {
+            let rows = if let Some(bid) = bot_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {TODO_SELECT_COLUMNS} FROM bot_todos WHERE deliverable_unread != 0 AND bot_id = ?1"
+                ))?;
+                let list: Vec<BotTodoRecord> = stmt
+                    .query_map(params![bid], row_to_todo_base)?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                tx.execute(
+                    "UPDATE bot_todos SET deliverable_unread = 0 WHERE deliverable_unread != 0 AND bot_id = ?1",
+                    params![bid],
+                )?;
+                list
+            } else {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {TODO_SELECT_COLUMNS} FROM bot_todos WHERE deliverable_unread != 0"
+                ))?;
+                let list: Vec<BotTodoRecord> = stmt
+                    .query_map([], row_to_todo_base)?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                tx.execute(
+                    "UPDATE bot_todos SET deliverable_unread = 0 WHERE deliverable_unread != 0",
+                    [],
+                )?;
+                list
+            };
+            rows.into_iter()
+                .map(|mut rec| {
+                    rec.deliverable_unread = false;
+                    rec
+                })
+                .collect()
+        } else {
+            let Some(mut existing) = find_todo_base_conn(&tx, clean_ref)? else {
+                bail!("未找到事项 `{clean_ref}`");
+            };
+            if !existing.deliverable_unread {
+                Vec::new()
+            } else {
+                tx.execute(
+                    "UPDATE bot_todos SET deliverable_unread = 0 WHERE id = ?1 AND deliverable_unread != 0",
+                    params![&existing.id],
+                )?;
+                existing.deliverable_unread = false;
+                vec![existing]
+            }
+        };
+        if !updated_todos.is_empty() {
+            hydrate_todo_records_conn(&tx, &mut updated_todos)?;
+        }
+        tx.commit()?;
+        Ok(MarkBotTodoDeliverableReadResponse {
+            updated_count: updated_todos.len(),
+            updated_todos,
+        })
+    }
+
     /// Find the unique most-recent active (non-closed) Todo in `thread_id` updated within
     /// `max_age_secs` (used as fallback binding when a Shared Bot calls `ask_user_questions`
     /// without specifying `todo_id`).
@@ -1323,20 +1956,15 @@ impl Store {
         let conn = self.lock_conn()?;
         let cutoff = (Utc::now() - Duration::seconds(max_age_secs.max(1)))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, seq, bot_id, bot_handle, bot_name, thread_id, repo_id,
-                   child_thread_id, question_set_id, title, acceptance_criteria,
-                   status, priority, resolution_summary, created_by,
-                   created_at, updated_at, closed_at, COALESCE(firewall_tainted, 0)
-            FROM bot_todos
-            WHERE thread_id = ?1
-              AND status IN ('todo', 'in_progress', 'waiting')
-              AND updated_at >= ?2
-            ORDER BY updated_at DESC, seq DESC
-            LIMIT 2
-            "#,
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {TODO_SELECT_COLUMNS} \
+             FROM bot_todos \
+             WHERE thread_id = ?1 \
+               AND status IN ('todo', 'in_progress', 'waiting') \
+               AND updated_at >= ?2 \
+             ORDER BY updated_at DESC, seq DESC \
+             LIMIT 2"
+        ))?;
         let rows = stmt.query_map(params![clean, cutoff], row_to_todo_base)?;
         let mut found = Vec::new();
         for r in rows {
@@ -1351,7 +1979,8 @@ impl Store {
     }
 
     /// Link a delegated child thread to an existing Todo (`1 todo <-> N child threads`),
-    /// transitioning `todo` / `in_progress` -> `waiting` and appending a `delegated` activity.
+    /// advancing `todo` -> `in_progress` (NEVER mis-flipping active work into `waiting`)
+    /// and appending a `delegated` activity.
     pub fn bot_todo_link_subtask(
         &self,
         todo_ref: &str,
@@ -1375,8 +2004,9 @@ impl Store {
         };
 
         let now = now_utc_iso();
-        let next_status = if matches!(existing.status.as_str(), "todo" | "in_progress") {
-            "waiting"
+        // Own dispatched subtasks represent active work (`in_progress`), NOT external `waiting`.
+        let next_status = if existing.status == "todo" {
+            "in_progress"
         } else {
             existing.status.as_str()
         };
@@ -1867,22 +2497,36 @@ mod tests {
         let linked1 = store
             .bot_todo_link_subtask(&todo_ref, &c1.id, "总管", Some("@chief"), "派发前端排查")?
             .expect("linked c1");
-        assert_eq!(linked1.todo.status, "waiting");
+        assert_eq!(linked1.todo.status, "in_progress");
 
         let linked2 = store
             .bot_todo_link_subtask(&todo_ref, &c2.id, "总管", Some("@chief"), "派发后端排查")?
             .expect("linked c2");
         assert_eq!(linked2.todo.linked_subtasks.len(), 2);
+        assert_eq!(linked2.todo.status, "in_progress");
 
-        // First subtask settles while c2 is still running -> MUST stay `waiting`
+        // Close guard must reject premature close while c1/c2 are running
+        let premature = store.bot_todo_update(UpdateBotTodoParams {
+            todo_ref: todo_ref.clone(),
+            status: Some("done".into()),
+            ..Default::default()
+        });
+        assert!(
+            premature
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("CLOSE_GUARD_BLOCKED")),
+            "must block closing while subtasks are running: {premature:?}"
+        );
+
+        // First subtask settles while c2 is still running -> stays `in_progress`
         c1.delegated_status = Some("done".into());
         store.save_thread(&c1)?;
         let after_c1 = store
             .bot_todo_on_subtask_settled(&c1.id, "done", "前端排查", None, "前端完成")?
             .expect("settled c1");
-        assert_eq!(after_c1.todo.status, "waiting");
+        assert_eq!(after_c1.todo.status, "in_progress");
 
-        // Second subtask settles -> ALL settled -> transitions to `in_progress`, NEVER `done`
+        // Second subtask settles -> ALL settled -> stays `in_progress`, NEVER auto-closes to `done`
         c2.delegated_status = Some("done".into());
         store.save_thread(&c2)?;
         let after_c2 = store
@@ -2055,6 +2699,231 @@ mod tests {
             .bot_todo_link_subtask(&created.detail.todo.id, &child.id, "总管", Some("@chief"), "派发审计")?
             .expect("linked");
         assert_eq!(linked.todo.repo_id.as_deref(), Some(fw_repo.id.as_str()));
+        // Linking an active subtask must transition `todo` -> `in_progress`, never mis-flipping to `waiting`
+        assert_eq!(linked.todo.status, "in_progress");
+        Ok(())
+    }
+
+    fn base_update_params(todo_ref: &str) -> UpdateBotTodoParams {
+        UpdateBotTodoParams {
+            todo_ref: todo_ref.to_string(),
+            bot_id_hint: None,
+            status: None,
+            title: None,
+            acceptance_criteria: None,
+            priority: None,
+            resolution_summary: None,
+            assignee_bot_id: None,
+            assignee_bot_handle: None,
+            assignee_bot_name: None,
+            child_thread_id: None,
+            question_set_id: None,
+            body: None,
+            actor_kind: Some("bot".into()),
+            actor_id: Some("bot-chief".into()),
+            actor_name: Some("总管".into()),
+            actor_handle: Some("@chief".into()),
+            expected_version: None,
+            force_reason: None,
+            waiting_note: None,
+            deliverable_links: None,
+            anchor_stream_item_id: None,
+            mark_deliverable_read: None,
+        }
+    }
+
+    #[test]
+    fn test_close_guard_optimistic_lock_user_cancel_lock_and_dedup() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = Store::open_in_dir(tmp.path().to_path_buf())?;
+
+        // 1. Open dedup_key deduplication via `dedup:` client_op_id
+        let mut p1 = sample_create_params("实现未读交付收件箱");
+        p1.client_op_id = Some("dedup:deliverable-inbox-v1".into());
+        let first = store.bot_todo_create(p1)?;
+        assert!(!first.deduped);
+
+        let mut p2 = sample_create_params("实现未读交付收件箱（重复调用）");
+        p2.client_op_id = Some("dedup:deliverable-inbox-v1".into());
+        let dup = store.bot_todo_create(p2)?;
+        assert!(dup.deduped);
+        assert_eq!(dup.detail.todo.id, first.detail.todo.id);
+
+        // 2. Attach running subtask -> Close Guard rejects bot_todo_update(status="done") without force_reason
+        let mut child = store.create_thread(CreateThreadRequest {
+            id: Some("sub-guard-1".into()),
+            slug: "worker-guard".into(),
+            repo: "global-space".into(),
+            ..Default::default()
+        })?;
+        child.thread_source = Some("subagent".into());
+        child.delegated_status = Some("running".into());
+        store.save_thread(&child)?;
+        store.bot_todo_link_subtask(&first.detail.todo.id, &child.id, "总管", Some("@chief"), "派发")?;
+
+        let mut close_req = base_update_params(&first.detail.todo.id);
+        close_req.status = Some("done".into());
+        close_req.resolution_summary = Some("提前收口".into());
+        let blocked = store.bot_todo_update(close_req);
+        assert!(blocked.is_err());
+        assert!(blocked.unwrap_err().to_string().contains("CLOSE_GUARD_BLOCKED"));
+
+        // 3. Optimistic lock rejects stale expected_version
+        let mut stale_req = base_update_params(&first.detail.todo.id);
+        stale_req.title = Some("新标题".into());
+        stale_req.expected_version = Some(999);
+        let stale = store.bot_todo_update(stale_req);
+        assert!(stale.is_err());
+        assert!(stale.unwrap_err().to_string().contains("CONFLICT_VERSION_MISMATCH"));
+
+        // 4. Explicit force_reason overrides Close Guard cleanly
+        let mut force_req = base_update_params(&first.detail.todo.id);
+        force_req.status = Some("done".into());
+        force_req.resolution_summary = Some("强制完成".into());
+        force_req.force_reason = Some("验收已独立完成".into());
+        let forced = store.bot_todo_update(force_req)?;
+        assert_eq!(forced.todo.status, "done");
+
+        // 5. User-cancelled todo cannot be reopened by a Bot (USER_CANCELLED_LOCKED)
+        let second = store.bot_todo_create(sample_create_params("主人取消测试"))?;
+        let mut cancel_req = base_update_params(&second.detail.todo.id);
+        cancel_req.status = Some("cancelled".into());
+        cancel_req.actor_kind = Some("user".into());
+        cancel_req.actor_id = None;
+        cancel_req.actor_name = Some("你".into());
+        cancel_req.actor_handle = None;
+        store.bot_todo_update(cancel_req)?;
+
+        let mut reopen_req = base_update_params(&second.detail.todo.id);
+        reopen_req.status = Some("in_progress".into());
+        let bot_reopen = store.bot_todo_update(reopen_req);
+        assert!(bot_reopen.is_err());
+        assert!(bot_reopen.unwrap_err().to_string().contains("USER_CANCELLED_LOCKED"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_deliverable_unread_auto_link_extraction_and_mark_read_preserves_payload() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = Store::open_in_dir(tmp.path().to_path_buf())?;
+
+        let created = store.bot_todo_create(sample_create_params("专题 3 全栈交付"))?;
+        let mut child = store.create_thread(CreateThreadRequest {
+            id: Some("sub-diff-1".into()),
+            slug: "orca-worker".into(),
+            repo: "global-space".into(),
+            ..Default::default()
+        })?;
+        child.thread_source = Some("subagent".into());
+        child.delegated_status = Some("done".into());
+        child.files = vec![crate::types::DiffFile {
+            path: "src-tauri/src/bot_scheduler.rs".into(),
+            short: "bot_scheduler.rs".into(),
+            summary: "scheduler update".into(),
+            worker_id: "w1".into(),
+            add: 42,
+            del: 5,
+            lines: Vec::new(),
+        }];
+        store.save_thread(&child)?;
+        store.bot_todo_link_subtask(&created.detail.todo.id, &child.id, "总管", Some("@chief"), "派发")?;
+
+        // Bot closes todo with resolution_summary -> deliverable_unread = true & links extracted automatically
+        let summary = "已完成实施，参见 [Spec](file:///Users/example/.keel/specs/bench-3-orca-bot-details.md) 、commit a1b2c3d4 与 https://github.com/example/keel/releases/tag/v0.4.26";
+        let mut done_req = base_update_params(&created.detail.todo.id);
+        done_req.status = Some("done".into());
+        done_req.resolution_summary = Some(summary.into());
+        let done = store.bot_todo_update(done_req)?;
+        assert!(done.todo.deliverable_unread);
+        let deliv = done.todo.deliverable.as_ref().expect("deliverable payload");
+        assert!(deliv.summary_markdown.contains("已完成实施"));
+        let kinds: Vec<&str> = deliv.links.iter().map(|l| l.kind.as_str()).collect();
+        assert!(kinds.contains(&"spec"), "expected spec link, got {kinds:?}");
+        assert!(kinds.contains(&"commit"), "expected commit link, got {kinds:?}");
+        assert!(kinds.contains(&"release"), "expected release link, got {kinds:?}");
+        assert!(kinds.contains(&"diff"), "expected subtask diff link, got {kinds:?}");
+
+        // User-closed todo does NOT trigger deliverable_unread
+        let user_todo = store.bot_todo_create(sample_create_params("主人手动结单"))?;
+        let mut user_req = base_update_params(&user_todo.detail.todo.id);
+        user_req.status = Some("done".into());
+        user_req.resolution_summary = Some("手动关闭".into());
+        user_req.actor_kind = Some("user".into());
+        user_req.actor_id = None;
+        user_req.actor_name = Some("你".into());
+        user_req.actor_handle = None;
+        let user_done = store.bot_todo_update(user_req)?;
+        assert!(!user_done.todo.deliverable_unread);
+
+        // Marking deliverable read clears unread bit while permanently retaining deliverable payload
+        let read_resp = store.bot_todo_mark_deliverable_read(&created.detail.todo.id, None)?;
+        assert_eq!(read_resp.updated_count, 1);
+        let after = store.bot_todo_get_detail(&created.detail.todo.id, None)?.unwrap();
+        assert!(!after.todo.deliverable_unread);
+        assert!(after.todo.deliverable.is_some());
+        assert_eq!(after.todo.deliverable.as_ref().unwrap().links.len(), deliv.links.len());
+
+        // P2-2: Calling mark_deliverable_read a second time is an idempotent no-op (updated_count == 0)
+        let second_read = store.bot_todo_mark_deliverable_read(&created.detail.todo.id, None)?;
+        assert_eq!(second_read.updated_count, 0);
+        assert!(second_read.updated_todos.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_round1_regressions_user_cancel_blocks_done_unsafe_links_and_utf8_commit() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = Store::open_in_dir(tmp.path().to_path_buf())?;
+
+        // P1-3: Bot trying to flip user-cancelled todo to `done` MUST be blocked by USER_CANCELLED_LOCKED
+        let cancelled = store.bot_todo_create(sample_create_params("主人取消禁止改完成"))?;
+        let mut user_cancel = base_update_params(&cancelled.detail.todo.id);
+        user_cancel.status = Some("cancelled".into());
+        user_cancel.actor_kind = Some("user".into());
+        user_cancel.actor_id = None;
+        user_cancel.actor_name = Some("你".into());
+        user_cancel.actor_handle = None;
+        store.bot_todo_update(user_cancel)?;
+
+        let mut bot_done = base_update_params(&cancelled.detail.todo.id);
+        bot_done.status = Some("done".into());
+        bot_done.resolution_summary = Some("尝试强行结单".into());
+        let err = store.bot_todo_update(bot_done).unwrap_err();
+        assert!(
+            err.to_string().contains("USER_CANCELLED_LOCKED"),
+            "expected USER_CANCELLED_LOCKED, got: {err}"
+        );
+
+        // P1-2: Non-ASCII commit URL never panics & unsafe explicit deliverable_links are sanitized out
+        let safe_todo = store.bot_todo_create(sample_create_params("链接安全校验"))?;
+        let mut req = base_update_params(&safe_todo.detail.todo.id);
+        req.status = Some("done".into());
+        req.resolution_summary = Some(
+            "检查非 ASCII URL https://github.com/org/repo/commit/中文哈希字符测试 与正常提交 https://github.com/org/repo/commit/abcdef1234567".into(),
+        );
+        req.deliverable_links = Some(vec![
+            crate::types::BotTodoDeliverableLink {
+                kind: "file".into(),
+                label: "bad traversal".into(),
+                target: "/tmp/../etc/passwd".into(),
+            },
+            crate::types::BotTodoDeliverableLink {
+                kind: "url".into(),
+                label: "bad js".into(),
+                target: "javascript:alert(1)".into(),
+            },
+            crate::types::BotTodoDeliverableLink {
+                kind: "spec".into(),
+                label: "good spec".into(),
+                target: "/Users/example/.keel/specs/bench-3-orca-bot-details.md".into(),
+            },
+        ]);
+        let done = store.bot_todo_update(req)?;
+        let links = &done.todo.deliverable.as_ref().unwrap().links;
+        assert!(links.iter().all(|l| !l.target.contains("..")));
+        assert!(links.iter().all(|l| !l.target.starts_with("javascript:")));
+        assert!(links.iter().any(|l| l.target.ends_with("bench-3-orca-bot-details.md")));
+        assert!(links.iter().any(|l| l.kind == "commit" && l.label.contains("abcdef1")));
         Ok(())
     }
 }

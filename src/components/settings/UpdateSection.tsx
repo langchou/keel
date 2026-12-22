@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GitBranch,
   Globe,
   KeyRound,
   LoaderCircle,
@@ -29,12 +30,22 @@ import type {
   UpdateProgressEvent,
 } from '../../types/ipc';
 import { MarkdownContent } from '../MarkdownContent';
+import { matchesSearchQuery, useExtSettings } from './extSettings';
+import { ADVANCED_SEARCH_HAYSTACKS } from './settingsRoutes';
 import { SettingsDisclosure } from './SettingsDisclosure';
 
 const DEFAULT_UPDATE_URL = 'https://github.com';
 const DEFAULT_UPDATE_REPO = 'langchou/keel';
+const BRANCH_PRESETS = ['main', 'master', 'develop'] as const;
 
 type UpdateSourceKind = 'github' | 'github_mirror' | 'gitea';
+type AutoUpdateTriState = 'manual' | 'auto_notify' | 'auto_download';
+
+const AUTO_UPDATE_OPTIONS: ReadonlyArray<{ id: AutoUpdateTriState; label: string }> = [
+  { id: 'manual', label: '手动检查' },
+  { id: 'auto_notify', label: '自动提醒' },
+  { id: 'auto_download', label: '自动下载待重启' },
+];
 
 function classifyUpdateSource(rawUrl?: string | null): UpdateSourceKind {
   const trimmed = (rawUrl ?? '').trim();
@@ -146,6 +157,8 @@ function progressStageLabel(stage: string): string {
 export interface UpdateSectionProps {
   settings: AppSettings;
   diagnostics: RuntimeDiagnostics | null;
+  searchQuery?: string;
+  forceOpenAdvanced?: boolean;
   currentAppVersion?: string | null;
   updateInfo: UpdateCheckResult | null;
   checkingUpdate: boolean;
@@ -159,11 +172,18 @@ export interface UpdateSectionProps {
   onInstallUpdate: (releaseTag?: string) => Promise<UpdateInstallResult | null>;
   onPromptRestartUpdate?: () => void;
   onOpenWhatsNew?: () => void;
+  onNotify?: (text: string, tone?: 'emerald' | 'amber') => void;
+  advancedBadge?: React.ReactNode;
+  advancedActions?: React.ReactNode;
+  diagnosticsNode?: React.ReactNode;
+  usageNode?: React.ReactNode;
 }
 
 export function UpdateSection({
   settings,
   diagnostics,
+  searchQuery = '',
+  forceOpenAdvanced = false,
   currentAppVersion = null,
   updateInfo,
   checkingUpdate,
@@ -177,7 +197,14 @@ export function UpdateSection({
   onInstallUpdate,
   onPromptRestartUpdate,
   onOpenWhatsNew,
+  onNotify,
+  advancedBadge,
+  advancedActions,
+  diagnosticsNode,
+  usageNode,
 }: UpdateSectionProps) {
+  const [ext, updateExt] = useExtSettings();
+  const [branchDraft, setBranchDraft] = useState(() => ext.defaultBaseBranch);
   const [updateUrlDraft, setUpdateUrlDraft] = useState(
     () => settings.updateGiteaUrl || DEFAULT_UPDATE_URL,
   );
@@ -192,6 +219,10 @@ export function UpdateSection({
   const sourceIme = useImeGuard();
 
   useEffect(() => {
+    setBranchDraft(ext.defaultBaseBranch);
+  }, [ext.defaultBaseBranch]);
+
+  useEffect(() => {
     setUpdateUrlDraft(settings.updateGiteaUrl || DEFAULT_UPDATE_URL);
     setUpdateRepoDraft(settings.updateGiteaRepo || DEFAULT_UPDATE_REPO);
     setUpdateTokenDraft(settings.updateGiteaToken ?? '');
@@ -199,10 +230,19 @@ export function UpdateSection({
 
   const autoCheck = settings.autoCheckUpdates !== false;
   const autoInstall = Boolean(settings.autoInstallUpdates);
+  const autoUpdateMode: AutoUpdateTriState = !autoCheck
+    ? 'manual'
+    : autoInstall
+    ? 'auto_download'
+    : 'auto_notify';
   const includePrerelease = Boolean(settings.updateIncludePrerelease);
 
-  const savedUrl = (settings.updateGiteaUrl || DEFAULT_UPDATE_URL).trim().replace(/\/+$/, '') || DEFAULT_UPDATE_URL;
-  const savedRepo = (settings.updateGiteaRepo || DEFAULT_UPDATE_REPO).trim().replace(/^\/+|\/+$/g, '') || DEFAULT_UPDATE_REPO;
+  const savedUrl =
+    (settings.updateGiteaUrl || DEFAULT_UPDATE_URL).trim().replace(/\/+$/, '') ||
+    DEFAULT_UPDATE_URL;
+  const savedRepo =
+    (settings.updateGiteaRepo || DEFAULT_UPDATE_REPO).trim().replace(/^\/+|\/+$/g, '') ||
+    DEFAULT_UPDATE_REPO;
   const savedToken = (settings.updateGiteaToken ?? '').trim();
 
   const normalizedUrl = updateUrlDraft.trim().replace(/\/+$/, '');
@@ -243,6 +283,30 @@ export function UpdateSection({
       : '前往 Gitea 创建只读访问 Token（read:repository）';
   const safeReleaseHtmlUrl = toSafeHttpUrl(updateInfo?.htmlUrl);
 
+  const handleSaveBranch = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (sourceIme.isComposingOrRecent()) return;
+    const cleaned = branchDraft.trim() || 'main';
+    setBranchDraft(cleaned);
+    updateExt({ defaultBaseBranch: cleaned });
+    onNotify?.(`默认基准分支已设为 ${cleaned}`, 'emerald');
+  };
+
+  const handleSelectAutoUpdateMode = (mode: AutoUpdateTriState) => {
+    if (mode === autoUpdateMode) return;
+    const nextCheck = mode !== 'manual';
+    const nextInstall = mode === 'auto_download';
+    const label = AUTO_UPDATE_OPTIONS.find((o) => o.id === mode)?.label ?? mode;
+    void onUpdateSettings(
+      {
+        ...settings,
+        autoCheckUpdates: nextCheck,
+        autoInstallUpdates: nextInstall,
+      },
+      `自动更新策略已设为「${label}」`,
+    );
+  };
+
   const handleSaveSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (sourceIme.isComposingOrRecent()) return;
@@ -255,7 +319,7 @@ export function UpdateSection({
           updateGiteaRepo: normalizedRepo || DEFAULT_UPDATE_REPO,
           updateGiteaToken: normalizedToken || null,
         },
-        '已保存更新源配置，正在重新检查更新…',
+        '已保存更新源配置，正在复检…',
       );
       await onCheckUpdates(true);
     } finally {
@@ -276,7 +340,7 @@ export function UpdateSection({
           updateGiteaRepo: DEFAULT_UPDATE_REPO,
           updateGiteaToken: null,
         },
-        '已恢复默认 GitHub 更新源，正在重新检查更新…',
+        '已恢复默认 GitHub 更新源，正在复检…',
       );
       await onCheckUpdates(true);
     } finally {
@@ -294,131 +358,185 @@ export function UpdateSection({
       : null;
 
   const showProgress =
-    installingUpdate ||
-    (updateProgress !== null && updateProgress.stage !== 'idle');
+    installingUpdate || (updateProgress !== null && updateProgress.stage !== 'idle');
+
+  const coreMatch = matchesSearchQuery(
+    searchQuery,
+    'git branch 默认基准分支 main master develop updates release version auto 更新 版本 自动',
+  );
+  const advancedMatch = matchesSearchQuery(searchQuery, ADVANCED_SEARCH_HAYSTACKS.systemAdvanced);
 
   return (
-    <div className="settings-pane-stack">
-      {/* 1. Version Status & Update Action Card */}
-      <div className="setting-group">
-        <div className="setting-group-head">
-          <div className="setting-group-title">当前版本</div>
-          {updateInfo && (
-            <span
-              className={`tag mono update-auth-badge ${auth.kind === 'warn' ? 'warn' : ''}`}
-              title={`鉴权来源：${updateInfo.authSource}`}
-            >
-              {auth.kind === 'git' ? (
-                <KeyRound size={11} strokeWidth={1.6} />
-              ) : auth.kind === 'token' || auth.kind === 'warn' ? (
-                <Lock size={11} strokeWidth={1.6} />
-              ) : (
-                <Globe size={11} strokeWidth={1.6} />
-              )}
-              <span>{auth.label}</span>
-            </span>
-          )}
-        </div>
-
-        <div className="studio-card">
-          <div className="update-hero-row">
-            <div className="update-version-grid">
-              <div className="update-version-cell">
-                <span className="update-version-label">当前版本</span>
-                <span className="update-version-num mono">{formatVersionLabel(currentVersion)}</span>
-              </div>
-              <span className="update-version-sep" aria-hidden="true">→</span>
-              <div className="update-version-cell">
-                <span className="update-version-label">最新 Release</span>
-                <div className="update-version-latest-row">
-                  <span className="update-version-num mono">
-                    {latestVersion ? formatVersionLabel(latestVersion) : '尚未检查'}
-                  </span>
-                  {updateInfo && !updateInfo.error && (
-                    <span className={`tag ${hasUpdate ? 'ok' : ''}`}>
-                      {hasUpdate ? '可更新' : '已是最新'}
-                    </span>
-                  )}
-                  {updateInfo?.error && <span className="tag warn">检查受限</span>}
-                </div>
-              </div>
-            </div>
-
-            <div className="update-hero-actions">
-              {onOpenWhatsNew && (
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  onClick={onOpenWhatsNew}
+    <div className="ks-stack">
+      {/* Card 2: Git Default Base Branch & Software Updates (2 first-screen controls) */}
+      <section className="ks-section" id="ks-anchor-updates">
+        <div className="ks-section-head">
+          <div className="ks-section-head-copy">
+            <div className="ks-section-title-row">
+              <h3 className="ks-section-title">Git 与软件更新</h3>
+              {updateInfo && (
+                <span
+                  className={`ks-count-pill mono ${auth.kind === 'warn' ? 'warn' : ''}`}
+                  title={`鉴权来源：${updateInfo.authSource}`}
                 >
-                  <FileText size={13} strokeWidth={1.6} />
-                  <span>查看本次更新日志</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="btn secondary sm"
-                disabled={checkingUpdate || installingUpdate || relaunchingUpdate}
-                onClick={() => void onCheckUpdates(true)}
-              >
-                <RotateCw
-                  size={13}
-                  strokeWidth={1.6}
-                  className={checkingUpdate ? 'run-icon' : undefined}
-                />
-                <span>{checkingUpdate ? '检查中…' : '立即检查更新'}</span>
-              </button>
-
-              {readyUpdate && onPromptRestartUpdate && (
-                <button
-                  type="button"
-                  className={`btn ${hasUpdate && latestVersion && !readyMatchesLatest ? 'secondary' : 'primary'} sm`}
-                  disabled={relaunchingUpdate || installingUpdate}
-                  onClick={onPromptRestartUpdate}
-                >
-                  {relaunchingUpdate ? (
-                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
+                  {auth.kind === 'git' ? (
+                    <KeyRound size={11} strokeWidth={1.6} />
+                  ) : auth.kind === 'token' || auth.kind === 'warn' ? (
+                    <Lock size={11} strokeWidth={1.6} />
                   ) : (
-                    <RotateCw size={13} strokeWidth={1.6} />
+                    <Globe size={11} strokeWidth={1.6} />
                   )}
-                  <span>
-                    {relaunchingUpdate
-                      ? '正在重启更新…'
-                      : `已下载 ${formatVersionLabel(readyUpdate.version)} · 重启更新`}
-                  </span>
-                </button>
-              )}
-
-              {hasUpdate && latestVersion && !readyMatchesLatest && (
-                <button
-                  type="button"
-                  className="btn primary sm"
-                  disabled={installingUpdate || checkingUpdate || relaunchingUpdate}
-                  onClick={() => void onInstallUpdate(updateInfo?.releaseTag || undefined)}
-                >
-                  {installingUpdate ? (
-                    <LoaderCircle
-                      size={13}
-                      strokeWidth={1.6}
-                      className="run-icon"
-                    />
-                  ) : (
-                    <Download size={13} strokeWidth={1.6} />
-                  )}
-                  <span>
-                    {installingUpdate
-                      ? '正在下载…'
-                      : `下载更新 ${formatVersionLabel(latestVersion)}`}
-                  </span>
-                </button>
+                  <span>{auth.label}</span>
+                </span>
               )}
             </div>
           </div>
+        </div>
 
-          {updateInfo?.error && (
-            <>
-              <div className="setting-divider" />
+        <div className={`ks-card ${coreMatch ? 'search-match' : ''}`}>
+          {/* 1. Single-row Git Default Base Branch */}
+          <form className="ks-row" id="ks-anchor-git" onSubmit={handleSaveBranch}>
+            <div className="ks-engine-head-left">
+              <span className="ks-engine-tile">
+                <GitBranch size={15} strokeWidth={1.6} />
+              </span>
+              <div className="ks-row-copy">
+                <span className="ks-row-label">Git 默认基准分支</span>
+                <span className="ks-row-desc">仓库未单独配置分支时，新建工作树的默认基线。</span>
+              </div>
+            </div>
+            <div className="ks-row-control ks-branch-control">
+              <div className="ks-chip-list">
+                {BRANCH_PRESETS.map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    className={`ks-search-chip mono ${ext.defaultBaseBranch === b ? 'active' : ''}`}
+                    onClick={() => {
+                      setBranchDraft(b);
+                      updateExt({ defaultBaseBranch: b });
+                      onNotify?.(`默认基准分支已设为 ${b}`, 'emerald');
+                    }}
+                  >
+                    {b}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                className="ks-input mono ks-branch-input"
+                value={branchDraft}
+                onChange={(e) => setBranchDraft(e.target.value)}
+                placeholder="main"
+                aria-label="Git 默认基准分支"
+                {...sourceIme.compositionProps}
+                onKeyDown={sourceIme.handleImeKeyDown}
+              />
+              {branchDraft.trim() !== ext.defaultBaseBranch && (
+                <button type="submit" className="btn primary xs">
+                  <Check size={12} strokeWidth={1.7} />
+                  <span>保存</span>
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* 2. Version Status & Actions */}
+          <div className="ks-row column">
+            <div className="update-hero-row" style={{ width: '100%' }}>
+              <div className="update-version-grid">
+                <div className="update-version-cell">
+                  <span className="update-version-label">当前版本</span>
+                  <span className="update-version-num mono">
+                    {formatVersionLabel(currentVersion)}
+                  </span>
+                </div>
+                <span className="update-version-sep" aria-hidden="true">
+                  →
+                </span>
+                <div className="update-version-cell">
+                  <span className="update-version-label">最新 Release</span>
+                  <div className="update-version-latest-row">
+                    <span className="update-version-num mono">
+                      {latestVersion ? formatVersionLabel(latestVersion) : '尚未检查'}
+                    </span>
+                    {updateInfo && !updateInfo.error && (
+                      <span className={`tag ${hasUpdate ? 'ok' : ''}`}>
+                        {hasUpdate ? '可更新' : '已是最新'}
+                      </span>
+                    )}
+                    {updateInfo?.error && <span className="tag warn">检查受限</span>}
+                  </div>
+                </div>
+              </div>
+
+              <div className="update-hero-actions">
+                {onOpenWhatsNew && (
+                  <button type="button" className="btn ghost sm" onClick={onOpenWhatsNew}>
+                    <FileText size={13} strokeWidth={1.6} />
+                    <span>更新日志</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  disabled={checkingUpdate || installingUpdate || relaunchingUpdate}
+                  onClick={() => void onCheckUpdates(true)}
+                >
+                  <RotateCw
+                    size={13}
+                    strokeWidth={1.6}
+                    className={checkingUpdate ? 'run-icon' : undefined}
+                  />
+                  <span>{checkingUpdate ? '检查中…' : '检查更新'}</span>
+                </button>
+
+                {readyUpdate && onPromptRestartUpdate && (
+                  <button
+                    type="button"
+                    className={`btn ${
+                      hasUpdate && latestVersion && !readyMatchesLatest ? 'secondary' : 'primary'
+                    } sm`}
+                    disabled={relaunchingUpdate || installingUpdate}
+                    onClick={onPromptRestartUpdate}
+                  >
+                    {relaunchingUpdate ? (
+                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
+                    ) : (
+                      <RotateCw size={13} strokeWidth={1.6} />
+                    )}
+                    <span>
+                      {relaunchingUpdate
+                        ? '正在重启…'
+                        : `重启更新 ${formatVersionLabel(readyUpdate.version)}`}
+                    </span>
+                  </button>
+                )}
+
+                {hasUpdate && latestVersion && !readyMatchesLatest && (
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    disabled={installingUpdate || checkingUpdate || relaunchingUpdate}
+                    onClick={() => void onInstallUpdate(updateInfo?.releaseTag || undefined)}
+                  >
+                    {installingUpdate ? (
+                      <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
+                    ) : (
+                      <Download size={13} strokeWidth={1.6} />
+                    )}
+                    <span>
+                      {installingUpdate
+                        ? '下载中…'
+                        : `下载 ${formatVersionLabel(latestVersion)}`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {updateInfo?.error && (
               <div className="update-banner warn">
                 <CircleAlert size={14} strokeWidth={1.6} />
                 <div className="update-banner-copy">
@@ -448,12 +566,9 @@ export function UpdateSection({
                   )}
                 </div>
               </div>
-            </>
-          )}
+            )}
 
-          {showProgress && updateProgress && (
-            <>
-              <div className="setting-divider" />
+            {showProgress && updateProgress && (
               <div className="update-progress-box">
                 <div className="update-progress-head">
                   <span className="update-progress-stage">
@@ -493,22 +608,18 @@ export function UpdateSection({
                   <div className="update-progress-msg">{updateProgress.message}</div>
                 )}
               </div>
-            </>
-          )}
+            )}
 
-          {readyUpdate && (
-            <>
-              <div className="setting-divider" />
+            {readyUpdate && (
               <div className="update-banner ok update-ready-banner">
                 <div className="update-ready-banner-main">
                   <CircleCheck size={14} strokeWidth={1.7} />
                   <div className="update-banner-copy">
                     <div>
-                      已下载 {formatVersionLabel(readyUpdate.version)} 并准备就绪，重启后立即生效
+                      已下载 {formatVersionLabel(readyUpdate.version)}，重启后立即生效
                     </div>
                     <div className="update-banner-meta mono">
-                      {readyUpdate.sha256Verified ? 'SHA-256 已校验通过' : '安装包已暂存就绪'}
-                      {readyUpdate.installedPath ? ` · ${readyUpdate.installedPath}` : ''}
+                      {readyUpdate.sha256Verified ? 'SHA-256 校验通过' : '安装包已就绪'}
                     </div>
                   </div>
                 </div>
@@ -524,12 +635,9 @@ export function UpdateSection({
                   </button>
                 )}
               </div>
-            </>
-          )}
+            )}
 
-          {installResult && (!readyUpdate || !installResult.ok) && (
-            <>
-              <div className="setting-divider" />
+            {installResult && (!readyUpdate || !installResult.ok) && (
               <div className={`update-banner ${installResult.ok ? 'ok' : 'warn'}`}>
                 {installResult.ok ? (
                   <CircleCheck size={14} strokeWidth={1.7} />
@@ -538,36 +646,24 @@ export function UpdateSection({
                 )}
                 <div className="update-banner-copy">
                   <div>{installResult.message}</div>
-                  {(installResult.sha256Verified || installResult.downloadedPath) && (
-                    <div className="update-banner-meta mono">
-                      {installResult.sha256Verified ? 'SHA-256 已校验通过' : '未提供 SHA-256 校验'}
-                      {installResult.installedPath
-                        ? ` · 已安装：${installResult.installedPath}`
-                        : installResult.downloadedPath
-                        ? ` · 已下载：${installResult.downloadedPath}`
-                        : ''}
-                    </div>
-                  )}
                 </div>
               </div>
-            </>
-          )}
+            )}
 
-          {(updateInfo?.matchedAsset || updateInfo?.checkedAt) && (
-            <>
-              <div className="setting-divider" />
+            {(updateInfo?.matchedAsset || updateInfo?.checkedAt) && (
               <div className="update-meta-strip mono">
                 {updateInfo.matchedAsset ? (
                   <span className="update-meta-item" title={updateInfo.matchedAsset.downloadUrl}>
                     <Package size={12} strokeWidth={1.6} />
                     <span>
-                      {updateInfo.matchedAsset.name} ({formatBytes(updateInfo.matchedAsset.sizeBytes)})
+                      {updateInfo.matchedAsset.name} (
+                      {formatBytes(updateInfo.matchedAsset.sizeBytes)})
                     </span>
                   </span>
                 ) : (
                   <span className="update-meta-item">
                     <CloudDownload size={12} strokeWidth={1.6} />
-                    <span>当前平台暂无匹配构建包</span>
+                    <span>当前平台暂无匹配包</span>
                   </span>
                 )}
                 {updateInfo.matchedAsset?.sha256 && (
@@ -582,41 +678,60 @@ export function UpdateSection({
                   </span>
                 )}
               </div>
-            </>
-          )}
-        </div>
-      </div>
+            )}
+          </div>
 
-      {/* 2. Release Notes Card */}
-      {updateInfo && (updateInfo.releaseNotes?.trim() || updateInfo.releaseName?.trim()) && (
-        <div className="setting-group">
-          <div className="setting-group-head">
-            <div className="setting-group-title">版本说明</div>
-            <div className="update-notes-head-meta">
-              {updateInfo.releaseTag && (
-                <span className="tag mono">{updateInfo.releaseTag}</span>
-              )}
-              {updateInfo.publishedAt && (
-                <span className="update-notes-date mono">
-                  {formatDateTime(updateInfo.publishedAt)}
-                </span>
-              )}
-              {safeReleaseHtmlUrl && (
-                <a
-                  className="btn ghost xs"
-                  href={safeReleaseHtmlUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    void openExternalUrl(safeReleaseHtmlUrl).catch(() => {});
-                  }}
-                >
-                  <span>查看 Release</span>
-                  <ArrowUpRight size={12} strokeWidth={1.6} />
-                </a>
-              )}
+          {/* 3. Merged 3-state Auto-Update Selector */}
+          <div className="ks-row">
+            <div className="ks-row-copy">
+              <span className="ks-row-label">自动更新策略</span>
+              <span className="ks-row-desc">控制定时检查与后台下载行为，绝不强制自动重启。</span>
             </div>
+            <div className="ks-segmented" role="radiogroup" aria-label="自动更新策略">
+              {AUTO_UPDATE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={autoUpdateMode === opt.id}
+                  className={`ks-seg-btn ${autoUpdateMode === opt.id ? 'active' : ''}`}
+                  onClick={() => handleSelectAutoUpdateMode(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Dynamic Release Notes (only rendered when available) */}
+      {updateInfo && (updateInfo.releaseNotes?.trim() || updateInfo.releaseName?.trim()) && (
+        <section className="ks-section">
+          <div className="ks-section-head">
+            <div className="ks-section-head-copy">
+              <div className="ks-section-title-row">
+                <h3 className="ks-section-title">版本说明</h3>
+                {updateInfo.releaseTag && (
+                  <span className="ks-count-pill mono">{updateInfo.releaseTag}</span>
+                )}
+              </div>
+            </div>
+            {safeReleaseHtmlUrl && (
+              <a
+                className="btn ghost xs"
+                href={safeReleaseHtmlUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(safeReleaseHtmlUrl).catch(() => {});
+                }}
+              >
+                <span>查看 Release</span>
+                <ArrowUpRight size={12} strokeWidth={1.6} />
+              </a>
+            )}
           </div>
 
           <div className="studio-card update-notes-card">
@@ -641,228 +756,152 @@ export function UpdateSection({
               )}
             </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* 3. Auto-Update Policy Toggles */}
-      <div className="setting-group">
-        <div className="setting-group-head">
-          <div className="setting-group-title">更新策略</div>
-        </div>
-        <div className="studio-card">
-          <div className="setting-row">
-            <div className="setting-row-copy">
-              <span className="setting-row-label">启动时及定时自动检测更新</span>
-              <span className="setting-row-hint">
-                启动 4 秒后与每 30 分钟静默查询更新源（默认 GitHub 静态 <code className="mono">latest.json</code>，零 API 限流），发现新版本后在标题栏轻提示。
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoCheck}
-              aria-label="启动时及定时自动检测更新"
-              className="update-switch-btn"
-              onClick={() =>
-                void onUpdateSettings(
-                  { ...settings, autoCheckUpdates: !autoCheck },
-                  !autoCheck ? '已开启自动检测更新' : '已关闭自动检测更新',
-                )
-              }
-            >
-              <span className={`switch ${autoCheck ? 'on' : ''}`} aria-hidden="true">
-                <span />
-              </span>
-            </button>
-          </div>
-
-          <div className="setting-divider" />
-
-          <div className="setting-row">
-            <div className="setting-row-copy">
-              <span className="setting-row-label">检测到新版本时自动下载并更新</span>
-              <span className="setting-row-hint">
-                后台自动下载并校验匹配架构的 Release 包，就绪后弹框由你确认何时重启，不会自动强制重启。
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoInstall}
-              aria-label="检测到新版本时自动下载并更新"
-              className="update-switch-btn"
-              onClick={() =>
-                void onUpdateSettings(
-                  { ...settings, autoInstallUpdates: !autoInstall },
-                  !autoInstall ? '已开启自动下载并更新' : '已关闭自动下载并更新',
-                )
-              }
-            >
-              <span className={`switch ${autoInstall ? 'on' : ''}`} aria-hidden="true">
-                <span />
-              </span>
-            </button>
-          </div>
-
-          <div className="setting-divider" />
-
-          <div className="setting-row">
-            <div className="setting-row-copy">
-              <span className="setting-row-label">包含预发布版本（Pre-release）</span>
-              <span className="setting-row-hint">
-                启用后会同时检测带有 <code className="mono">-alpha</code> / <code className="mono">-beta</code> / <code className="mono">-rc</code> 标签的预览发布。
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={includePrerelease}
-              aria-label="包含预发布版本（Pre-release）"
-              className="update-switch-btn"
-              onClick={() =>
-                void onUpdateSettings(
-                  { ...settings, updateIncludePrerelease: !includePrerelease },
-                  !includePrerelease ? '已启用预发布版本检测' : '已切换为仅稳定版本',
-                )
-              }
-            >
-              <span className={`switch ${includePrerelease ? 'on' : ''}`} aria-hidden="true">
-                <span />
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. Update Source Configuration (GitHub / Mirror / Self-Hosted Gitea) */}
+      {/* Bottom Disclosure: Advanced (Pre-release, Custom Update Source, Usage & Diagnostics) */}
       <SettingsDisclosure
-        title="更新源设置（GitHub / 镜像 / 自托管 Gitea）"
-        subtitle={`${updateSourceLabel(savedSourceKind)} · ${savedUrl} · ${savedRepo}`}
-        forceOpen={sourceDirty}
+        id="ks-anchor-diagnostics"
+        title="高级：更新源、预发布与开发者诊断"
+        subtitle={`${updateSourceLabel(savedSourceKind)} · 自举沙箱、DevTools 与内核日志`}
+        badge={advancedBadge}
+        actions={advancedActions}
+        forceOpen={forceOpenAdvanced || advancedMatch || sourceDirty}
+        highlighted={advancedMatch}
       >
-        <div className="studio-card" style={{ marginTop: 10 }}>
-          <form className="update-source-form" onSubmit={(e) => void handleSaveSource(e)}>
-            <div className="remote-host-config-grid update-source-grid">
-              <label className="remote-field">
-                <span>更新源地址（{updateSourceLabel(draftSourceKind)}）</span>
-                <input
-                  type="url"
-                  className="field-input mono"
-                  value={updateUrlDraft}
-                  {...sourceIme.compositionProps}
-                  onKeyDown={sourceIme.handleImeKeyDown}
-                  onChange={(e) => setUpdateUrlDraft(e.target.value)}
-                  placeholder={DEFAULT_UPDATE_URL}
-                />
-              </label>
-
-              <label className="remote-field">
-                <span>仓库路径</span>
-                <input
-                  type="text"
-                  className="field-input mono"
-                  value={updateRepoDraft}
-                  {...sourceIme.compositionProps}
-                  onKeyDown={sourceIme.handleImeKeyDown}
-                  onChange={(e) => setUpdateRepoDraft(e.target.value)}
-                  placeholder={DEFAULT_UPDATE_REPO}
-                />
-              </label>
-            </div>
-
-            <span className="setting-row-hint">
-              支持 3 种更新源：官方 GitHub（<code className="mono">https://github.com</code>，稳定版直读静态 <code className="mono">latest.json</code> 零限流）、自定义 GitHub 镜像前缀（如 <code className="mono">https://mirror.example.com/https://github.com</code> 或直链 <code className="mono">.../latest.json</code>），以及自托管 Gitea（如 <code className="mono">https://git.example.com</code>）。
-            </span>
-
-            <label className="remote-field update-token-field">
-              <span>访问 Token（私有仓库或预发布可选）</span>
-              <div className="update-token-input-wrap">
-                <input
-                  type={showToken ? 'text' : 'password'}
-                  className="field-input mono"
-                  value={updateTokenDraft}
-                  autoComplete="off"
-                  spellCheck={false}
-                  {...sourceIme.compositionProps}
-                  onKeyDown={sourceIme.handleImeKeyDown}
-                  onChange={(e) => setUpdateTokenDraft(e.target.value)}
-                  placeholder={
-                    draftSourceKind === 'github'
-                      ? '公开 GitHub 仓库无需填写；私有仓或高频预发布可填 GitHub Token'
-                      : draftSourceKind === 'github_mirror'
-                      ? '仅当自定义镜像源需要 Bearer 鉴权时填写'
-                      : '留空自动复用本机 Gitea / Git 凭据'
-                  }
-                />
-                <button
-                  type="button"
-                  className="icon-btn sm"
-                  aria-label={showToken ? '隐藏 Token' : '显示 Token'}
-                  title={showToken ? '隐藏 Token' : '显示 Token'}
-                  onClick={() => setShowToken((v) => !v)}
-                >
-                  {showToken ? (
-                    <EyeOff size={13} strokeWidth={1.6} />
-                  ) : (
-                    <Eye size={13} strokeWidth={1.6} />
-                  )}
-                </button>
+        <div className="ks-stack">
+          <div className="ks-card">
+            <div className="ks-row">
+              <div className="ks-row-copy">
+                <span className="ks-row-label">包含预发布版本（Pre-release）</span>
+                <span className="ks-row-desc">同时检测 alpha / beta / rc 预览发布通道。</span>
               </div>
-              <span className="setting-row-hint">
-                {draftSourceKind === 'gitea' ? (
-                  <>
-                    留空时会自动读取本机环境变量、<code className="mono">tea</code> CLI、<code className="mono">.netrc</code> 或 Git 凭据；如果 Gitea 开启了登录限制，在这里粘贴一个只读 Token（<code className="mono">read:repository</code>）保存后会自动复检。
-                  </>
-                ) : draftSourceKind === 'github_mirror' ? (
-                  <>
-                    出于安全隔离考虑，镜像源不会自动附带本机 <code className="mono">GITHUB_TOKEN</code> 或 Git 凭据，且跨主机重定向下载时绝不透传 <code className="mono">Authorization</code> 头。
-                  </>
-                ) : (
-                  <>
-                    默认公开仓库无需 Token（稳定通道 0 次 API 调用）。下载跳转至 GitHub CDN（<code className="mono">objects.githubusercontent.com</code>）时自动剥离鉴权头并全程流式校验 SHA-256。
-                  </>
-                )}
-              </span>
-            </label>
-
-            <div className="update-source-foot">
               <button
-                type="submit"
-                className="btn primary sm"
-                disabled={savingSource || !sourceDirty}
+                type="button"
+                role="switch"
+                aria-checked={includePrerelease}
+                aria-label="包含预发布版本（Pre-release）"
+                className={`ks-switch ${includePrerelease ? 'on' : ''}`}
+                onClick={() =>
+                  void onUpdateSettings(
+                    { ...settings, updateIncludePrerelease: !includePrerelease },
+                    !includePrerelease ? '已启用预发布版本检测' : '已切换为仅稳定版本',
+                  )
+                }
               >
-                {savingSource ? (
-                  <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
-                ) : (
-                  <Check size={13} strokeWidth={1.7} />
-                )}
-                <span>{savingSource ? '保存中…' : '保存更新源配置'}</span>
+                <span className="ks-switch-thumb" />
               </button>
-              {isCustomSource && (
-                <button
-                  type="button"
-                  className="btn secondary sm"
-                  disabled={savingSource}
-                  onClick={() => void handleResetDefaultSource()}
-                >
-                  恢复默认 GitHub 源
-                </button>
-              )}
-              {sourceDirty && (
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  onClick={() => {
-                    setUpdateUrlDraft(savedUrl);
-                    setUpdateRepoDraft(savedRepo);
-                    setUpdateTokenDraft(savedToken);
-                  }}
-                >
-                  还原修改
-                </button>
-              )}
             </div>
-          </form>
+
+            <form className="ks-row column" onSubmit={(e) => void handleSaveSource(e)}>
+              <div className="ks-field-grid-2">
+                <label className="ks-field-block">
+                  <span className="ks-field-label">
+                    更新源地址（{updateSourceLabel(draftSourceKind)}）
+                  </span>
+                  <input
+                    type="url"
+                    className="ks-input mono"
+                    value={updateUrlDraft}
+                    {...sourceIme.compositionProps}
+                    onKeyDown={sourceIme.handleImeKeyDown}
+                    onChange={(e) => setUpdateUrlDraft(e.target.value)}
+                    placeholder={DEFAULT_UPDATE_URL}
+                  />
+                </label>
+
+                <label className="ks-field-block">
+                  <span className="ks-field-label">仓库路径</span>
+                  <input
+                    type="text"
+                    className="ks-input mono"
+                    value={updateRepoDraft}
+                    {...sourceIme.compositionProps}
+                    onKeyDown={sourceIme.handleImeKeyDown}
+                    onChange={(e) => setUpdateRepoDraft(e.target.value)}
+                    placeholder={DEFAULT_UPDATE_REPO}
+                  />
+                </label>
+              </div>
+
+              <label className="ks-field-block">
+                <span className="ks-field-label">访问 Token（私有源可选，不写入明文 config.toml）</span>
+                <div className="update-token-input-wrap">
+                  <input
+                    type={showToken ? 'text' : 'password'}
+                    className="ks-input mono"
+                    value={updateTokenDraft}
+                    autoComplete="off"
+                    spellCheck={false}
+                    {...sourceIme.compositionProps}
+                    onKeyDown={sourceIme.handleImeKeyDown}
+                    onChange={(e) => setUpdateTokenDraft(e.target.value)}
+                    placeholder={
+                      draftSourceKind === 'github'
+                        ? '公开 GitHub 仓库无需填写'
+                        : draftSourceKind === 'github_mirror'
+                        ? '仅当镜像源要求 Bearer 鉴权时填写'
+                        : '留空自动复用本机 Gitea / Git 凭据'
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    aria-label={showToken ? '隐藏 Token' : '显示 Token'}
+                    title={showToken ? '隐藏 Token' : '显示 Token'}
+                    onClick={() => setShowToken((v) => !v)}
+                  >
+                    {showToken ? (
+                      <EyeOff size={13} strokeWidth={1.6} />
+                    ) : (
+                      <Eye size={13} strokeWidth={1.6} />
+                    )}
+                  </button>
+                </div>
+              </label>
+
+              <div className="update-source-foot">
+                <button
+                  type="submit"
+                  className="btn primary sm"
+                  disabled={savingSource || !sourceDirty}
+                >
+                  {savingSource ? (
+                    <LoaderCircle size={13} strokeWidth={1.6} className="run-icon" />
+                  ) : (
+                    <Check size={13} strokeWidth={1.7} />
+                  )}
+                  <span>{savingSource ? '保存中…' : '保存更新源'}</span>
+                </button>
+                {isCustomSource && (
+                  <button
+                    type="button"
+                    className="btn secondary sm"
+                    disabled={savingSource}
+                    onClick={() => void handleResetDefaultSource()}
+                  >
+                    恢复默认 GitHub 源
+                  </button>
+                )}
+                {sourceDirty && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => {
+                      setUpdateUrlDraft(savedUrl);
+                      setUpdateRepoDraft(savedRepo);
+                      setUpdateTokenDraft(savedToken);
+                    }}
+                  >
+                    还原修改
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+
+          {diagnosticsNode}
+          {usageNode}
         </div>
       </SettingsDisclosure>
     </div>

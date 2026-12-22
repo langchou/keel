@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
   Clock,
   Compass,
   Cpu,
@@ -20,6 +21,7 @@ import {
   Play,
   Plug,
   Plus,
+  RotateCw,
   Search,
   Server,
   Shield,
@@ -75,6 +77,7 @@ import type {
   AcpConfigOption,
   AcpEngineConfigState,
   AgentMemoryItem,
+  BotDiskProfile,
   BotTodoDeletedEvent,
   BotTodoUpdatedEvent,
   EngineId,
@@ -126,9 +129,29 @@ function statusMeta(status: string): { label: string; tone: 'ok' | 'accent' | 'w
   const s = status.toLowerCase();
   if (s === 'running') return { label: '运行中', tone: 'accent' };
   if (s === 'online' || s === 'active') return { label: '在线', tone: 'ok' };
+  if (s === 'circuit_open') return { label: '已熔断', tone: 'warn' };
   if (s === 'paused') return { label: '已暂停', tone: 'warn' };
   if (s === 'offline') return { label: '离线', tone: 'muted' };
   return { label: '待命', tone: 'muted' };
+}
+
+const COMMON_IANA_TIMEZONES: ReadonlyArray<string> = [
+  'Asia/Shanghai',
+  'UTC',
+  'Asia/Tokyo',
+  'Asia/Singapore',
+  'America/Los_Angeles',
+  'America/New_York',
+  'Europe/London',
+  'Europe/Berlin',
+];
+
+function detectBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+  } catch {
+    return 'Asia/Shanghai';
+  }
 }
 
 function isModelOpt(opt: AcpConfigOption): boolean {
@@ -218,17 +241,30 @@ export function BotDetailPane({
   modelFilterRef.current = modelFilter;
   const [acpConfigCache, setAcpConfigCache] = useState<Partial<Record<EngineId, AcpEngineConfigState>>>({});
 
-  // Parsed Orca config + inline editable drafts for SOUL & Automations tabs
+  // Parsed Orca config + disk authoritative SOUL.md/MEMORY.md profile + inline drafts
   const parsedConfig = useMemo(
     () => parseBotOrcaConfig(bot, legacyAgent ?? undefined),
     [bot, legacyAgent],
   );
-  const [soulDraft, setSoulDraft] = useState<BotOrcaConfig>(parsedConfig);
+  const [diskProfile, setDiskProfile] = useState<BotDiskProfile | null>(null);
+  const [soulDraft, setSoulDraft] = useState<BotOrcaConfig>(() => ({
+    ...parsedConfig,
+    instructions: parsedConfig.instructions || composeSoulMarkdown(bot.name, parsedConfig),
+  }));
   const [soulDirty, setSoulDirty] = useState(false);
-  const [soulMdOpen, setSoulMdOpen] = useState(false);
+  const soulDirtyRef = useRef(false);
+  soulDirtyRef.current = soulDirty;
+  const [legacyFieldsOpen, setLegacyFieldsOpen] = useState(false);
 
-  const [autoDraft, setAutoDraft] = useState<BotOrcaConfig>(parsedConfig);
+  const [autoDraft, setAutoDraft] = useState<BotOrcaConfig>(() => ({
+    ...parsedConfig,
+    timezone: parsedConfig.timezone || detectBrowserTimezone(),
+  }));
   const [autoDirty, setAutoDirty] = useState(false);
+  const autoDirtyRef = useRef(false);
+  autoDirtyRef.current = autoDirty;
+  const prevBotIdRef = useRef<string>(bot.id);
+  const [recoveringCircuit, setRecoveringCircuit] = useState(false);
 
   // Persistent Memory state (MEMORY.md)
   const [memories, setMemories] = useState<AgentMemoryItem[]>([]);
@@ -306,15 +342,61 @@ export function BotDetailPane({
   }, [bot.id, botTodoNonce]);
 
   useEffect(() => {
-    setSoulDraft(parsedConfig);
-    setSoulDirty(false);
-    setAutoDraft(parsedConfig);
-    setAutoDirty(false);
-    setConfirmDelete(false);
-    setHostPopoverOpen(false);
-    setEnginePopoverOpen(false);
+    const switchedBot = prevBotIdRef.current !== bot.id;
+    prevBotIdRef.current = bot.id;
+    const initialTz = parsedConfig.timezone || detectBrowserTimezone();
+    const hydratedSoul: BotOrcaConfig = {
+      ...parsedConfig,
+      instructions: parsedConfig.instructions || composeSoulMarkdown(bot.name, parsedConfig),
+    };
+    if (switchedBot) {
+      setDiskProfile(null);
+      setSoulDraft(hydratedSoul);
+      setSoulDirty(false);
+      setAutoDraft({ ...parsedConfig, timezone: initialTz });
+      setAutoDirty(false);
+      setConfirmDelete(false);
+      setHostPopoverOpen(false);
+      setEnginePopoverOpen(false);
+      setCustomModelDraft(bot.modelId ?? '');
+      return;
+    }
+    // Preserve active unsaved user edits when background patrols refresh `bot.updatedAt`.
+    if (!soulDirtyRef.current) {
+      setSoulDraft(hydratedSoul);
+    }
+    if (!autoDirtyRef.current) {
+      setAutoDraft({ ...parsedConfig, timezone: initialTz });
+    }
     setCustomModelDraft(bot.modelId ?? '');
-  }, [bot.id, bot.updatedAt, bot.modelId, parsedConfig]);
+  }, [bot.id, bot.name, bot.updatedAt, bot.modelId, parsedConfig]);
+
+  // Hydrate authoritative disk SOUL.md + timezone + circuit-breaker count
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .readBotDiskProfile(bot.id, bot.handle)
+      .then((profile) => {
+        if (cancelled || !profile) return;
+        setDiskProfile(profile);
+        if (!soulDirtyRef.current && profile.soulExists && profile.soulMd.trim()) {
+          setSoulDraft((prev) => ({
+            ...prev,
+            instructions: profile.soulMd,
+          }));
+        }
+        if (!autoDirtyRef.current && profile.timezone.trim()) {
+          setAutoDraft((prev) => ({
+            ...prev,
+            timezone: profile.timezone.trim(),
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bot.id, bot.handle, bot.updatedAt]);
 
   // Reset search filters when engine popover closes or active engine/bot switches
   useEffect(() => {
@@ -564,10 +646,25 @@ export function BotDetailPane({
   const persistConfigPatch = async (
     nextConfig: BotOrcaConfig,
     overrides?: Partial<UpsertSharedBotRequest>,
+    diskPatch?: { soulMd?: string; timezone?: string },
   ) => {
     setSavingPatch(true);
     try {
-      await onUpsertBot(buildUpsertRequestFromBot(bot, nextConfig, overrides));
+      const saved = await onUpsertBot(buildUpsertRequestFromBot(bot, nextConfig, overrides));
+      const targetId = saved?.id ?? bot.id;
+      const targetHandle = saved?.handle ?? overrides?.handle ?? bot.handle;
+      const syncedProfile = await ipc
+        .saveBotDiskProfile({
+          botId: targetId,
+          handle: targetHandle,
+          soulMd: diskPatch?.soulMd,
+          timezone: diskPatch?.timezone ?? (nextConfig.timezone?.trim() || undefined),
+          configJson: JSON.stringify(nextConfig),
+        })
+        .catch(() => null);
+      if (syncedProfile) {
+        setDiskProfile(syncedProfile);
+      }
     } finally {
       setSavingPatch(false);
     }
@@ -627,13 +724,42 @@ export function BotDetailPane({
   };
 
   const handleSaveSoul = async () => {
-    await persistConfigPatch(soulDraft);
+    const effectiveSoulMd =
+      soulDraft.instructions.trim() || composeSoulMarkdown(bot.name, soulDraft);
+    const nextConfig: BotOrcaConfig = {
+      ...soulDraft,
+      instructions: effectiveSoulMd,
+    };
+    await persistConfigPatch(nextConfig, undefined, { soulMd: effectiveSoulMd });
     setSoulDirty(false);
   };
 
   const handleSaveAutomations = async () => {
-    await persistConfigPatch(autoDraft);
+    const effectiveTz = (autoDraft.timezone ?? '').trim() || detectBrowserTimezone();
+    const nextConfig: BotOrcaConfig = {
+      ...autoDraft,
+      timezone: effectiveTz,
+    };
+    await persistConfigPatch(nextConfig, undefined, { timezone: effectiveTz });
     setAutoDirty(false);
+  };
+
+  const handleRecoverCircuitBreaker = async () => {
+    if (recoveringCircuit) return;
+    setRecoveringCircuit(true);
+    try {
+      const savedProfile = await ipc
+        .saveBotDiskProfile({
+          botId: bot.id,
+          handle: bot.handle,
+          resetCircuit: true,
+        })
+        .catch(() => null);
+      if (savedProfile) setDiskProfile(savedProfile);
+      await persistConfigPatch(parsedConfig, { status: 'online' });
+    } finally {
+      setRecoveringCircuit(false);
+    }
   };
 
   const handleMemoryScopeChange = async (scope: BotMemoryScope) => {
@@ -792,7 +918,9 @@ export function BotDetailPane({
   };
 
   const isLiveWorking = running || bot.status.toLowerCase() === 'running';
-  const st = statusMeta(isLiveWorking ? 'running' : bot.status);
+  const isCircuitOpen =
+    bot.status.toLowerCase() === 'circuit_open' || (diskProfile?.consecutiveFailures ?? 0) >= 3;
+  const st = statusMeta(isLiveWorking ? 'running' : isCircuitOpen ? 'circuit_open' : bot.status);
   const purposeLine = parsedConfig.purpose || extractBotPurpose(bot.description);
   const cleanHandleSlug = bot.handle.replace(/^@+/, '') || bot.id;
   const botEntitySeed = bot.id || bot.name;
@@ -1490,7 +1618,7 @@ export function BotDetailPane({
                     <label className="bots-field">
                       <span className="bots-field-label">
                         <span>一句话定位 (Purpose)</span>
-                        <span className="bots-field-hint">SOUL.md 首行</span>
+                        <span className="bots-field-hint">列表卡片摘要</span>
                       </span>
                       <input
                         type="text"
@@ -1506,82 +1634,91 @@ export function BotDetailPane({
                       />
                     </label>
 
-                    <div className="bots-field-grid-3">
-                      <label className="bots-field">
-                        <span className="bots-field-label">关注什么 (Watches)</span>
-                        <textarea
-                          rows={3}
-                          className="field-textarea"
-                          value={soulDraft.watches}
-                          {...ime.compositionProps}
-                          onKeyDown={ime.handleImeKeyDown}
-                          onChange={(e) => {
-                            setSoulDraft((prev) => ({ ...prev, watches: e.target.value }));
-                            setSoulDirty(true);
-                          }}
-                          placeholder="监听的仓库、服务、告警或话题"
-                        />
-                      </label>
-
-                      <label className="bots-field">
-                        <span className="bots-field-label">做什么 (Does)</span>
-                        <textarea
-                          rows={3}
-                          className="field-textarea"
-                          value={soulDraft.does}
-                          {...ime.compositionProps}
-                          onKeyDown={ime.handleImeKeyDown}
-                          onChange={(e) => {
-                            setSoulDraft((prev) => ({ ...prev, does: e.target.value }));
-                            setSoulDirty(true);
-                          }}
-                          placeholder="执行步骤与高危审批约束"
-                        />
-                      </label>
-
-                      <label className="bots-field">
-                        <span className="bots-field-label">如何汇报 (Reports)</span>
-                        <textarea
-                          rows={3}
-                          className="field-textarea"
-                          value={soulDraft.reports}
-                          {...ime.compositionProps}
-                          onKeyDown={ime.handleImeKeyDown}
-                          onChange={(e) => {
-                            setSoulDraft((prev) => ({ ...prev, reports: e.target.value }));
-                            setSoulDirty(true);
-                          }}
-                          placeholder="输出结构与汇报去向"
-                        />
-                      </label>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="bots-disclosure-btn"
-                      aria-expanded={soulMdOpen}
-                      onClick={() => setSoulMdOpen((v) => !v)}
-                    >
-                      {soulMdOpen ? (
-                        <ChevronDown size={13} strokeWidth={1.6} />
-                      ) : (
-                        <ChevronRight size={13} strokeWidth={1.6} />
-                      )}
-                      <span>完整 SOUL.md 正文 Markdown</span>
-                    </button>
-
-                    <CollapseRegion open={soulMdOpen}>
+                    <label className="bots-field">
+                      <span className="bots-field-label">
+                        <span>SOUL.md 权威人设正文 (Single Source of Truth)</span>
+                        <span className="bots-field-hint">
+                          {diskProfile?.soulExists ? '已与磁盘文件同步' : '保存时自动写入磁盘'}
+                        </span>
+                      </span>
                       <textarea
-                        rows={6}
+                        rows={10}
                         className="field-textarea mono"
-                        value={soulDraft.instructions || composeSoulMarkdown(bot.name, soulDraft)}
+                        value={soulDraft.instructions}
                         {...ime.compositionProps}
                         onKeyDown={ime.handleImeKeyDown}
                         onChange={(e) => {
                           setSoulDraft((prev) => ({ ...prev, instructions: e.target.value }));
                           setSoulDirty(true);
                         }}
+                        placeholder="# SOUL.md 人设定位、协作红线、汇报格式与禁区"
                       />
+                    </label>
+
+                    <button
+                      type="button"
+                      className="bots-disclosure-btn"
+                      aria-expanded={legacyFieldsOpen}
+                      onClick={() => setLegacyFieldsOpen((v) => !v)}
+                    >
+                      {legacyFieldsOpen ? (
+                        <ChevronDown size={13} strokeWidth={1.6} />
+                      ) : (
+                        <ChevronRight size={13} strokeWidth={1.6} />
+                      )}
+                      <span>可选：结构化摘要字段 (Watches / Does / Reports)</span>
+                    </button>
+
+                    <CollapseRegion open={legacyFieldsOpen}>
+                      <div className="bots-field-grid-3">
+                        <label className="bots-field">
+                          <span className="bots-field-label">关注什么 (Watches)</span>
+                          <textarea
+                            rows={2}
+                            className="field-textarea"
+                            value={soulDraft.watches}
+                            {...ime.compositionProps}
+                            onKeyDown={ime.handleImeKeyDown}
+                            onChange={(e) => {
+                              setSoulDraft((prev) => ({ ...prev, watches: e.target.value }));
+                              setSoulDirty(true);
+                            }}
+                            placeholder="监听的仓库、服务、告警或话题"
+                          />
+                        </label>
+
+                        <label className="bots-field">
+                          <span className="bots-field-label">做什么 (Does)</span>
+                          <textarea
+                            rows={2}
+                            className="field-textarea"
+                            value={soulDraft.does}
+                            {...ime.compositionProps}
+                            onKeyDown={ime.handleImeKeyDown}
+                            onChange={(e) => {
+                              setSoulDraft((prev) => ({ ...prev, does: e.target.value }));
+                              setSoulDirty(true);
+                            }}
+                            placeholder="执行步骤与高危审批约束"
+                          />
+                        </label>
+
+                        <label className="bots-field">
+                          <span className="bots-field-label">如何汇报 (Reports)</span>
+                          <textarea
+                            rows={2}
+                            className="field-textarea"
+                            value={soulDraft.reports}
+                            {...ime.compositionProps}
+                            onKeyDown={ime.handleImeKeyDown}
+                            onChange={(e) => {
+                              setSoulDraft((prev) => ({ ...prev, reports: e.target.value }));
+                              setSoulDirty(true);
+                            }}
+                            placeholder="输出结构与汇报去向"
+                          />
+                        </label>
+                      </div>
                     </CollapseRegion>
                   </div>
 
@@ -1593,7 +1730,12 @@ export function BotDetailPane({
                           type="button"
                           className="btn ghost xs"
                           onClick={() => {
-                            setSoulDraft(parsedConfig);
+                            const restoredSoul =
+                              diskProfile?.soulExists && diskProfile.soulMd.trim()
+                                ? diskProfile.soulMd
+                                : parsedConfig.instructions ||
+                                  composeSoulMarkdown(bot.name, parsedConfig);
+                            setSoulDraft({ ...parsedConfig, instructions: restoredSoul });
                             setSoulDirty(false);
                           }}
                         >
@@ -1789,6 +1931,31 @@ export function BotDetailPane({
           {/* TAB 3: AUTOMATIONS */}
           {activeTab === 'automations' && (
             <>
+              {isCircuitOpen && (
+                <section className="bots-section">
+                  <div className="bt-close-guard-banner" role="alert">
+                    <div className="bt-close-guard-copy">
+                      <CircleAlert size={14} strokeWidth={1.8} />
+                      <span>
+                        该 Bot 定时巡检已连续失败 {Math.max(3, diskProfile?.consecutiveFailures ?? 3)}{' '}
+                        次并自动熔断（circuit_open），已暂停后续自动调度以避免持续消耗 Token。
+                      </span>
+                    </div>
+                    <div className="bt-close-guard-actions">
+                      <button
+                        type="button"
+                        className="btn secondary xs"
+                        disabled={recoveringCircuit}
+                        onClick={() => void handleRecoverCircuitBreaker()}
+                      >
+                        <RotateCw size={11} strokeWidth={1.8} />
+                        <span>{recoveringCircuit ? '恢复中…' : '恢复调度'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
+
               <section className="bots-section">
                 <div className="bots-section-head">
                   <h3 className="bots-section-title">
@@ -1921,6 +2088,33 @@ export function BotDetailPane({
                             placeholder="5 段 Cron 表达式，例如 */15 * * * *"
                           />
                         </div>
+
+                        <label className="bots-field">
+                          <span className="bots-field-label">
+                            <span>执行时区 (IANA Timezone)</span>
+                            <span className="bots-field-hint">
+                              桌面端与远端 SuperNode 统一按此时区解析 Cron，消除本地/UTC 漂移
+                            </span>
+                          </span>
+                          <input
+                            type="text"
+                            list={`bot-tz-list-${bot.id}`}
+                            className="field-input mono"
+                            value={autoDraft.timezone ?? ''}
+                            {...ime.compositionProps}
+                            onKeyDown={ime.handleImeKeyDown}
+                            onChange={(e) => {
+                              setAutoDraft((prev) => ({ ...prev, timezone: e.target.value }));
+                              setAutoDirty(true);
+                            }}
+                            placeholder={detectBrowserTimezone()}
+                          />
+                          <datalist id={`bot-tz-list-${bot.id}`}>
+                            {COMMON_IANA_TIMEZONES.map((tz) => (
+                              <option key={tz} value={tz} />
+                            ))}
+                          </datalist>
+                        </label>
                       </div>
                     </CollapseRegion>
 

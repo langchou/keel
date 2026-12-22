@@ -19,26 +19,21 @@ export function SystemPermissionsSection({
   );
 
   return (
-    <div className="ks-stack">
-      <section className="ks-section">
-        <div className="ks-section-head">
-          <div className="ks-section-head-copy">
-            <h3 className="ks-section-title">系统权限与网络代理</h3>
-            <p className="ks-section-sub">
-              检查本机磁盘访问、系统通知、屏幕录制、辅助功能授权与系统代理自动继承状态
-            </p>
-          </div>
-          {onReopenOnboarding && (
-            <button type="button" className="btn secondary xs" onClick={onReopenOnboarding}>
-              <span>重新运行引导</span>
-            </button>
-          )}
+    <section className="ks-section">
+      <div className="ks-section-head">
+        <div className="ks-section-head-copy">
+          <h3 className="ks-section-title">系统权限与网络代理</h3>
         </div>
+        {onReopenOnboarding && (
+          <button type="button" className="btn secondary xs" onClick={onReopenOnboarding}>
+            <span>重新运行引导</span>
+          </button>
+        )}
+      </div>
 
-        <div className={`ks-card ${permMatch ? 'search-match' : ''}`} style={{ padding: 12 }}>
-          <SystemPermissionsCard compact onNotify={onNotify} />
-        </div>
-      </section>
-    </div>
+      <div className={`ks-card ${permMatch ? 'search-match' : ''}`} style={{ padding: 12 }}>
+        <SystemPermissionsCard compact onNotify={onNotify} />
+      </div>
+    </section>
   );
 }

@@ -1798,3 +1798,314 @@
   font-size: 12px;
   color: var(--ink-muted);
 }
+
+/* ── 6. Unread Deliverable Inbox, Pinned Deliverable Card, Reassign & Close Guard (Spec 2B M3) ── */
+.bt-ico-teal {
+  color: #0D9488;
+}
+
+[data-theme="linear"] .bt-ico-teal,
+[data-theme="vesper"] .bt-ico-teal,
+[data-theme="flexoki"] .bt-ico-teal {
+  color: #2DD4BF;
+}
+
+.bt-list-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bt-mark-all-read-btn {
+  white-space: nowrap;
+  color: #0F766E;
+}
+
+[data-theme="linear"] .bt-mark-all-read-btn,
+[data-theme="vesper"] .bt-mark-all-read-btn,
+[data-theme="flexoki"] .bt-mark-all-read-btn {
+  color: #5EEAD4;
+}
+
+.bt-filter-pill-deliverable.has-unread {
+  background: rgba(13, 148, 136, 0.1);
+  border-color: rgba(13, 148, 136, 0.28);
+  color: #0F766E;
+  font-weight: 500;
+}
+
+.bt-filter-pill-deliverable.has-unread:hover,
+.bt-filter-pill-deliverable.has-unread.active {
+  background: rgba(13, 148, 136, 0.16);
+  border-color: rgba(13, 148, 136, 0.42);
+  color: #0F766E;
+  font-weight: 600;
+}
+
+[data-theme="linear"] .bt-filter-pill-deliverable.has-unread,
+[data-theme="vesper"] .bt-filter-pill-deliverable.has-unread,
+[data-theme="flexoki"] .bt-filter-pill-deliverable.has-unread {
+  background: rgba(45, 212, 191, 0.12);
+  border-color: rgba(45, 212, 191, 0.3);
+  color: #5EEAD4;
+}
+
+.bt-filter-deliverable-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bt-list-row.has-deliverable {
+  border-color: rgba(13, 148, 136, 0.24);
+  background: rgba(13, 148, 136, 0.045);
+}
+
+[data-theme="linear"] .bt-list-row.has-deliverable,
+[data-theme="vesper"] .bt-list-row.has-deliverable,
+[data-theme="flexoki"] .bt-list-row.has-deliverable {
+  border-color: rgba(45, 212, 191, 0.24);
+  background: rgba(45, 212, 191, 0.06);
+}
+
+.bt-list-row-title.is-unread {
+  font-weight: 600;
+}
+
+.bt-deliverable-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill, 999px);
+  background: rgba(13, 148, 136, 0.11);
+  color: #0F766E;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+[data-theme="linear"] .bt-deliverable-badge,
+[data-theme="vesper"] .bt-deliverable-badge,
+[data-theme="flexoki"] .bt-deliverable-badge {
+  background: rgba(45, 212, 191, 0.14);
+  color: #5EEAD4;
+}
+
+.bt-deliverable-badge.compact {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+/* Permanently Pinned Final Deliverable Summary Card */
+.bt-deliverable-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px;
+  border-radius: var(--r-panel, 10px);
+  border: 1px solid var(--bt-card-border);
+  background: var(--bt-card-bg);
+}
+
+.bt-deliverable-card.is-unread {
+  border-color: rgba(13, 148, 136, 0.34);
+  background: color-mix(in srgb, rgba(13, 148, 136, 0.08) 55%, var(--bt-card-bg));
+}
+
+[data-theme="linear"] .bt-deliverable-card.is-unread,
+[data-theme="vesper"] .bt-deliverable-card.is-unread,
+[data-theme="flexoki"] .bt-deliverable-card.is-unread {
+  border-color: rgba(45, 212, 191, 0.32);
+  background: color-mix(in srgb, rgba(45, 212, 191, 0.08) 55%, var(--bt-card-bg));
+}
+
+.bt-deliverable-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bt-deliverable-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.bt-deliverable-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.bt-deliverable-time {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bt-deliverable-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid rgba(13, 148, 136, 0.32);
+  background: var(--surface-panel);
+  color: #0F766E;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.bt-deliverable-read-btn:hover:not(:disabled) {
+  background: rgba(13, 148, 136, 0.12);
+}
+
+[data-theme="linear"] .bt-deliverable-read-btn,
+[data-theme="vesper"] .bt-deliverable-read-btn,
+[data-theme="flexoki"] .bt-deliverable-read-btn {
+  border-color: rgba(45, 212, 191, 0.34);
+  color: #5EEAD4;
+}
+
+.bt-deliverable-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+}
+
+.bt-deliverable-body.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.bt-deliverable-expand {
+  align-self: flex-start;
+}
+
+.bt-deliverable-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.bt-deliverable-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--bt-card-border);
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.bt-deliverable-link:hover {
+  border-color: rgba(13, 148, 136, 0.45);
+  color: #0F766E;
+}
+
+[data-theme="linear"] .bt-deliverable-link:hover,
+[data-theme="vesper"] .bt-deliverable-link:hover,
+[data-theme="flexoki"] .bt-deliverable-link:hover {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #5EEAD4;
+}
+
+.bt-deliverable-link-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+
+/* Reassign Dropdown & Wake Button */
+.bt-assignee-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bt-assignee-select {
+  height: 24px;
+  max-width: 190px;
+  padding: 0 6px;
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-panel);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bt-assignee-select:hover:not(:disabled) {
+  border-color: var(--line-mid);
+}
+
+.bt-wake-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill, 999px);
+  border: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.bt-wake-btn:hover:not(:disabled) {
+  background: var(--bt-event-hover);
+  border-color: var(--line-mid);
+  color: var(--ink-primary);
+}
+
+/* Close Guard & Inline Alert Banner */
+.bt-close-guard-banner,
+.bt-inline-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--r-ctl, 8px);
+  border: 1px solid var(--warn-border, rgba(217, 119, 6, 0.3));
+  background: var(--warn-bg, rgba(217, 119, 6, 0.08));
+  color: var(--warn-ink, var(--warn, #D97706));
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.bt-close-guard-copy {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.bt-close-guard-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}

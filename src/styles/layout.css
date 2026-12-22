@@ -208,12 +208,12 @@
     color: var(--ink-primary);
   }
 
-  /* Main 3-region workspace below TitleBar (Orca inset rounded canvas on calm rail) */
+  /* Main 3-region flush workspace below TitleBar (t3code full-height 1px hairline splits) */
   .keel-workspace {
     flex: 1;
     min-height: 0;
     display: flex;
-    padding: 0 8px 8px 0;
+    padding: 0;
     gap: 0;
     position: relative;
     overflow: hidden;
@@ -233,46 +233,52 @@
     transition: none;
   }
 
-  /* Persistent collapsible sidebar (flush on canvas) */
+  /* Persistent collapsible sidebar (flush on canvas; collapses to 0px offcanvas) */
   .sidebar {
     width: var(--side-w);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 2px 10px 4px 10px;
+    padding: 2px 10px 6px 10px;
+    background: var(--surface-canvas);
     min-height: 0;
     overflow: hidden;
     transition: width var(--dur-panel) var(--ease-out), opacity 160ms var(--ease-out);
   }
 
   .sidebar.collapsed {
-    width: var(--side-rail-w);
-    padding: 2px 4px 4px 4px;
-    align-items: center;
-    justify-content: space-between;
+    width: var(--side-rail-w, 0px);
+    min-width: 0;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
   }
 
-  /* Main workspace body (Center panel + SplitResizer + RightStage, or Full Studio) */
+  /* Main workspace body (Center panel + SplitResizer + RightStage, or Full Studio).
+     NOTE: Do NOT add z-index, transform, filter, or contain here — keeps Artifact
+     in-place fullscreen (.stage-panel.has-artifact-fullscreen z-index: 85) intact. */
   .workspace-body {
     flex: 1;
     min-width: 0;
     min-height: 0;
     display: flex;
     position: relative;
+    border-top: 1px solid var(--line-soft);
   }
 
   .main-panel,
   .stage-panel {
     background: var(--surface-panel);
-    border-radius: var(--r-panel);
-    box-shadow: var(--shadow-panel);
+    border-radius: 0;
+    box-shadow: none;
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
     position: relative;
-    transition: background 180ms var(--ease-out), box-shadow 180ms var(--ease-out);
+    transition: background 180ms var(--ease-out);
   }
 
   .main-panel {
@@ -286,7 +292,7 @@
   .stage-panel {
     width: var(--stage-width);
     flex-shrink: 0;
-    transition: width 220ms var(--ease-out), opacity 180ms var(--ease-out), transform 220ms var(--ease-out);
+    transition: width 220ms var(--ease-out), opacity 180ms var(--ease-out);
   }
 
   .stage-panel.stage-full {
@@ -302,13 +308,16 @@
     overflow: hidden;
   }
 
-  /* Draggable SplitResizer (8px hit seam + 2px reveal indicator) */
+  /* Full-height 1px hairline divider + 8px transparent straddling drag hit seam.
+     Stage resizer biases 2px left / 6px right so .feed-scroll's 6px right scrollbar stays unobstructed. */
   .split-resizer {
     width: 8px;
+    margin-left: -2px;
+    margin-right: -6px;
     flex-shrink: 0;
     cursor: col-resize;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: center;
     position: relative;
     z-index: var(--z-resizer);
@@ -319,28 +328,41 @@
   }
 
   .split-resizer-bar {
-    width: 2px;
-    height: 36px;
-    border-radius: var(--r-pill);
-    background: transparent;
-    transition: background 130ms var(--ease-fast), height 160ms var(--ease-out), width 130ms var(--ease-fast);
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    transform: translateX(-50%);
+    width: 1px;
+    height: 100%;
+    border-radius: 0;
+    background: var(--line-soft);
+    transition: background 130ms var(--ease-fast), width 130ms var(--ease-fast);
   }
 
-  .split-resizer:hover .split-resizer-bar {
+  .split-resizer:focus-visible {
+    outline: none;
+  }
+
+  .split-resizer:hover .split-resizer-bar,
+  .split-resizer:focus-visible .split-resizer-bar {
     background: var(--line-strong);
-    height: 48px;
+    width: 2px;
   }
 
   .split-resizer.dragging .split-resizer-bar {
     background: var(--accent-signal);
-    height: 72px;
-    width: 2.5px;
+    width: 2px;
   }
 
   .split-resizer.sidebar-resizer {
     width: 8px;
     margin-left: -4px;
     margin-right: -4px;
+  }
+
+  .split-resizer.sidebar-resizer .split-resizer-bar {
+    left: 4px;
   }
 
   .drawer-backdrop {
@@ -368,6 +390,7 @@
       bottom: 0;
       width: min(500px, calc(100% - 8px));
       z-index: 30;
+      border-left: 1px solid var(--line-soft);
       box-shadow: var(--shadow-float);
     }
 
@@ -387,19 +410,24 @@
     }
 
     .keel-workspace {
-      padding: 0 6px 6px 6px;
+      padding: 0;
     }
 
-    .sidebar {
+    .sidebar,
+    .sidebar.collapsed {
       position: fixed;
-      top: calc(var(--titlebar-h) + 4px);
-      left: 6px;
-      bottom: 6px;
+      top: var(--titlebar-h);
+      left: 0;
+      bottom: 0;
       width: 264px;
-      padding: 6px;
+      padding: 6px 10px 8px;
       background: var(--surface-canvas);
-      border-radius: var(--r-panel);
+      border-top: 1px solid var(--line-soft);
+      border-right: 1px solid var(--line-soft);
+      border-radius: 0;
       box-shadow: var(--shadow-float);
+      opacity: 1;
+      pointer-events: auto;
       z-index: 35;
     }
 

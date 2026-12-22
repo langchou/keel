@@ -380,23 +380,10 @@ test('formatBotSettingsSubtitle builds concise host · model · summary, fullSum
 });
 
 test('frontend bot summary rendering & CSS line-clamp invariants', () => {
-  const settingsBotSrc = fs.readFileSync('src/components/settings/BotSettingsSection.tsx', 'utf8');
-  assert.ok(
-    settingsBotSrc.includes('formatBotSettingsSubtitle'),
-    'BotSettingsSection must use formatBotSettingsSubtitle to strip metadata comments',
-  );
   assert.equal(
-    settingsBotSrc.includes('bot.description'),
+    fs.existsSync('src/components/settings/BotSettingsSection.tsx'),
     false,
-    'BotSettingsSection must never render raw bot.description',
-  );
-  assert.ok(
-    settingsBotSrc.includes('ks-row-desc-clamp'),
-    'BotSettingsSection must clamp bot subtitle lines for compact scannability',
-  );
-  assert.ok(
-    settingsBotSrc.includes('subtitle.title'),
-    'BotSettingsSection search & tooltip must use full sanitized subtitle.title',
+    'Redundant BotSettingsSection.tsx must be removed (Bot config owned by UnifiedBotsView)',
   );
 
   assert.equal(

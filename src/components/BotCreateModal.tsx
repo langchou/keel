@@ -38,6 +38,7 @@ import {
   BOT_TEMPLATES,
   BOT_WEEKDAY_LABELS,
   buildCronFromPreset,
+  composeSoulMarkdown,
   createBotModelSearchIndex,
   createConfigFromTemplate,
   dedupeBotModelChoices,
@@ -218,7 +219,6 @@ export function BotCreateModal({
   engineQueryRef.current = engineQuery;
   const modelQueryRef = useRef(modelQuery);
   modelQueryRef.current = modelQuery;
-  const [soulExpanded, setSoulExpanded] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [toolNameDraft, setToolNameDraft] = useState('');
   const [toolSourceDraft, setToolSourceDraft] = useState('');
@@ -243,6 +243,7 @@ export function BotCreateModal({
     setToolSourceDraft('');
     setSkillDraft('');
 
+    let cancelled = false;
     if (editingBot) {
       const parsed = parseBotOrcaConfig(editingBot, editingLegacyAgent ?? undefined);
       setTemplateId(parsed.templateId);
@@ -253,17 +254,34 @@ export function BotCreateModal({
       setEngine(editingBot.engine);
       setModelId(editingBot.modelId ?? '');
       setEffort(editingBot.effort ?? '');
-      setConfig(parsed);
-      setSoulExpanded(Boolean(parsed.instructions.trim()));
+      setConfig({
+        ...parsed,
+        instructions: parsed.instructions || composeSoulMarkdown(editingBot.name, parsed),
+      });
       setAdvancedOpen(
         parsed.boundRepos.length > 0 ||
           parsed.mcpTools.length > 0 ||
           parsed.skills.length > 0 ||
+          parsed.triggerKind !== 'manual' ||
+          parsed.permissionMode !== 'auto' ||
           Boolean(parsed.precheckCmd.trim()),
       );
+      void ipc
+        .readBotDiskProfile(editingBot.id, editingBot.handle)
+        .then((profile) => {
+          if (cancelled || !profile) return;
+          setConfig((prev) => ({
+            ...prev,
+            instructions:
+              profile.soulExists && profile.soulMd.trim() ? profile.soulMd : prev.instructions,
+            timezone: profile.timezone.trim() || prev.timezone,
+          }));
+        })
+        .catch(() => {});
     } else {
       const tplId = initialTemplateId ?? 'supervisor';
       const tpl = getBotTemplate(tplId);
+      const tplCfg = createConfigFromTemplate(tplId);
       setTemplateId(tplId);
       setName(tpl.defaultName);
       setHandle(tpl.defaultHandle);
@@ -272,10 +290,15 @@ export function BotCreateModal({
       setEngine(engineItems[0]?.id ?? 'AGY');
       setModelId('');
       setEffort('');
-      setConfig(createConfigFromTemplate(tplId));
-      setSoulExpanded(false);
+      setConfig({
+        ...tplCfg,
+        instructions: tplCfg.instructions || composeSoulMarkdown(tpl.defaultName, tplCfg),
+      });
       setAdvancedOpen(false);
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingBot?.id, initialTemplateId]);
 
@@ -300,11 +323,15 @@ export function BotCreateModal({
 
   const applyTemplate = (nextTplId: BotTemplateId) => {
     const tpl = getBotTemplate(nextTplId);
+    const tplCfg = createConfigFromTemplate(nextTplId);
     setTemplateId(nextTplId);
     setName(tpl.defaultName);
     setHandle(tpl.defaultHandle);
     setIsSupervisor(Boolean(tpl.defaultSupervisor));
-    setConfig(createConfigFromTemplate(nextTplId));
+    setConfig({
+      ...tplCfg,
+      instructions: tplCfg.instructions || composeSoulMarkdown(tpl.defaultName, tplCfg),
+    });
     setHostNodeId(pickDefaultHostId(tpl.preferServerHost));
   };
 
@@ -529,9 +556,21 @@ export function BotCreateModal({
           ) || null
         : null;
 
+    const effectiveSoulMd =
+      config.instructions.trim() || composeSoulMarkdown(cleanName, config);
+    let browserTz = 'Asia/Shanghai';
+    try {
+      browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    } catch {
+      browserTz = 'Asia/Shanghai';
+    }
+    const effectiveTimezone = (config.timezone ?? '').trim() || browserTz;
+
     const finalConfig: BotOrcaConfig = {
       ...config,
       templateId,
+      instructions: effectiveSoulMd,
+      timezone: effectiveTimezone,
       memoryEnabled: config.memoryScope !== 'off',
       scheduleCron: effectiveCron ?? config.scheduleCron,
     };
@@ -539,7 +578,7 @@ export function BotCreateModal({
     setSaving(true);
     setErrorMsg(null);
     try {
-      await onSubmit({
+      const savedBot = await onSubmit({
         id: editingBot?.id ?? null,
         name: cleanName,
         handle: cleanHandle,
@@ -557,6 +596,17 @@ export function BotCreateModal({
         lastSummary: editingBot?.lastSummary ?? null,
         isSupervisor,
       });
+      if (savedBot?.id) {
+        await ipc
+          .saveBotDiskProfile({
+            botId: savedBot.id,
+            handle: savedBot.handle || cleanHandle,
+            soulMd: effectiveSoulMd,
+            timezone: effectiveTimezone,
+            configJson: JSON.stringify(finalConfig),
+          })
+          .catch(() => {});
+      }
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '保存 Bot 失败，请稍后重试。');
@@ -696,7 +746,7 @@ export function BotCreateModal({
             <label className="bots-field">
               <span className="bots-field-label">
                 <span>一句话定位</span>
-                <span className="bots-field-hint">写入 SOUL.md 首行</span>
+                <span className="bots-field-hint">列表卡片摘要</span>
               </span>
               <input
                 type="text"
@@ -709,72 +759,23 @@ export function BotCreateModal({
               />
             </label>
 
-            <div className="bots-field-grid-3">
-              <label className="bots-field">
-                <span className="bots-field-label">关注什么 (Watches)</span>
-                <textarea
-                  rows={2}
-                  className="field-textarea"
-                  value={config.watches}
-                  {...ime.compositionProps}
-                  onKeyDown={ime.handleImeKeyDown}
-                  onChange={(e) => updateConfig({ watches: e.target.value })}
-                  placeholder="监控对象、分支、告警源"
-                />
-              </label>
-
-              <label className="bots-field">
-                <span className="bots-field-label">做什么 (Does)</span>
-                <textarea
-                  rows={2}
-                  className="field-textarea"
-                  value={config.does}
-                  {...ime.compositionProps}
-                  onKeyDown={ime.handleImeKeyDown}
-                  onChange={(e) => updateConfig({ does: e.target.value })}
-                  placeholder="执行动作与审批边界"
-                />
-              </label>
-
-              <label className="bots-field">
-                <span className="bots-field-label">如何汇报 (Reports)</span>
-                <textarea
-                  rows={2}
-                  className="field-textarea"
-                  value={config.reports}
-                  {...ime.compositionProps}
-                  onKeyDown={ime.handleImeKeyDown}
-                  onChange={(e) => updateConfig({ reports: e.target.value })}
-                  placeholder="输出格式与送达渠道"
-                />
-              </label>
-            </div>
-
-            <button
-              type="button"
-              className="bots-disclosure-btn"
-              aria-expanded={soulExpanded}
-              onClick={() => setSoulExpanded((v) => !v)}
-            >
-              {soulExpanded ? (
-                <ChevronDown size={13} strokeWidth={1.6} />
-              ) : (
-                <ChevronRight size={13} strokeWidth={1.6} />
-              )}
-              <span>完整 SOUL.md 正文（可选）</span>
-            </button>
-
-            <CollapseRegion open={soulExpanded}>
+            <label className="bots-field">
+              <span className="bots-field-label">
+                <span>SOUL.md 权威人设正文</span>
+                <span className="bots-field-hint">
+                  写入 ~/.keel/bots/{normalizeBotHandle(handle || name || 'my-bot').replace(/^@/, '')}/SOUL.md
+                </span>
+              </span>
               <textarea
-                rows={4}
+                rows={5}
                 className="field-textarea mono"
                 value={config.instructions}
                 {...ime.compositionProps}
                 onKeyDown={ime.handleImeKeyDown}
                 onChange={(e) => updateConfig({ instructions: e.target.value })}
-                placeholder="# SOUL.md 详细行为准则、禁用动作与上下文约定"
+                placeholder="# SOUL.md 详细行为准则、协作边界与汇报约定"
               />
-            </CollapseRegion>
+            </label>
           </div>
 
           {/* Deployment Host (--on) */}
@@ -848,38 +849,7 @@ export function BotCreateModal({
             </div>
           </div>
 
-          {/* ACP Permission Approval Mode */}
-          <div className="bots-modal-section">
-            <div className="bots-modal-section-head">
-              <h2 className="bots-modal-section-title">
-                <Shield size={14} strokeWidth={1.6} />
-                <span>权限审批策略 (Shell / 改文件)</span>
-              </h2>
-              <div className="seg" role="radiogroup" aria-label="权限审批策略">
-                {(['auto', 'guard_destructive', 'ask_all'] as BotPermissionMode[]).map((mode) => {
-                  const active = config.permissionMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`seg-btn ${active ? 'on' : ''}`}
-                      onClick={() => updateConfig({ permissionMode: mode })}
-                    >
-                      {active && <SlidingIndicator layoutId="bot-modal-perm-mode" />}
-                      <span>{BOT_PERMISSION_MODE_LABELS[mode].shortLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <p className="bots-section-sub">
-              {BOT_PERMISSION_MODE_LABELS[config.permissionMode].hint}
-            </p>
-          </div>
-
-          {/* AI Engine + Model + Effort (--agent, --model, --effort) */}
+          {/* Step 3: AI Engine + Model + Effort (--agent, --model, --effort) */}
           <div className="bots-modal-section">
             <div className="bots-modal-section-head">
               <h2 className="bots-modal-section-title">
@@ -1048,235 +1018,7 @@ export function BotCreateModal({
             </div>
           </div>
 
-          {/* Bot Persistent Memory (MEMORY.md) */}
-          <div className="bots-modal-section">
-            <div className="bots-modal-section-head">
-              <h2 className="bots-modal-section-title">
-                <Brain size={14} strokeWidth={1.6} />
-                <span>专属记忆 (MEMORY.md)</span>
-              </h2>
-              <div className="seg" role="radiogroup" aria-label="记忆范围">
-                {(['off', 'bot_private', 'project', 'global'] as BotMemoryScope[]).map((scope) => {
-                  const active = config.memoryScope === scope;
-                  return (
-                    <button
-                      key={scope}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`seg-btn ${active ? 'on' : ''}`}
-                      onClick={() =>
-                        updateConfig({
-                          memoryScope: scope,
-                          memoryEnabled: scope !== 'off',
-                        })
-                      }
-                    >
-                      {active && <SlidingIndicator layoutId="bot-modal-mem-scope" />}
-                      <span>{BOT_MEMORY_SCOPE_LABELS[scope].label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <p className="bots-section-sub">{BOT_MEMORY_SCOPE_LABELS[config.memoryScope].hint}</p>
-
-            <CollapseRegion open={config.memoryScope === 'global' && repos.length > 0}>
-              <div className="bots-preset-row">
-                <button
-                  type="button"
-                  className={`chip ${config.memoryProjects === 'all' ? 'on' : ''}`}
-                  onClick={() => updateConfig({ memoryProjects: 'all' })}
-                >
-                  全部非隔离仓库
-                </button>
-                {repos.map((r) => {
-                  const on =
-                    config.memoryProjects !== 'all' && config.memoryProjects.includes(r.id);
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      className={`chip ${on ? 'on' : ''} ${r.firewall ? 'locked' : ''}`}
-                      disabled={Boolean(r.firewall)}
-                      title={r.firewall ? `${r.name} 已开启记忆隔离` : undefined}
-                      onClick={() => toggleMemoryProject(r.id)}
-                    >
-                      {r.firewall && <Lock size={11} strokeWidth={1.6} />}
-                      <span>{r.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </CollapseRegion>
-          </div>
-
-          {/* Automations & Triggers */}
-          <div className="bots-modal-section">
-            <div className="bots-modal-section-head">
-              <h2 className="bots-modal-section-title">
-                <Clock size={14} strokeWidth={1.6} />
-                <span>自动化与触发</span>
-              </h2>
-              <div className="seg" role="radiogroup" aria-label="触发方式">
-                {(
-                  [
-                    ['manual', '手动 / @唤醒'],
-                    ['schedule', '定时计划'],
-                    ['event', '事件触发'],
-                  ] as ReadonlyArray<[BotTriggerKind, string]>
-                ).map(([kind, label]) => {
-                  const active = config.triggerKind === kind;
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`seg-btn ${active ? 'on' : ''}`}
-                      onClick={() => updateConfig({ triggerKind: kind })}
-                    >
-                      {active && <SlidingIndicator layoutId="bot-modal-trigger-kind" />}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <CollapseRegion open={config.triggerKind === 'schedule'}>
-              <div className="bots-field">
-                <div className="bots-preset-row">
-                  {BOT_SCHEDULE_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`chip ${config.schedulePreset === p.id ? 'on' : ''}`}
-                      onClick={() => handleSchedulePresetChange(p.id)}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="bots-schedule-detail-row">
-                  {(config.schedulePreset === 'daily' ||
-                    config.schedulePreset === 'weekdays' ||
-                    config.schedulePreset === 'weekly') && (
-                    <input
-                      type="time"
-                      className="bots-time-input mono"
-                      value={config.scheduleTime}
-                      onChange={(e) => handleScheduleTimeChange(e.target.value)}
-                      aria-label="执行时间"
-                    />
-                  )}
-                  {config.schedulePreset === 'weekly' && (
-                    <select
-                      className="bots-time-input"
-                      value={config.scheduleDay}
-                      onChange={(e) => handleScheduleDayChange(Number(e.target.value))}
-                      aria-label="执行星期"
-                    >
-                      {BOT_WEEKDAY_LABELS.map((d) => (
-                        <option key={d.value} value={d.value}>
-                          {d.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <input
-                    type="text"
-                    className="field-input mono"
-                    value={config.scheduleCron}
-                    {...ime.compositionProps}
-                    onKeyDown={ime.handleImeKeyDown}
-                    onChange={(e) =>
-                      updateConfig({ schedulePreset: 'custom', scheduleCron: e.target.value })
-                    }
-                    placeholder="5 段 Cron，如 */15 * * * *"
-                    aria-label="Cron 表达式"
-                  />
-                </div>
-              </div>
-            </CollapseRegion>
-
-            <CollapseRegion open={config.triggerKind === 'event'}>
-              <div className="bots-event-grid">
-                {BOT_EVENT_TRIGGER_OPTIONS.map((ev) => {
-                  const on = config.eventTriggers.includes(ev.id);
-                  return (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      className={`bots-event-opt ${on ? 'on' : ''}`}
-                      aria-pressed={on}
-                      onClick={() => toggleEventTrigger(ev.id)}
-                    >
-                      <span className="bots-event-opt-copy">
-                        <span className="bots-event-opt-title">
-                          <Zap size={12} strokeWidth={1.6} />
-                          <span>{ev.label}</span>
-                          <span className="bots-event-opt-source">{ev.source}</span>
-                        </span>
-                        <span className="bots-event-opt-desc">{ev.detail}</span>
-                      </span>
-                      {on && <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </CollapseRegion>
-
-            <div className="bots-field-grid-2">
-              <div className="bots-field">
-                <span className="bots-field-label">运行会话 (--runs-in)</span>
-                <div className="seg" role="radiogroup" aria-label="运行会话">
-                  {BOT_RUNS_IN_OPTIONS.map((opt) => {
-                    const active = config.runsIn === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`seg-btn ${active ? 'on' : ''}`}
-                        onClick={() => updateConfig({ runsIn: opt.id as BotRunsIn })}
-                      >
-                        {active && <SlidingIndicator layoutId="bot-modal-runs-in" />}
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="bots-field">
-                <span className="bots-field-label">结果送达 (--results-to)</span>
-                <div className="seg" role="radiogroup" aria-label="结果送达">
-                  {BOT_RESULTS_TO_OPTIONS.map((opt) => {
-                    const active = config.resultsTo === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className={`seg-btn ${active ? 'on' : ''}`}
-                        onClick={() => updateConfig({ resultsTo: opt.id as BotResultsTo })}
-                      >
-                        {active && <SlidingIndicator layoutId="bot-modal-results-to" />}
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Workspaces, Precheck & Per-Bot MCP Tools (--worktree, --precheck, bot tools) */}
+          {/* Advanced Drawer: Permissions, Memory, Automations, Workspaces & MCP Tools */}
           <div className="bots-modal-section">
             <button
               type="button"
@@ -1291,7 +1033,7 @@ export function BotCreateModal({
               )}
               <Wrench size={13} strokeWidth={1.6} />
               <span>
-                绑定工作区、预检命令与专属 MCP 工具
+                高级配置：权限审批、专属记忆、定时触发与工作区工具
                 {config.boundRepos.length + config.mcpTools.length + config.skills.length > 0
                   ? `（已配 ${config.boundRepos.length + config.mcpTools.length + config.skills.length} 项）`
                   : ''}
@@ -1300,6 +1042,286 @@ export function BotCreateModal({
 
             <CollapseRegion open={advancedOpen}>
               <div className="bots-modal-section">
+                {/* ACP Permission Approval Mode */}
+                <div className="bots-modal-section">
+                  <div className="bots-modal-section-head">
+                    <h2 className="bots-modal-section-title">
+                      <Shield size={14} strokeWidth={1.6} />
+                      <span>权限审批策略 (Shell / 改文件)</span>
+                    </h2>
+                    <div className="seg" role="radiogroup" aria-label="权限审批策略">
+                      {(['auto', 'guard_destructive', 'ask_all'] as BotPermissionMode[]).map(
+                        (mode) => {
+                          const active = config.permissionMode === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`seg-btn ${active ? 'on' : ''}`}
+                              onClick={() => updateConfig({ permissionMode: mode })}
+                            >
+                              {active && <SlidingIndicator layoutId="bot-modal-perm-mode" />}
+                              <span>{BOT_PERMISSION_MODE_LABELS[mode].shortLabel}</span>
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+                  </div>
+                  <p className="bots-section-sub">
+                    {BOT_PERMISSION_MODE_LABELS[config.permissionMode].hint}
+                  </p>
+                </div>
+
+                {/* Bot Persistent Memory (MEMORY.md) */}
+                <div className="bots-modal-section">
+                  <div className="bots-modal-section-head">
+                    <h2 className="bots-modal-section-title">
+                      <Brain size={14} strokeWidth={1.6} />
+                      <span>专属记忆 (MEMORY.md)</span>
+                    </h2>
+                    <div className="seg" role="radiogroup" aria-label="记忆范围">
+                      {(['off', 'bot_private', 'project', 'global'] as BotMemoryScope[]).map(
+                        (scope) => {
+                          const active = config.memoryScope === scope;
+                          return (
+                            <button
+                              key={scope}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`seg-btn ${active ? 'on' : ''}`}
+                              onClick={() =>
+                                updateConfig({
+                                  memoryScope: scope,
+                                  memoryEnabled: scope !== 'off',
+                                })
+                              }
+                            >
+                              {active && <SlidingIndicator layoutId="bot-modal-mem-scope" />}
+                              <span>{BOT_MEMORY_SCOPE_LABELS[scope].label}</span>
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="bots-section-sub">
+                    {BOT_MEMORY_SCOPE_LABELS[config.memoryScope].hint}
+                  </p>
+
+                  <CollapseRegion open={config.memoryScope === 'global' && repos.length > 0}>
+                    <div className="bots-preset-row">
+                      <button
+                        type="button"
+                        className={`chip ${config.memoryProjects === 'all' ? 'on' : ''}`}
+                        onClick={() => updateConfig({ memoryProjects: 'all' })}
+                      >
+                        全部非隔离仓库
+                      </button>
+                      {repos.map((r) => {
+                        const on =
+                          config.memoryProjects !== 'all' && config.memoryProjects.includes(r.id);
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            className={`chip ${on ? 'on' : ''} ${r.firewall ? 'locked' : ''}`}
+                            disabled={Boolean(r.firewall)}
+                            title={r.firewall ? `${r.name} 已开启记忆隔离` : undefined}
+                            onClick={() => toggleMemoryProject(r.id)}
+                          >
+                            {r.firewall && <Lock size={11} strokeWidth={1.6} />}
+                            <span>{r.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </CollapseRegion>
+                </div>
+
+                {/* Automations & Triggers */}
+                <div className="bots-modal-section">
+                  <div className="bots-modal-section-head">
+                    <h2 className="bots-modal-section-title">
+                      <Clock size={14} strokeWidth={1.6} />
+                      <span>自动化与触发</span>
+                    </h2>
+                    <div className="seg" role="radiogroup" aria-label="触发方式">
+                      {(
+                        [
+                          ['manual', '手动 / @唤醒'],
+                          ['schedule', '定时计划'],
+                          ['event', '事件触发'],
+                        ] as ReadonlyArray<[BotTriggerKind, string]>
+                      ).map(([kind, label]) => {
+                        const active = config.triggerKind === kind;
+                        return (
+                          <button
+                            key={kind}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`seg-btn ${active ? 'on' : ''}`}
+                            onClick={() => updateConfig({ triggerKind: kind })}
+                          >
+                            {active && <SlidingIndicator layoutId="bot-modal-trigger-kind" />}
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <CollapseRegion open={config.triggerKind === 'schedule'}>
+                    <div className="bots-field">
+                      <div className="bots-preset-row">
+                        {BOT_SCHEDULE_PRESETS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`chip ${config.schedulePreset === p.id ? 'on' : ''}`}
+                            onClick={() => handleSchedulePresetChange(p.id)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="bots-schedule-detail-row">
+                        {(config.schedulePreset === 'daily' ||
+                          config.schedulePreset === 'weekdays' ||
+                          config.schedulePreset === 'weekly') && (
+                          <input
+                            type="time"
+                            className="bots-time-input mono"
+                            value={config.scheduleTime}
+                            onChange={(e) => handleScheduleTimeChange(e.target.value)}
+                            aria-label="执行时间"
+                          />
+                        )}
+                        {config.schedulePreset === 'weekly' && (
+                          <select
+                            className="bots-time-input"
+                            value={config.scheduleDay}
+                            onChange={(e) => handleScheduleDayChange(Number(e.target.value))}
+                            aria-label="执行星期"
+                          >
+                            {BOT_WEEKDAY_LABELS.map((d) => (
+                              <option key={d.value} value={d.value}>
+                                {d.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <input
+                          type="text"
+                          className="field-input mono"
+                          value={config.scheduleCron}
+                          {...ime.compositionProps}
+                          onKeyDown={ime.handleImeKeyDown}
+                          onChange={(e) =>
+                            updateConfig({ schedulePreset: 'custom', scheduleCron: e.target.value })
+                          }
+                          placeholder="5 段 Cron，如 */15 * * * *"
+                          aria-label="Cron 表达式"
+                        />
+                      </div>
+
+                      <label className="bots-field">
+                        <span className="bots-field-label">执行时区 (IANA)</span>
+                        <input
+                          type="text"
+                          className="field-input mono"
+                          value={config.timezone ?? ''}
+                          {...ime.compositionProps}
+                          onKeyDown={ime.handleImeKeyDown}
+                          onChange={(e) => updateConfig({ timezone: e.target.value })}
+                          placeholder="Asia/Shanghai（留空使用本机时区）"
+                          aria-label="执行时区"
+                        />
+                      </label>
+                    </div>
+                  </CollapseRegion>
+
+                  <CollapseRegion open={config.triggerKind === 'event'}>
+                    <div className="bots-event-grid">
+                      {BOT_EVENT_TRIGGER_OPTIONS.map((ev) => {
+                        const on = config.eventTriggers.includes(ev.id);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            className={`bots-event-opt ${on ? 'on' : ''}`}
+                            aria-pressed={on}
+                            onClick={() => toggleEventTrigger(ev.id)}
+                          >
+                            <span className="bots-event-opt-copy">
+                              <span className="bots-event-opt-title">
+                                <Zap size={12} strokeWidth={1.6} />
+                                <span>{ev.label}</span>
+                                <span className="bots-event-opt-source">{ev.source}</span>
+                              </span>
+                              <span className="bots-event-opt-desc">{ev.detail}</span>
+                            </span>
+                            {on && (
+                              <Check size={13} strokeWidth={1.8} color="var(--accent-signal)" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </CollapseRegion>
+
+                  <div className="bots-field-grid-2">
+                    <div className="bots-field">
+                      <span className="bots-field-label">运行会话 (--runs-in)</span>
+                      <div className="seg" role="radiogroup" aria-label="运行会话">
+                        {BOT_RUNS_IN_OPTIONS.map((opt) => {
+                          const active = config.runsIn === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`seg-btn ${active ? 'on' : ''}`}
+                              onClick={() => updateConfig({ runsIn: opt.id as BotRunsIn })}
+                            >
+                              {active && <SlidingIndicator layoutId="bot-modal-runs-in" />}
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="bots-field">
+                      <span className="bots-field-label">结果送达 (--results-to)</span>
+                      <div className="seg" role="radiogroup" aria-label="结果送达">
+                        {BOT_RESULTS_TO_OPTIONS.map((opt) => {
+                          const active = config.resultsTo === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`seg-btn ${active ? 'on' : ''}`}
+                              onClick={() => updateConfig({ resultsTo: opt.id as BotResultsTo })}
+                            >
+                              {active && <SlidingIndicator layoutId="bot-modal-results-to" />}
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
                 {config.triggerKind !== 'manual' && (
                   <label className="bots-field">
                     <span className="bots-field-label">

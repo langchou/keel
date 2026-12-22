@@ -92,13 +92,14 @@ const STATUS_SORT_RANK: Record<string, number> = {
   cancelled: 4,
 };
 
-export type TodoStatusFilterKey = 'all' | 'decision' | 'active' | 'closed';
+export type TodoStatusFilterKey = 'all' | 'decision' | 'deliverable' | 'active' | 'closed';
 
 export interface BotTodoCountsSummary {
   total: number;
   active: number;
   closed: number;
   pendingDecision: number;
+  unreadDeliverable: number;
 }
 
 /**
@@ -123,13 +124,41 @@ export function isPendingDecisionTodo(
 }
 
 /**
- * Single-pass O(N) summary of total / open / closed / open pending-decision todos.
+ * Single authoritative predicate for a completed Bot deliverable awaiting user review (`待查阅`).
+ * Independent from main chat `seenSessions` so glancing at the chat stream never wipes unread deliverables.
+ */
+export function isUnreadDeliverableTodo(
+  todo: Pick<BotTodoRecord, 'status' | 'deliverableUnread'>,
+): boolean {
+  return todo.status === 'done' && Boolean(todo.deliverableUnread);
+}
+
+/**
+ * Group unread deliverable counts by owning Bot ID for Sidebar / Bot rail badges.
+ */
+export function unreadDeliverablesByBotId(
+  todos: ReadonlyArray<Pick<BotTodoRecord, 'botId' | 'status' | 'deliverableUnread'>>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < todos.length; i += 1) {
+    const t = todos[i];
+    if (!isUnreadDeliverableTodo(t)) continue;
+    const bid = (t.botId ?? '').trim();
+    if (!bid) continue;
+    counts.set(bid, (counts.get(bid) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Single-pass O(N) summary of total / open / closed / open pending-decision / unread deliverable todos.
  */
 export function summarizeBotTodos(
-  todos: ReadonlyArray<Pick<BotTodoRecord, 'status' | 'hasPendingDecision'>>,
+  todos: ReadonlyArray<Pick<BotTodoRecord, 'status' | 'hasPendingDecision' | 'deliverableUnread'>>,
 ): BotTodoCountsSummary {
   let active = 0;
   let pendingDecision = 0;
+  let unreadDeliverable = 0;
   for (let i = 0; i < todos.length; i += 1) {
     const t = todos[i];
     if (isOpenBotTodo(t)) {
@@ -137,6 +166,8 @@ export function summarizeBotTodos(
       if (t.hasPendingDecision) {
         pendingDecision += 1;
       }
+    } else if (isUnreadDeliverableTodo(t)) {
+      unreadDeliverable += 1;
     }
   }
   return {
@@ -144,22 +175,42 @@ export function summarizeBotTodos(
     active,
     closed: todos.length - active,
     pendingDecision,
+    unreadDeliverable,
   };
 }
 
 /**
  * Canonical Todo comparator:
- * 1. Open pending-decision (`hasPendingDecision === true`) items ALWAYS pin above ordinary open items.
- * 2. Status rank: `waiting` -> `in_progress` -> `todo` -> `done` -> `cancelled`.
- * 3. `updatedAt DESC`, then `seq DESC`.
+ * 1. Open pending-decision (`hasPendingDecision === true`) items ALWAYS pin first.
+ * 2. Unread Bot deliverables (`status === 'done' && deliverableUnread === true`) pin second
+ *    (ordered by `closedAt DESC`, then `updatedAt DESC`, then `seq DESC`).
+ * 3. Status rank: `waiting` -> `in_progress` -> `todo` -> `done` -> `cancelled`.
+ * 4. `updatedAt DESC`, then `seq DESC`.
  */
 export function compareBotTodos(
-  a: Pick<BotTodoRecord, 'status' | 'hasPendingDecision' | 'updatedAt' | 'seq'>,
-  b: Pick<BotTodoRecord, 'status' | 'hasPendingDecision' | 'updatedAt' | 'seq'>,
+  a: Pick<
+    BotTodoRecord,
+    'status' | 'hasPendingDecision' | 'deliverableUnread' | 'closedAt' | 'updatedAt' | 'seq'
+  >,
+  b: Pick<
+    BotTodoRecord,
+    'status' | 'hasPendingDecision' | 'deliverableUnread' | 'closedAt' | 'updatedAt' | 'seq'
+  >,
 ): number {
   const decA = isPendingDecisionTodo(a) ? 0 : 1;
   const decB = isPendingDecisionTodo(b) ? 0 : 1;
   if (decA !== decB) return decA - decB;
+  const delivA = isUnreadDeliverableTodo(a) ? 0 : 1;
+  const delivB = isUnreadDeliverableTodo(b) ? 0 : 1;
+  if (delivA !== delivB) return delivA - delivB;
+  if (delivA === 0 && delivB === 0) {
+    const ca = a.closedAt || a.updatedAt || '';
+    const cb = b.closedAt || b.updatedAt || '';
+    if (ca !== cb) {
+      return cb < ca ? -1 : 1;
+    }
+    return b.seq - a.seq;
+  }
   const ra = STATUS_SORT_RANK[a.status] ?? 4;
   const rb = STATUS_SORT_RANK[b.status] ?? 4;
   if (ra !== rb) return ra - rb;
@@ -172,7 +223,10 @@ export function compareBotTodos(
 }
 
 export function sortBotTodos<
-  T extends Pick<BotTodoRecord, 'status' | 'hasPendingDecision' | 'updatedAt' | 'seq'>,
+  T extends Pick<
+    BotTodoRecord,
+    'status' | 'hasPendingDecision' | 'deliverableUnread' | 'closedAt' | 'updatedAt' | 'seq'
+  >,
 >(todos: ReadonlyArray<T>): T[] {
   if (todos.length <= 1) return todos as T[];
   let alreadySorted = true;
@@ -187,10 +241,13 @@ export function sortBotTodos<
 }
 
 export function filterBotTodosByStatus<
-  T extends Pick<BotTodoRecord, 'status' | 'hasPendingDecision'>,
+  T extends Pick<BotTodoRecord, 'status' | 'hasPendingDecision' | 'deliverableUnread'>,
 >(todos: ReadonlyArray<T>, statusFilter: TodoStatusFilterKey): T[] {
   if (statusFilter === 'decision') {
     return todos.filter((t) => isPendingDecisionTodo(t));
+  }
+  if (statusFilter === 'deliverable') {
+    return todos.filter((t) => isUnreadDeliverableTodo(t));
   }
   if (statusFilter === 'active') {
     return todos.filter((t) => isOpenBotTodo(t));

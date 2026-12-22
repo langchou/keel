@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SIDEBAR_WIDTH_STORAGE_KEY, STAGE_WIDTH_STORAGE_KEY } from '../../lib/motion';
 
+export const DEFAULT_SIDEBAR_WIDTH_PX = 252;
+export const MIN_SIDEBAR_WIDTH_PX = 208;
+export const MAX_SIDEBAR_WIDTH_PX = 420;
+
 export interface SplitResizerProps {
   containerRef: React.RefObject<HTMLElement | null>;
   defaultPercent?: number;
@@ -37,6 +41,7 @@ export function SplitResizer({
 }: SplitResizerProps) {
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<HTMLDivElement | null>(null);
+  const activeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -44,6 +49,16 @@ export function SplitResizer({
     const saved = readSavedStageWidth(defaultPercent);
     container.style.setProperty('--stage-width', saved);
   }, [containerRef, defaultPercent]);
+
+  useEffect(() => {
+    if (hidden) {
+      activeCleanupRef.current?.();
+    }
+  }, [hidden]);
+
+  useEffect(() => () => {
+    activeCleanupRef.current?.();
+  }, []);
 
   if (hidden) return null;
 
@@ -97,14 +112,19 @@ export function SplitResizer({
       }
     };
 
-    const finish = (ev: PointerEvent) => {
+    let cleaned = false;
+    const cleanup = (ev?: PointerEvent) => {
+      if (cleaned) return;
+      cleaned = true;
+      activeCleanupRef.current = null;
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      if (handle.hasPointerCapture(ev.pointerId)) {
+      const captureId = ev?.pointerId ?? e.pointerId;
+      if (handle.hasPointerCapture(captureId)) {
         try {
-          handle.releasePointerCapture(ev.pointerId);
+          handle.releasePointerCapture(captureId);
         } catch {
           // ignore
         }
@@ -114,7 +134,10 @@ export function SplitResizer({
       handle.removeEventListener('pointercancel', finish);
       container.removeAttribute('data-resizing');
       setDragging(false);
+    };
 
+    const finish = (ev: PointerEvent) => {
+      cleanup(ev);
       if (latestPx !== null) {
         const finalVal = `${Math.round(latestPx)}px`;
         container.style.setProperty('--stage-width', finalVal);
@@ -127,21 +150,52 @@ export function SplitResizer({
       }
     };
 
+    activeCleanupRef.current = () => cleanup();
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', finish);
     handle.addEventListener('pointercancel', finish);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (e.key === 'Home') {
+      e.preventDefault();
+      handleDoubleClick();
+      return;
+    }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const measureTarget = container.querySelector<HTMLElement>('.workspace-body') ?? container;
+    const bodyRect = measureTarget.getBoundingClientRect();
+    const stageEl = measureTarget.querySelector<HTMLElement>('.stage-panel');
+    const currentWidth = stageEl ? stageEl.getBoundingClientRect().width : bodyRect.width * (defaultPercent / 100);
+    const delta = e.key === 'ArrowLeft' ? 20 : -20;
+    const lower = Math.min(minPx, bodyRect.width * 0.42);
+    const upper = Math.max(lower, Math.min(bodyRect.width * (maxPercent / 100), bodyRect.width - minMainPx));
+    const nextPx = Math.round(Math.max(lower, Math.min(upper, currentWidth + delta)));
+    const nextVal = `${nextPx}px`;
+    container.style.setProperty('--stage-width', nextVal);
+    try {
+      window.localStorage.setItem(STAGE_WIDTH_STORAGE_KEY, nextVal);
+    } catch {
+      // ignore storage errors
+    }
+    onWidthChange?.(nextVal);
   };
 
   return (
     <div
       ref={handleRef}
       role="separator"
+      tabIndex={0}
       aria-orientation="vertical"
       aria-label="调节分栏宽度"
       title="拖拽调节宽比，双击复位"
       className={`split-resizer ${dragging ? 'dragging' : ''}`}
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
+      onKeyDown={handleKeyDown}
     >
       <span className="split-resizer-bar" aria-hidden="true" />
     </div>
@@ -161,7 +215,11 @@ export interface SidebarResizerProps {
   onWidthChange?: (widthCss: string) => void;
 }
 
-export function readSavedSidebarWidth(defaultPx = 244, minPx = 196, maxPx = 420): string {
+export function readSavedSidebarWidth(
+  defaultPx = DEFAULT_SIDEBAR_WIDTH_PX,
+  minPx = MIN_SIDEBAR_WIDTH_PX,
+  maxPx = MAX_SIDEBAR_WIDTH_PX,
+): string {
   if (typeof window === 'undefined') return `${defaultPx}px`;
   try {
     const saved = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
@@ -182,14 +240,15 @@ export function readSavedSidebarWidth(defaultPx = 244, minPx = 196, maxPx = 420)
 
 export function SidebarResizer({
   containerRef,
-  defaultPx = 244,
-  minPx = 196,
-  maxPx = 420,
+  defaultPx = DEFAULT_SIDEBAR_WIDTH_PX,
+  minPx = MIN_SIDEBAR_WIDTH_PX,
+  maxPx = MAX_SIDEBAR_WIDTH_PX,
   hidden = false,
   onWidthChange,
 }: SidebarResizerProps) {
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<HTMLDivElement | null>(null);
+  const activeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -197,6 +256,16 @@ export function SidebarResizer({
     const saved = readSavedSidebarWidth(defaultPx, minPx, maxPx);
     container.style.setProperty('--side-w', saved);
   }, [containerRef, defaultPx, minPx, maxPx]);
+
+  useEffect(() => {
+    if (hidden) {
+      activeCleanupRef.current?.();
+    }
+  }, [hidden]);
+
+  useEffect(() => () => {
+    activeCleanupRef.current?.();
+  }, []);
 
   if (hidden) return null;
 
@@ -268,14 +337,19 @@ export function SidebarResizer({
       }
     };
 
-    const finish = (ev: PointerEvent) => {
+    let cleaned = false;
+    const cleanup = (ev?: PointerEvent) => {
+      if (cleaned) return;
+      cleaned = true;
+      activeCleanupRef.current = null;
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      if (handle.hasPointerCapture(ev.pointerId)) {
+      const captureId = ev?.pointerId ?? e.pointerId;
+      if (handle.hasPointerCapture(captureId)) {
         try {
-          handle.releasePointerCapture(ev.pointerId);
+          handle.releasePointerCapture(captureId);
         } catch {
           // ignore
         }
@@ -285,12 +359,16 @@ export function SidebarResizer({
       handle.removeEventListener('pointercancel', finish);
       container.removeAttribute('data-resizing');
       setDragging(false);
+    };
 
+    const finish = (ev: PointerEvent) => {
+      cleanup(ev);
       if (latestPx !== null) {
         commitWidth(latestPx);
       }
     };
 
+    activeCleanupRef.current = () => cleanup();
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', finish);
     handle.addEventListener('pointercancel', finish);

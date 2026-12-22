@@ -9,12 +9,14 @@ import {
   Eye,
   Inbox,
   LoaderCircle,
+  PackageCheck,
   RotateCw,
   ShieldAlert,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
+import { ipc } from '../lib/ipc';
 import { FAST_EXIT, SPRING_SNAPPY } from '../lib/motion';
 import type { EngineId } from '../types/ipc';
 import { AnchoredPopover, type PopoverOrigin } from './motion/Overlays';
@@ -67,6 +69,11 @@ export interface TriageInterruptedItem {
 
 export interface TriageCompletedItem {
   id: string;
+  kind?: 'thread' | 'todo_deliverable';
+  todoSeq?: number;
+  todoRef?: string;
+  botName?: string;
+  deliverableLinksCount?: number;
   threadId: string;
   threadTitle: string;
   repoName?: string | null;
@@ -114,6 +121,7 @@ export interface TriageInboxPopoverProps {
   onDenyApproval?: (item: TriageApprovalItem) => void | Promise<void>;
   onJumpAndRetry?: (threadId: string) => void | Promise<void>;
   onMarkRead?: (threadId: string) => void | Promise<void>;
+  onMarkTodoDeliverableRead?: (todoRef: string) => void | Promise<void>;
   onMarkAllRead?: () => void | Promise<void>;
   onJumpToBotThread?: (threadId: string | null, botId: string) => void;
 }
@@ -212,6 +220,15 @@ function normalizeBotStatus(status: string): {
   if (s === 'running' || s === 'active' || s === 'queued') {
     return { tone: 'run', label: '运行中' };
   }
+  if (s === 'silent_ok') {
+    return { tone: 'ok', label: '静默通过' };
+  }
+  if (s === 'skipped_precheck') {
+    return { tone: 'neutral', label: '预检跳过' };
+  }
+  if (s === 'circuit_open') {
+    return { tone: 'danger', label: '已熔断' };
+  }
   if (s === 'ok' || s === 'done' || s === 'success' || s === 'completed') {
     return { tone: 'ok', label: '已完成' };
   }
@@ -238,6 +255,7 @@ export function TriageInboxPopover({
   onDenyApproval,
   onJumpAndRetry,
   onMarkRead,
+  onMarkTodoDeliverableRead,
   onMarkAllRead,
   onJumpToBotThread,
 }: TriageInboxPopoverProps) {
@@ -285,11 +303,27 @@ export function TriageInboxPopover({
 
   const urgentCount = approvals.length + interrupted.length;
   const actionableCount = urgentCount + completed.length;
+  const sortedCompleted = useMemo(() => {
+    if (completed.length <= 1) return completed;
+    const deliverables: TriageCompletedItem[] = [];
+    const threads: TriageCompletedItem[] = [];
+    for (let i = 0; i < completed.length; i += 1) {
+      if (completed[i].kind === 'todo_deliverable') {
+        deliverables.push(completed[i]);
+      } else {
+        threads.push(completed[i]);
+      }
+    }
+    return deliverables.length === 0 || threads.length === 0
+      ? completed
+      : [...deliverables, ...threads];
+  }, [completed]);
+
   const botErrorCount = useMemo(
     () =>
       botRuns.filter((run) => {
         const s = run.status.toLowerCase();
-        return s === 'error' || s === 'failed';
+        return s === 'error' || s === 'failed' || s === 'circuit_open';
       }).length,
     [botRuns],
   );
@@ -338,21 +372,43 @@ export function TriageInboxPopover({
     [onJumpToThread, onJumpToTodo, setOpen],
   );
 
+  const handleJumpCompleted = useCallback(
+    (item: TriageCompletedItem) => {
+      setOpen(false);
+      const ref = item.todoRef ?? (item.todoSeq != null ? String(item.todoSeq) : null);
+      if (item.kind === 'todo_deliverable' && ref && onJumpToTodo) {
+        onJumpToTodo(item.threadId, ref);
+        return;
+      }
+      onJumpToThread(item.threadId);
+    },
+    [onJumpToThread, onJumpToTodo, setOpen],
+  );
+
   const handleMarkAllReadClick = useCallback(async () => {
     if (markingAll || completed.length === 0) return;
     setMarkingAll(true);
     try {
       if (onMarkAllRead) {
         await onMarkAllRead();
-      } else if (onMarkRead) {
+      } else {
         for (const item of completed) {
-          await onMarkRead(item.threadId);
+          const ref = item.todoRef ?? (item.todoSeq != null ? String(item.todoSeq) : null);
+          if (item.kind === 'todo_deliverable' && ref) {
+            if (onMarkTodoDeliverableRead) {
+              await onMarkTodoDeliverableRead(ref);
+            } else {
+              await ipc.markBotTodoDeliverableRead(ref);
+            }
+          } else if (onMarkRead) {
+            await onMarkRead(item.threadId);
+          }
         }
       }
     } finally {
       setMarkingAll(false);
     }
-  }, [completed, markingAll, onMarkAllRead, onMarkRead]);
+  }, [completed, markingAll, onMarkAllRead, onMarkRead, onMarkTodoDeliverableRead]);
 
   const showApprovals =
     activeScope === 'approvals' || (activeScope === 'all' && approvals.length > 0);
@@ -753,23 +809,49 @@ export function TriageInboxPopover({
                     </div>
                   ) : (
                     <div className="ois-inbox-list">
-                      {completed.map((item) => {
+                      {sortedCompleted.map((item) => {
                         const busy = Boolean(busyIds[`read:${item.id}`]);
                         const timeText = formatRelativeTime(item.completedAt);
+                        const isDeliverable = item.kind === 'todo_deliverable';
+                        const todoRef =
+                          item.todoRef ?? (item.todoSeq != null ? String(item.todoSeq) : null);
+                        const canMarkItemRead = isDeliverable
+                          ? Boolean(todoRef || onMarkRead)
+                          : Boolean(onMarkRead);
                         const hasDiffStats =
                           (typeof item.add === 'number' && item.add > 0) ||
                           (typeof item.del === 'number' && item.del > 0);
                         return (
-                          <div key={item.id} className="ois-inbox-card">
+                          <div
+                            key={item.id}
+                            className={`ois-inbox-card ${isDeliverable ? 'is-deliverable' : ''}`.trim()}
+                          >
                             <div className="ois-inbox-card-top">
                               <button
                                 type="button"
                                 className="ois-inbox-thread-link"
-                                onClick={() => handleJump(item.threadId)}
+                                onClick={() => handleJumpCompleted(item)}
                               >
                                 <span className="ois-inbox-meta-row">
-                                  {item.engine && <EngineLogo engine={item.engine} size={12} />}
-                                  {item.repoName && (
+                                  {isDeliverable ? (
+                                    <PackageCheck size={12} strokeWidth={1.8} />
+                                  ) : (
+                                    item.engine && <EngineLogo engine={item.engine} size={12} />
+                                  )}
+                                  {isDeliverable && item.todoSeq != null && (
+                                    <span className="ois-inbox-repo-tag">#{item.todoSeq}</span>
+                                  )}
+                                  {isDeliverable && item.botName && (
+                                    <span className="ois-inbox-thread-tag">{item.botName}</span>
+                                  )}
+                                  {isDeliverable &&
+                                    typeof item.deliverableLinksCount === 'number' &&
+                                    item.deliverableLinksCount > 0 && (
+                                      <span className="ois-inbox-time">
+                                        {item.deliverableLinksCount} 个直达链接
+                                      </span>
+                                    )}
+                                  {!isDeliverable && item.repoName && (
                                     <span className="ois-inbox-repo-tag">{item.repoName}</span>
                                   )}
                                   {typeof item.filesChanged === 'number' && item.filesChanged > 0 && (
@@ -795,20 +877,30 @@ export function TriageInboxPopover({
                               <button
                                 type="button"
                                 className="ois-btn tone-primary"
-                                onClick={() => handleJump(item.threadId)}
+                                onClick={() => handleJumpCompleted(item)}
                               >
                                 <Eye size={11} strokeWidth={1.8} />
-                                <span>查看</span>
+                                <span>{isDeliverable ? '查阅交付' : '查看'}</span>
                               </button>
-                              {onMarkRead && (
+                              {canMarkItemRead && (
                                 <button
                                   type="button"
                                   className="ois-btn tone-ghost"
                                   disabled={busy}
                                   onClick={() => {
-                                    void runBusyAction(`read:${item.id}`, () =>
-                                      onMarkRead(item.threadId),
-                                    );
+                                    void runBusyAction(`read:${item.id}`, async () => {
+                                      if (isDeliverable && todoRef) {
+                                        if (onMarkTodoDeliverableRead) {
+                                          await onMarkTodoDeliverableRead(todoRef);
+                                        } else {
+                                          await ipc.markBotTodoDeliverableRead(todoRef);
+                                        }
+                                        return;
+                                      }
+                                      if (onMarkRead) {
+                                        await onMarkRead(item.threadId);
+                                      }
+                                    });
                                   }}
                                 >
                                   {busy ? (

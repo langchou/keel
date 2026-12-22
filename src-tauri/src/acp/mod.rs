@@ -1720,18 +1720,31 @@ impl AcpRouter {
             req.text.trim().split_whitespace().next(),
             Some("/compact" | "/clear" | "/reset")
         );
-        let mut injected_memories = if is_context_reset_cmd {
+        let bot_memory_disabled = bot_chat_ctx
+            .as_ref()
+            .is_some_and(|bctx| !bctx.memory_enabled || bctx.memory_scope == "off");
+        let mut injected_memories = if is_context_reset_cmd || bot_memory_disabled {
             Vec::new()
         } else {
+            let effective_mem_repo = repo_name
+                .as_deref()
+                .or_else(|| bot_chat_ctx.as_ref().and_then(|c| c.bound_repo_id.as_deref()));
             let mut mems = self.collect_injected_memories_with_context(
                 &req.text,
-                repo_name
-                    .as_deref()
-                    .or_else(|| bot_chat_ctx.as_ref().and_then(|c| c.bound_repo_id.as_deref())),
+                effective_mem_repo,
                 matched_agent.as_ref(),
                 &repos,
                 &ext_settings,
             );
+            // Exclude other Bots' `bot_private` memories from general Turn-1 injection.
+            let current_owner_id = matched_bot
+                .as_ref()
+                .map(|b| b.id.as_str())
+                .or_else(|| matched_agent.as_ref().map(|a| a.id.as_str()));
+            mems.retain(|m| {
+                !m.scope.eq_ignore_ascii_case("bot_private")
+                    || (current_owner_id.is_some() && m.agent_id.as_deref() == current_owner_id)
+            });
             if let (Some(bot), Some(bctx)) = (matched_bot.as_ref(), bot_chat_ctx.as_ref()) {
                 if bctx.memory_enabled && bctx.memory_scope != "off" {
                     let mut existing_ids: HashSet<String> =
@@ -1740,15 +1753,20 @@ impl AcpRouter {
                         query: Some(req.text.clone()),
                         agent_id: Some(bot.id.clone()),
                         tier: None,
-                        repo: repo_name
-                            .clone()
-                            .or_else(|| bctx.bound_repo_id.clone()),
+                        repo: effective_mem_repo.map(str::to_string),
                         include_cross_project: Some(
                             bctx.memory_scope == "global" || bctx.memory_scope == "bot_private",
                         ),
                         limit: Some(10),
                     }) {
-                        for mem in bot_mems {
+                        let filtered_bot_mems = memory_policy::filter_memories_with_settings(
+                            &bot_mems,
+                            &repos,
+                            effective_mem_repo,
+                            matched_agent.as_ref(),
+                            &ext_settings,
+                        );
+                        for mem in filtered_bot_mems {
                             if mem.enabled && existing_ids.insert(mem.id.clone()) {
                                 mems.push(mem);
                             }
@@ -1756,7 +1774,20 @@ impl AcpRouter {
                     }
                 }
             }
-            mems
+            // Enforce deterministic <= 6KB (6144 bytes) Turn-1 memory budget to protect KV Cache.
+            const MAX_TURN1_MEMORY_INJECTION_BYTES: usize = 6144;
+            let mut used_bytes: usize = 0;
+            let mut bounded_mems: Vec<AgentMemoryItem> = Vec::with_capacity(mems.len());
+            for mem in mems {
+                let line_bytes =
+                    mem.tier.as_str().len() + mem.scope.len() + mem.text.len() + 12;
+                if used_bytes.saturating_add(line_bytes) > MAX_TURN1_MEMORY_INJECTION_BYTES {
+                    break;
+                }
+                used_bytes = used_bytes.saturating_add(line_bytes);
+                bounded_mems.push(mem);
+            }
+            bounded_mems
         };
 
         // 2b. Lightweight Turn-1 multi-agent orchestration hint (main vs delegated subagent).
@@ -5967,11 +5998,6 @@ pub(crate) fn build_main_thread_turn1_hint(
             }
             if ext.auto_verify_tests {
                 auto_clauses.push("independent build/test verification");
-            }
-            match ext.parallel_split_policy.as_str() {
-                "aggressive" => auto_clauses.push("parallel multi-file/multi-module execution"),
-                "auto" => auto_clauses.push("complex multi-module research or parallel implementation"),
-                _ => {}
             }
             if auto_clauses.is_empty() {
                 "Delegation policy (CONSERVATIVE): Keep routine work directly in-thread; only call `delegate_task` (`mode: \"async\"`) when work clearly matches a configured specialist in the `delegate_task` roster or the user requests delegation.".to_string()

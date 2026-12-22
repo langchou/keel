@@ -280,16 +280,10 @@ test('Keel Connect SSH transport, live event sync & pure-SSH enrollment frontend
     'MeshView must disclose per-node SSH controls via inline CollapseRegion',
   );
 
-  const meshSettingsSrc = fs.readFileSync('src/components/settings/MeshSettingsSection.tsx', 'utf8');
-  assert.ok(
-    meshSettingsSrc.includes("subscribeEvent('mesh:status_updated'"),
-    'MeshSettingsSection must subscribe to mesh:status_updated in standalone mode',
-  );
-  assert.ok(
-    meshSettingsSrc.includes('formatMeshNodePathTelemetry') &&
-      meshSettingsSrc.includes("pathInfo.category !== 'offline'") &&
-      meshSettingsSrc.includes('relayDirtyRef'),
-    'MeshSettingsSection must use unified meshDisplay formatter, derive online state from pathInfo, and guard relayDraft',
+  assert.equal(
+    fs.existsSync('src/components/settings/MeshSettingsSection.tsx'),
+    false,
+    'Redundant MeshSettingsSection.tsx must be removed (Mesh config owned by MeshView)',
   );
 
   const meshCss = fs.readFileSync('src/styles/mesh.css', 'utf8');

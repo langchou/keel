@@ -359,6 +359,8 @@ impl From<&crate::commands::permissions_mcp::ExtendedAppSettings> for MemoryPoli
 
 impl MemoryPolicyRuntimeConfig {
     /// Builds a runtime memory policy snapshot from persisted [`crate::commands::permissions_mcp::ExtendedAppSettings`].
+    /// Safety invariants (`cross_project_isolation_guard` and `auto_redact_secrets_in_memory`)
+    /// are unconditionally locked to `true`.
     pub fn from_extended_settings(
         ext: &crate::commands::permissions_mcp::ExtendedAppSettings,
     ) -> Self {
@@ -366,8 +368,8 @@ impl MemoryPolicyRuntimeConfig {
             inject_l1: ext.inject_l1,
             inject_l2: ext.inject_l2,
             inject_l3: ext.inject_l3,
-            cross_project_isolation_guard: ext.cross_project_isolation_guard,
-            auto_redact_secrets_in_memory: ext.auto_redact_secrets_in_memory,
+            cross_project_isolation_guard: true,
+            auto_redact_secrets_in_memory: true,
         }
     }
 
@@ -594,17 +596,21 @@ mod tests {
         ];
         let agent = global_agent_all();
 
-        // Guard ON: in repo-a, ONLY repo-a L3 is injected (blocks repo-b AND firewalled secret-corp).
-        let mut ext = ExtendedAppSettings {
-            cross_project_isolation_guard: true,
-            ..ExtendedAppSettings::default()
-        };
+        // Guard is unconditionally locked ON when derived from ExtendedAppSettings (even if legacy JSON had false).
+        let dirty_legacy_ext: ExtendedAppSettings = serde_json::from_str(
+            r#"{"crossProjectIsolationGuard": false, "autoRedactSecretsInMemory": false, "injectL1": true, "injectL2": true, "injectL3": true}"#,
+        )
+        .expect("deserialize legacy dirty safety flags");
+        let runtime_cfg = MemoryPolicyRuntimeConfig::from_extended_settings(&dirty_legacy_ext);
+        assert!(runtime_cfg.cross_project_isolation_guard);
+        assert!(runtime_cfg.auto_redact_secrets_in_memory);
+
         let guarded = filter_memories_with_settings(
             &memories,
             &repos,
             Some("repo-a"),
             Some(&agent),
-            &ext,
+            &dirty_legacy_ext,
         );
         assert_eq!(
             guarded.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -612,19 +618,24 @@ mod tests {
         );
 
         // Guard ON in free space (active_repo = None): repo-scoped L3 is not leaked into free space.
-        let guarded_free =
-            filter_memories_with_settings(&memories, &repos, None, Some(&agent), &ext);
+        let guarded_free = filter_memories_with_settings(
+            &memories,
+            &repos,
+            None,
+            Some(&agent),
+            &dirty_legacy_ext,
+        );
         assert!(guarded_free.is_empty());
 
-        // Guard OFF: global agent can read non-firewalled repo-b L3 inside repo-a,
-        // while hard RepoWorkspace.firewall STILL blocks secret-corp!
-        ext.cross_project_isolation_guard = false;
-        let unguarded = filter_memories_with_settings(
+        // Low-level MemoryPolicyRuntimeConfig still preserves hard RepoWorkspace.firewall even when guard is false.
+        let mut manual_cfg = MemoryPolicyRuntimeConfig::default();
+        manual_cfg.cross_project_isolation_guard = false;
+        let unguarded = filter_memories_with_config(
             &memories,
             &repos,
             Some("repo-a"),
             Some(&agent),
-            &ext,
+            &manual_cfg,
         );
         assert_eq!(
             unguarded.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -633,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_memories_redacts_secrets_when_enabled() {
+    fn filter_memories_redacts_secrets_unconditionally_from_extended_settings() {
         let repos = vec![sample_repo("keel", "keel", false)];
         let secret_token = ["ghp_", "1234567890abcdef1234567890abcdef1234"].concat();
         let memories = vec![sample_mem(
@@ -644,22 +655,18 @@ mod tests {
             &format!("Deploy with token {secret_token} on staging"),
         )];
 
-        let mut ext = ExtendedAppSettings {
-            auto_redact_secrets_in_memory: true,
-            ..ExtendedAppSettings::default()
-        };
-        let redacted = filter_memories_with_settings(&memories, &repos, Some("keel"), None, &ext);
+        let dirty_ext: ExtendedAppSettings = serde_json::from_str(
+            r#"{"autoRedactSecretsInMemory": false, "crossProjectIsolationGuard": false}"#,
+        )
+        .expect("deserialize dirty redaction flag");
+        let redacted =
+            filter_memories_with_settings(&memories, &repos, Some("keel"), None, &dirty_ext);
         assert_eq!(redacted.len(), 1);
         assert!(
             !redacted[0].text.contains(&secret_token),
-            "expected secret to be redacted: {}",
+            "expected secret to be redacted even with legacy false flag: {}",
             redacted[0].text
         );
         assert!(redacted[0].text.contains("Deploy with token"));
-
-        ext.auto_redact_secrets_in_memory = false;
-        let raw = filter_memories_with_settings(&memories, &repos, Some("keel"), None, &ext);
-        assert_eq!(raw.len(), 1);
-        assert!(raw[0].text.contains(&secret_token));
     }
 }

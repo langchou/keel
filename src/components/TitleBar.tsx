@@ -48,6 +48,7 @@ export interface TitleBarProps {
   onPromptRestartUpdate?: () => void;
   meshInitialized?: boolean;
   meshOnlineCount?: number;
+  meshRemoteOnlineCount?: number;
   meshBestRttMs?: number | null;
   meshChannelSummary?: string | null;
   isMeshView?: boolean;
@@ -76,6 +77,7 @@ export function TitleBar({
   onPromptRestartUpdate,
   meshInitialized = false,
   meshOnlineCount = 0,
+  meshRemoteOnlineCount,
   meshBestRttMs = null,
   meshChannelSummary = null,
   isMeshView = false,
@@ -85,6 +87,10 @@ export function TitleBar({
   const sidebarShortcut = modKey === '⌘' ? '⌘B' : 'Ctrl+B';
   const searchShortcut = modKey === '⌘' ? '⌘K' : 'Ctrl+K';
   const showCustomWindowControls = isDesktop && platform === 'windows';
+  const hasOnlineRemoteNode =
+    meshRemoteOnlineCount != null
+      ? meshRemoteOnlineCount > 0
+      : meshOnlineCount > 1 || meshBestRttMs != null;
   const [instanceLabel, setInstanceLabel] = useState<string | null>(null);
 
   useEffect(() => {
@@ -252,7 +258,7 @@ export function TitleBar({
             </button>
           )}
 
-        {meshInitialized && onOpenMesh && (
+        {meshInitialized && hasOnlineRemoteNode && onOpenMesh && (
           <button
             type="button"
             className={`mesh-title-pill ${isMeshView ? 'active' : ''}`}

@@ -125,7 +125,7 @@ test('all 8+ local and remote bots render inline without any 5-bot truncation ca
   assert.equal(headerCount, 8);
 });
 
-test('delegated subagents targeting registered Bots route under that Bot (not repo) while non-Bot repo subagents stay under repo', () => {
+test('delegated subagents targeting registered Bots are stripped out of left sidebar Bot subtree (while staying excluded from repos) and non-Bot repo subagents stay under repo', () => {
   const devLead = makeBot(1, { id: 'bot-dev-lead', name: '研发调度官', handle: '@dev-lead' });
   const prd = makeBot(2, { id: 'bot-prd', name: '需求评审官', handle: '@prd' });
   const bots = [devLead, prd];
@@ -139,7 +139,13 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
     threadSource: 'bot',
     delegatedAgentHandle: '@prd',
   });
-  // 2 running delegated subagents owned by @dev-lead (one bound to repo `keel`, one global, mixed case/no-@)
+  // Standalone extra Bot topic -> MUST appear under @dev-lead in sidebar
+  const devTopic = makeThread('bot-chat-dev-1', '架构重构讨论', 'running', {
+    repo: 'global',
+    threadSource: 'bot',
+    delegatedAgentHandle: '@dev-lead',
+  });
+  // 2 running delegated subagents owned by @dev-lead -> stripped from sidebar subtree, stay in allBotThreadIds
   const devSubRepo = makeThread('sub-dev-repo', '修复侧栏滚动', 'running', {
     repo: 'keel',
     threadSource: 'subagent',
@@ -180,6 +186,7 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
   const rawProjects = [
     devHome,
     prdHome,
+    devTopic,
     devSubRepo,
     devSubGlobal,
     anonRepoSub,
@@ -190,17 +197,25 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
   const visibleProjects = rawProjects.filter((p) => isVisibleSidebarThread(p, handleKeys));
   assert.deepEqual(
     visibleProjects.map((p) => p.id),
-    [devHome.id, prdHome.id, devSubRepo.id, devSubGlobal.id, anonRepoSub.id, regularRepoThread.id],
+    [devHome.id, prdHome.id, devTopic.id, devSubRepo.id, devSubGlobal.id, anonRepoSub.id, regularRepoThread.id],
   );
 
   const grouped = groupSidebarBotThreads({ bots, visibleProjects });
-  // Both delegated subagents for @dev-lead live under devLead and are in allBotThreadIds (excluded from repo)
+  // Only standalone extra Bot topics live in botExtraThreadsById; ephemeral subagents are stripped!
   assert.deepEqual(
     (grouped.botExtraThreadsById.get(devLead.id) ?? []).map((t) => t.id),
-    [devSubRepo.id, devSubGlobal.id],
+    [devTopic.id],
   );
+  // Bot-owned subagents remain in allBotThreadIds so they never spill into `项目 -> keel`
   assert.equal(grouped.allBotThreadIds.has(devSubRepo.id), true);
   assert.equal(grouped.allBotThreadIds.has(devSubGlobal.id), true);
+  // computeRunningBotIds still marks @dev-lead running when its subagent is running
+  const runningIdsFromSubOnly = computeRunningBotIds({
+    bots,
+    projects: [devHome, prdHome, devSubRepo],
+  });
+  assert.equal(runningIdsFromSubOnly.has(devLead.id), true);
+
   // Anonymous repo subagent is NOT claimed by any Bot -> stays in `项目 -> keel`
   assert.equal(grouped.allBotThreadIds.has(anonRepoSub.id), false);
   const repoKeelThreads = visibleProjects.filter(
@@ -211,7 +226,7 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
     [anonRepoSub.id, regularRepoThread.id],
   );
 
-  // Top status filter counts must NOT double-count Bot-owned delegated repo subagents
+  // Top status filter counts match rendered sidebar rows (excluding stripped Bot subagents)
   const counts = computeSidebarStatusCounts({
     bots,
     botHomeThreadById: grouped.botHomeThreadById,
@@ -229,10 +244,25 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
       p.projectState === 'decision' ||
       (p.threadSource === 'subagent' && p.delegatedStatus === 'waiting_reply'),
   });
-  // Pool: devHome, prdHome, devSubRepo(run), devSubGlobal(run), anonRepoSub(run), regularRepoThread = 6 total, 3 running
-  assert.deepEqual(counts, { all: 6, running: 3, attention: 0 });
+  // Pool: devHome, prdHome, devTopic(run), anonRepoSub(run), regularRepoThread = 5 total, 2 running
+  assert.deepEqual(counts, { all: 5, running: 2, attention: 0 });
 
-  // Under `running` filter, @dev-lead appears with ONLY its 2 running delegated subagents (not its idle 主聊天)
+  // Under `all` filter: @prd has no extra topics -> hides redundant `主聊天` row; @dev-lead has 1 extra topic -> shows `主聊天` + topic
+  const allEntries = buildSidebarBotEntries({
+    bots,
+    botHomeThreadById: grouped.botHomeThreadById,
+    botExtraThreadsById: grouped.botExtraThreadsById,
+    normalizedQuery: '',
+    statusFilter: 'all',
+    isArchived: () => false,
+    matchesStatusFilter: () => true,
+    matchesThreadQuery: () => true,
+    resolveEngineName: (engine) => String(engine),
+  });
+  assert.equal(allEntries[0].showHomeRow, true);
+  assert.equal(allEntries[1].showHomeRow, false);
+
+  // Under `running` filter, @dev-lead appears with ONLY its running extra topic (not its idle 主聊天)
   const runningEntries = buildSidebarBotEntries({
     bots,
     botHomeThreadById: grouped.botHomeThreadById,
@@ -252,7 +282,7 @@ test('delegated subagents targeting registered Bots route under that Bot (not re
   assert.equal(runningEntries[0].showHomeRow, false);
   assert.deepEqual(
     runningEntries[0].extraThreads.map((t) => t.id),
-    [devSubRepo.id, devSubGlobal.id],
+    [devTopic.id],
   );
   assert.equal(normalizeBotHandleKey('  @@Dev-Lead  '), 'dev-lead');
 });
@@ -351,7 +381,8 @@ test('running filter keeps idle home row hidden when only an extraThread is runn
     ['extra-run-1'],
   );
   assert.equal(entries[1].bot.id, botWithScheduledRun.id);
-  assert.equal(entries[1].showHomeRow, true);
+  // Direct Bot entry stays visible without rendering redundant `主聊天` sub-row when extraThreads is empty
+  assert.equal(entries[1].showHomeRow, false);
 });
 
 test('header running pill count filters cleanly with search and attention statusFilter', () => {
@@ -722,8 +753,9 @@ test('computeSidebarStatusCounts guarantees zero duplicate counting across all/r
       (p.threadSource === 'subagent' && p.delegatedStatus === 'waiting_reply'),
   });
 
-  // Active non-archived pool: devHome(idle), devRepoRunning(run), devRepoWaiting(att), anonRepoWait(att), freeChat(run)
-  assert.deepEqual(counts, { all: 5, running: 2, attention: 2 });
+  // Active non-archived sidebar pool: devHome(idle), anonRepoWait(att), freeChat(run)
+  // (Bot-owned ephemeral subagents are stripped from left sidebar Bot subtree and live in RightStage)
+  assert.deepEqual(counts, { all: 3, running: 1, attention: 1 });
 });
 
 test('structural invariants: no MAX_INLINE_BOTS cap, dual-pane flex scroll, collapsible lower sections & safe subagent click', () => {
@@ -1292,7 +1324,7 @@ test('attention filter & badge strictly exclude failed/timed-out threads while k
     chiefAttentionEntries.map((e) => e.bot.id),
     [chief.id],
   );
-  assert.equal(chiefAttentionEntries[0].showHomeRow, true);
+  assert.equal(chiefAttentionEntries[0].showHomeRow, false);
   assert.deepEqual(chiefAttentionEntries[0].extraThreads, []);
 
   // Even when a Bot's homeThread is not yet hydrated in projects, decisionBotIds still surfaces its Bot row under「待处理」
@@ -1316,7 +1348,7 @@ test('attention filter & badge strictly exclude failed/timed-out threads while k
     unhydratedHomeEntries.map((e) => e.bot.id),
     [chief.id],
   );
-  assert.equal(unhydratedHomeEntries[0].showHomeRow, true);
+  assert.equal(unhydratedHomeEntries[0].showHomeRow, false);
   assert.deepEqual(unhydratedHomeEntries[0].extraThreads, []);
 
   // Parity check: computeSidebarStatusCounts tallies unhydrated Bot home thread with pending decision 1:1
@@ -1372,12 +1404,13 @@ test('attention filter & badge strictly exclude failed/timed-out threads while k
     isSessionRunning: (p) => isSidebarThreadRunning(p, undefined, childStatsByParent),
     isSessionAttention: (p) => isSidebarThreadAttention(p, attentionOpts),
   });
-  // Actionable threads in pool: prdHome(waitingChild), waitingSub(waiting_reply), pendingApprovalChat, pendingQaChat, unresolvedDecisionChat = 5
-  // Excluded failed/normal threads: devHome, legacyTimedOutSub1, legacyTimedOutSub2, botOwnedFailedSub, legacyFailedHandoff, erroredUserChat, completedChat = 7
-  assert.deepEqual(counts, { all: 12, running: 1, attention: 5 });
+  // Actionable sidebar threads in pool: prdHome(waitingChild), pendingApprovalChat, pendingQaChat, unresolvedDecisionChat = 4
+  // (Bot-owned subagents waitingSub & botOwnedFailedSub are stripped from left sidebar Bot subtree and live in RightStage)
+  // Excluded failed/normal threads: devHome, legacyTimedOutSub1, legacyTimedOutSub2, legacyFailedHandoff, erroredUserChat, completedChat = 6
+  assert.deepEqual(counts, { all: 10, running: 1, attention: 4 });
 
   // Under `attention` filter, @dev-lead (who only owns a failed subagent) MUST NOT appear,
-  // while @prd (home waiting on child + waiting_reply subagent) DOES appear.
+  // while @prd (home waiting on child) DOES appear without rendering redundant `主聊天` sub-row.
   const attentionBotEntries = buildSidebarBotEntries({
     bots,
     botHomeThreadById: grouped.botHomeThreadById,
@@ -1393,11 +1426,8 @@ test('attention filter & badge strictly exclude failed/timed-out threads while k
     attentionBotEntries.map((e) => e.bot.id),
     [prd.id],
   );
-  assert.equal(attentionBotEntries[0].showHomeRow, true);
-  assert.deepEqual(
-    attentionBotEntries[0].extraThreads.map((t) => t.id),
-    [waitingSub.id],
-  );
+  assert.equal(attentionBotEntries[0].showHomeRow, false);
+  assert.deepEqual(attentionBotEntries[0].extraThreads, []);
 
   // Structural invariants: Sidebar.tsx and App.tsx wire the unified attention predicate cleanly
   const sidebarSrc = fs.readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
@@ -1756,14 +1786,14 @@ test('resolveStartupActiveThread gracefully falls back from archived legacy @kee
     'bot-chat-chief',
   );
 
-  // Structural invariants across App, SettingsView, UnifiedBotsView, BotSettingsSection
+  // Structural invariants across App, SettingsView, UnifiedBotsView, settingsRoutes
   const appSrc = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const settingsSrc = fs.readFileSync(new URL('../src/components/SettingsView.tsx', import.meta.url), 'utf8');
-  const unifiedBotsSrc = fs.readFileSync(new URL('../src/components/UnifiedBotsView.tsx', import.meta.url), 'utf8');
-  const botSettingsSrc = fs.readFileSync(
-    new URL('../src/components/settings/BotSettingsSection.tsx', import.meta.url),
+  const settingsRoutesSrc = fs.readFileSync(
+    new URL('../src/components/settings/settingsRoutes.ts', import.meta.url),
     'utf8',
   );
+  const unifiedBotsSrc = fs.readFileSync(new URL('../src/components/UnifiedBotsView.tsx', import.meta.url), 'utf8');
 
   assert.equal(
     appSrc.includes('ensureNativeMascotBotFirst') ||
@@ -1794,17 +1824,19 @@ test('resolveStartupActiveThread gracefully falls back from archived legacy @kee
     'App.tsx replay_gap must preserve active archived threads and ignore stale responses after host switch',
   );
   assert.ok(
-    settingsSrc.includes("case 'keel':") &&
-      settingsSrc.includes("case 'mascot':") &&
-      !settingsSrc.includes('KeelMascotSection'),
-    'SettingsView must map legacy keel/mascot routes to assistants without KeelMascotSection',
+    settingsRoutesSrc.includes("case 'keel':") &&
+      settingsRoutesSrc.includes("case 'mascot':") &&
+      !settingsSrc.includes('KeelMascotSection') &&
+      !fs.existsSync(new URL('../src/components/settings/BotSettingsSection.tsx', import.meta.url)),
+    'SettingsView must map legacy keel/mascot routes cleanly without KeelMascotSection or redundant BotSettingsSection',
   );
   assert.ok(
     unifiedBotsSrc.includes('onClick={() => openCreateModal()}'),
     'UnifiedBotsView empty CTA must call openCreateModal() so first Bot defaults to supervisor template',
   );
   assert.ok(
-    botSettingsSrc.includes('默认主管 Bot') && !botSettingsSrc.includes('isNativeMascotBot'),
-    'BotSettingsSection must expose default supervisor selector and remove isNativeMascotBot filter',
+    appSrc.includes("if (tab === 'bots' || tab === 'bot')") &&
+      appSrc.includes("setMainView('bots')"),
+    'App.tsx openSettingsView must redirect legacy bots/bot tabs to UnifiedBotsView',
   );
 });

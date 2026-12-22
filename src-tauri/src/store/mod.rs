@@ -84,6 +84,11 @@ impl Store {
         // merged here, it MUST run BEFORE `prune_native_keel_bot_once` so users whose only prior
         // history was a non-empty native `@keel` chat still receive historical onboarding backfill.
         store.prune_native_keel_bot_once()?;
+        {
+            let conn = store.lock_conn()?;
+            crate::commands::permissions_mcp::migrate_legacy_ext_mcp_servers_once(&conn)
+                .map_err(|e| anyhow!(e))?;
+        }
 
         Ok(store)
     }

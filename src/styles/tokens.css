@@ -12,21 +12,28 @@
     --sp-6: 24px;
     --sp-8: 32px;
 
-    /* Modern native desktop radii (Orca / macOS restraint — zero sharp 2px pixel boxes) */
-    --r-panel: 10px;
-    --r-surface: 12px;
-    --r-pill-card: 10px;
-    --r-ctl: 8px;
+    /* Standard desktop radii (flush shell panels use 0; controls/cards use fixed tokens) */
+    --r-xs: 4px;
     --r-sm: 6px;
+    --r-ctl: 8px;
+    --r-panel: 10px;
+    --r-pill-card: 10px;
+    --r-surface: 12px;
+    --r-dialog: 16px;
     --r-pill: 999px;
 
-    /* Refined Operate-mode type ramp */
+    /* Frozen 5-step type scale (10 / 11 / 12 / 13 / 14px) & 3 standard weights */
+    --t-micro: 10px;
     --t-meta: 11px;
     --t-small: 12px;
     --t-ui: 13px;
     --t-read: 14px;
-    --t-title: 14.5px;
-    --t-display: 22px;
+    --t-title: 14px;
+    --t-display: 20px;
+
+    --fw-regular: 400;
+    --fw-medium: 500;
+    --fw-semibold: 600;
 
     /* Calm native timing & easing */
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -46,10 +53,14 @@
     --z-modal: 100;
     --z-toast: 130;
 
-    /* Layout shell dimensions */
+    /* Layout shell dimensions (flush 1px split + 736px co-axial reading column) */
     --titlebar-h: 38px;
-    --side-w: 244px;
-    --side-rail-w: 52px;
+    --panel-head-h: 40px;
+    --side-w: 252px;
+    --side-min-w: 208px;
+    --side-rail-w: 0px;
     --stage-width: 46%;
+    --chat-content-max-width: 736px;
+    --chat-gutter-x: 32px;
   }
 }

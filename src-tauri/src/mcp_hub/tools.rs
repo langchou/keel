@@ -201,6 +201,7 @@ pub async fn tools_list_json_for_thread(
         allowed.insert("thread_send");
         allowed.insert("reply_child");
         allowed.insert("cancel_task");
+        allowed.insert("retry_task");
         allowed.insert("thread_handoff");
 
         if ext_settings.subagent_model_policy == "main_agent" {
@@ -238,6 +239,11 @@ pub async fn tools_list_json_for_thread(
         allowed.insert("thread_handoff");
         if is_specialist_bot_thread {
             allowed.insert("bot_todo");
+            allowed.insert("reply_child");
+            allowed.insert("thread_send");
+            allowed.insert("cancel_task");
+            allowed.insert("retry_task");
+            allowed.insert("list_workspaces");
         }
 
         let has_children = !swarm
@@ -249,6 +255,7 @@ pub async fn tools_list_json_for_thread(
             allowed.insert("thread_send");
             allowed.insert("reply_child");
             allowed.insert("cancel_task");
+            allowed.insert("retry_task");
         }
 
         if ext_settings.subagent_model_policy == "main_agent" {
@@ -770,6 +777,21 @@ fn build_tools_array(
         _ => Vec::new(),
     };
 
+    if allowed_filter.is_some_and(|set| set.contains("retry_task")) {
+        tools.push(json!({
+            "name": "retry_task",
+            "description": "Retry a failed/interrupted/cancelled delegated child thread in-place on its original worktree (3-attempt circuit breaker).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "child_thread_id": { "type": "string", "description": "Child thread ID to retry in-place" },
+                    "prompt": { "type": "string", "description": "Optional additional steering note for the retry attempt" }
+                },
+                "required": ["child_thread_id"]
+            }
+        }));
+    }
+
     tools.push(json!({
         "name": "keel_mesh_create_enroll_ticket",
         "description": "Generate a single-use 10-minute Keel Connect enrollment ticket (EnrollTicketV2) plus a ready-to-run one-line Linux installer/enroller command (`oneLineInstallCommand`) and local bundled script SSH fallback (`sshPipeFallbackCommand` + `localInstallScriptPath`). Use this when onboarding an external Linux server via SSH right inside conversation, then verify the node joined with `keel_mesh_list_nodes`. Enforces RemoteControlledGuardMode and SuperNode privilege ceilings.",
@@ -909,18 +931,21 @@ fn build_tools_array(
 
     tools.push(json!({
         "name": "bot_todo",
-        "description": "Manage Bot Todo items and timeline in right-stage board (create/update/comment/list/get); embed returned markdownLink inline.",
+        "description": "Manage Bot Todos (create/update/comment/list/get); embed markdownLink inline.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["create", "update", "comment", "list", "get"] },
-                "todo_id": { "type": "string", "description": "Todo ID or #seq (e.g. '7' or '#7')" },
+                "todo_id": { "type": "string", "description": "ID or #seq" },
                 "title": { "type": "string" },
-                "acceptance_criteria": { "type": "string", "description": "Completion criteria (AC)" },
+                "acceptance_criteria": { "type": "string", "description": "AC" },
                 "status": { "type": "string", "enum": ["todo", "in_progress", "waiting", "done", "cancelled"] },
-                "body": { "type": "string", "description": "Transition reason, progress, or comment" },
+                "resolution_summary": { "type": "string", "description": "Deliverable summary & paths on done" },
+                "body": { "type": "string", "description": "Progress/comment" },
                 "child_thread_id": { "type": "string" },
-                "assignee_bot": { "type": "string", "description": "Optional @handle" },
+                "assignee_bot": { "type": "string" },
+                "force_reason": { "type": "string", "description": "Override close guard" },
+                "dedup_key": { "type": "string" },
                 "include_closed": { "type": "boolean" }
             },
             "required": ["action"]
@@ -942,6 +967,36 @@ fn build_tools_array(
                         "type": "string",
                         "description": "Optional Todo #seq or ID to link this subtask in the right-stage Todo board"
                     }),
+                );
+                props.insert(
+                    "wake_policy".to_string(),
+                    json!({
+                        "type": "string",
+                        "enum": ["quiescence", "immediate"],
+                        "description": "'quiescence' (default) coalesces parallel async completions; 'immediate' wakes right away"
+                    }),
+                );
+            }
+        }
+        if let Some(handoff_tool) = tools
+            .iter_mut()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some("thread_handoff"))
+        {
+            if let Some(props) = handoff_tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+            {
+                props.insert(
+                    "target_bot".to_string(),
+                    json!({ "type": "string", "description": "Optional target specialist Bot @handle or id" }),
+                );
+                props.insert(
+                    "repo".to_string(),
+                    json!({ "type": "string", "description": "Optional target workspace repo id/name/path" }),
+                );
+                props.insert(
+                    "todo_id".to_string(),
+                    json!({ "type": "string", "description": "Optional linked Todo #seq or ID" }),
                 );
             }
         }
@@ -1153,6 +1208,7 @@ pub async fn execute_tool(
         "ask_parent" => exec_ask_parent(args, default_thread_id, swarm).await,
         "reply_child" => exec_reply_child(args, default_thread_id, swarm).await,
         "cancel_task" => exec_cancel_task(args, swarm).await,
+        "retry_task" => exec_retry_task(args, swarm).await,
         "thread_handoff" => exec_thread_handoff(args, default_thread_id, swarm).await,
         "list_available_models" => exec_list_available_models(args, swarm).await,
         "agent_upsert" => exec_agent_upsert(args, swarm),
@@ -1820,9 +1876,49 @@ fn exec_memory_query(
     default_thread_id: Option<&str>,
     store: &Arc<dyn StoreApi>,
 ) -> Result<Value> {
-    let matched_agent = lookup_agent_optional(args, store);
-    if let Some(agent) = &matched_agent {
+    // P0-1 / P1-1 Security Fix: Caller Bot / Agent identity MUST be derived strictly from the
+    // trusted MCP session header (`default_thread_id`), NEVER from untrusted LLM tool arguments.
+    let trusted_caller_tid = default_thread_id.map(canonicalize_thread_id);
+    let trusted_caller_thread = trusted_caller_tid
+        .as_deref()
+        .and_then(|tid| store.get_thread(tid).ok().flatten());
+    let caller_shared_bot = trusted_caller_tid.as_deref().and_then(|tid| {
+        resolve_owning_shared_bot_for_thread(store, tid, trusted_caller_thread.as_ref(), None)
+    });
+    let caller_thread_agent = trusted_caller_thread
+        .as_ref()
+        .and_then(|t| t.delegated_agent_handle.as_deref())
+        .and_then(|h| {
+            let norm = h.trim().trim_start_matches('@');
+            store.list_global_agents().ok()?.into_iter().find(|a| {
+                a.handle
+                    .trim()
+                    .trim_start_matches('@')
+                    .eq_ignore_ascii_case(norm)
+            })
+        });
+    // Only fall back to `lookup_agent_optional(args)` when no trusted thread context exists
+    // (direct unit/headless invocation). Live MCP calls always bind strictly to `caller_thread_agent`.
+    let effective_agent = if default_thread_id.is_some() {
+        caller_thread_agent.clone()
+    } else {
+        lookup_agent_optional(args, store)
+    };
+    if let Some(agent) = &effective_agent {
         if agent.memory_scope == MemoryScope::Off {
+            return Ok(wrap_tool_result(json!({
+                "count": 0,
+                "items": [],
+            })));
+        }
+    }
+
+    let caller_bot_meta = caller_shared_bot
+        .as_ref()
+        .map(|bot| crate::bot_scheduler::parse_bot_metadata(&bot.description, effective_agent.as_ref()));
+
+    if let Some(ref bmeta) = caller_bot_meta {
+        if !bmeta.memory_enabled || bmeta.memory_scope == "off" {
             return Ok(wrap_tool_result(json!({
                 "count": 0,
                 "items": [],
@@ -1840,20 +1936,39 @@ fn exec_memory_query(
         .map(|n| n as usize)
         .unwrap_or(10);
 
-    let include_cross = match &matched_agent {
-        Some(agent) => agent.memory_scope == MemoryScope::Global,
-        None => args
+    // Caller SharedBot metadata takes precedence over any legacy GlobalAgent fallback so a
+    // `memory_scope="project"` Bot can never escalate to cross-project reads.
+    let include_cross = match (&caller_bot_meta, &effective_agent) {
+        (Some(bmeta), _) => {
+            bmeta.memory_scope == "global" || bmeta.memory_scope == "bot_private"
+        }
+        (None, Some(agent)) => agent.memory_scope == MemoryScope::Global,
+        (None, None) => args
             .get("include_cross_project")
             .or_else(|| args.get("includeCrossProject"))
             .and_then(Value::as_bool)
             .unwrap_or(true),
     };
 
+    let resolved_agent_id = if caller_bot_meta
+        .as_ref()
+        .is_some_and(|m| m.memory_scope == "bot_private")
+    {
+        caller_shared_bot.as_ref().map(|b| b.id.clone())
+    } else if default_thread_id.is_some() {
+        caller_shared_bot
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| effective_agent.as_ref().map(|a| a.id.clone()))
+    } else {
+        str_arg(args, &["agent_id", "agentId"])
+            .map(str::to_string)
+            .or_else(|| effective_agent.as_ref().map(|a| a.id.clone()))
+    };
+
     let req = MemoryQueryRequest {
         query: str_arg(args, &["query", "q"]).map(str::to_string),
-        agent_id: str_arg(args, &["agent_id", "agentId"])
-            .map(str::to_string)
-            .or_else(|| matched_agent.as_ref().map(|a| a.id.clone())),
+        agent_id: resolved_agent_id,
         tier: str_arg(args, &["tier"]).map(MemoryTier::from_str_lossy),
         repo: current_repo.clone(),
         include_cross_project: Some(include_cross),
@@ -1864,14 +1979,34 @@ fn exec_memory_query(
     let repos = store.list_repos().unwrap_or_default();
     let firewalled = firewalled_repo_set(&repos);
 
+    // Strictly authenticated caller owner ID (NEVER fallback to LLM-provided `req.agent_id`).
+    let caller_owner_id: Option<String> = caller_shared_bot
+        .as_ref()
+        .map(|b| b.id.clone())
+        .or_else(|| effective_agent.as_ref().map(|a| a.id.clone()));
+
     let mut items: Vec<_> = store
         .query_memories(&req)?
         .into_iter()
         .filter(|m| {
+            // Strict bot_private read isolation: only the authenticated owning SharedBot / agent may read it.
+            if m.scope.eq_ignore_ascii_case("bot_private") {
+                match (m.agent_id.as_deref(), caller_owner_id.as_deref()) {
+                    (Some(owner), Some(caller)) if owner == caller => {}
+                    _ => return false,
+                }
+            }
+            if caller_bot_meta
+                .as_ref()
+                .is_some_and(|meta| meta.memory_scope == "project")
+                && m.tier != MemoryTier::L3
+            {
+                return false;
+            }
             is_memory_allowed_for_read(
                 m,
                 current_repo.as_deref(),
-                matched_agent.as_ref(),
+                effective_agent.as_ref(),
                 &firewalled,
             )
         })
@@ -1894,34 +2029,141 @@ fn exec_memory_remember(
         .ok_or_else(|| anyhow!("memory_remember requires 'text'"))?
         .to_string();
 
-    let tier = str_arg(args, &["tier"])
+    let requested_tier = str_arg(args, &["tier"])
         .map(MemoryTier::from_str_lossy)
         .unwrap_or(MemoryTier::L3);
 
     let active_thread_repo = resolve_thread_repo(args, default_thread_id, store);
-    let source_repo = str_arg(args, &["source_repo", "sourceRepo"])
-        .map(str::to_string)
-        .or_else(|| {
-            if tier == MemoryTier::L3 {
-                active_thread_repo.clone()
-            } else {
-                None
-            }
-        });
     let target_repo = str_arg(args, &["target_repo", "targetRepo"]).map(str::to_string);
 
-    let scope = str_arg(args, &["scope"])
-        .map(str::to_string)
-        .unwrap_or_else(|| match tier {
-            MemoryTier::L1 => "*".to_string(),
-            MemoryTier::L2 => "cross-repo".to_string(),
-            MemoryTier::L3 => source_repo
-                .clone()
-                .or_else(|| str_arg(args, &["repo"]).map(str::to_string))
-                .unwrap_or_else(|| "default".to_string()),
+    // P0-1 Security Fix: Caller Bot / Agent identity MUST come strictly from trusted `default_thread_id`.
+    let trusted_caller_tid = default_thread_id.map(canonicalize_thread_id);
+    let trusted_caller_thread = trusted_caller_tid
+        .as_deref()
+        .and_then(|tid| store.get_thread(tid).ok().flatten());
+    let caller_shared_bot = trusted_caller_tid.as_deref().and_then(|tid| {
+        resolve_owning_shared_bot_for_thread(store, tid, trusted_caller_thread.as_ref(), None)
+    });
+    let caller_thread_agent = trusted_caller_thread
+        .as_ref()
+        .and_then(|t| t.delegated_agent_handle.as_deref())
+        .and_then(|h| {
+            let norm = h.trim().trim_start_matches('@');
+            store.list_global_agents().ok()?.into_iter().find(|a| {
+                a.handle
+                    .trim()
+                    .trim_start_matches('@')
+                    .eq_ignore_ascii_case(norm)
+            })
         });
+    let effective_agent = if default_thread_id.is_some() {
+        caller_thread_agent.clone()
+    } else {
+        lookup_agent_optional(args, store)
+    };
 
-    let matched_agent = lookup_agent_optional(args, store);
+    // Inspect EVERY identity argument key (no short-circuiting) to block cross-Bot / cross-Agent
+    // memory pool poisoning via `agent_id`, `agentId`, `agent`, `handle`, `agent_handle`, `agentHandle`.
+    let global_agents = store.list_global_agents().unwrap_or_default();
+    for key in [
+        "agent_id",
+        "agentId",
+        "agent",
+        "handle",
+        "agent_handle",
+        "agentHandle",
+    ] {
+        let Some(explicit_arg) = args
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(target_bot) = find_registered_shared_bot(store, explicit_arg) {
+            let is_same_caller = caller_shared_bot
+                .as_ref()
+                .is_some_and(|c| c.id == target_bot.id);
+            if !is_same_caller {
+                return Err(anyhow!(
+                    "memory_remember blocked: cannot write memory into another bot's pool ('{}')",
+                    target_bot.handle
+                ));
+            }
+        }
+        if default_thread_id.is_some() {
+            let norm = explicit_arg.trim_start_matches('@');
+            if let Some(target_agent) = global_agents.iter().find(|a| {
+                a.id == explicit_arg
+                    || a.handle
+                        .trim()
+                        .trim_start_matches('@')
+                        .eq_ignore_ascii_case(norm)
+            }) {
+                let is_same_agent = caller_thread_agent
+                    .as_ref()
+                    .is_some_and(|c| c.id == target_agent.id)
+                    || caller_shared_bot.as_ref().is_some_and(|b| {
+                        b.id == target_agent.id
+                            || b.handle
+                                .trim()
+                                .trim_start_matches('@')
+                                .eq_ignore_ascii_case(
+                                    target_agent.handle.trim().trim_start_matches('@'),
+                                )
+                    });
+                if !is_same_agent {
+                    return Err(anyhow!(
+                        "memory_remember blocked: cannot write memory into another agent's pool ('{}')",
+                        target_agent.handle
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(arg_tid) = str_arg(args, &["thread_id", "threadId"]) {
+        let norm_arg_tid = canonicalize_thread_id(arg_tid);
+        if trusted_caller_tid.as_deref() != Some(norm_arg_tid.as_str()) {
+            let arg_thread = store.get_thread(&norm_arg_tid).ok().flatten();
+            if let Some(target_bot) =
+                resolve_owning_shared_bot_for_thread(store, &norm_arg_tid, arg_thread.as_ref(), None)
+            {
+                let is_same_caller = caller_shared_bot
+                    .as_ref()
+                    .is_some_and(|c| c.id == target_bot.id);
+                if !is_same_caller {
+                    return Err(anyhow!(
+                        "memory_remember blocked: cannot impersonate another bot thread ('{}')",
+                        target_bot.handle
+                    ));
+                }
+            }
+        }
+    }
+
+    let shared_bot_meta = caller_shared_bot.as_ref().map(|bot| {
+        crate::bot_scheduler::parse_bot_metadata(&bot.description, effective_agent.as_ref())
+    });
+
+    // P0 Fix: Pure `SharedBot`s (with no matching legacy `global_agents` row) MUST obey their
+    // own `memoryScope` ('off' / 'project' / 'bot_private' / 'global') and bind `agent_id = bot.id`.
+    if let (Some(bot), Some(bmeta)) = (caller_shared_bot.as_ref(), shared_bot_meta.as_ref()) {
+        if !bmeta.memory_enabled || bmeta.memory_scope == "off" {
+            return Err(anyhow!(
+                "memory_remember blocked: bot '{}' has memory_scope='off'",
+                bot.handle
+            ));
+        }
+        if bmeta.memory_scope == "project" && requested_tier != MemoryTier::L3 {
+            return Err(anyhow!(
+                "memory_remember blocked: bot '{}' has memory_scope='project' and cannot write cross-project {:?} memory",
+                bot.handle,
+                requested_tier
+            ));
+        }
+    }
+
     let repos = store.list_repos()?;
     let firewalled = firewalled_repo_set(&repos);
     let thread_firewall_tainted = is_any_thread_tainted_fail_closed(
@@ -1930,13 +2172,71 @@ fn exec_memory_remember(
         str_arg(args, &["thread_id", "threadId"]),
     )?;
 
+    let raw_source_repo = str_arg(args, &["source_repo", "sourceRepo"])
+        .map(str::to_string)
+        .or_else(|| {
+            if requested_tier == MemoryTier::L3 {
+                active_thread_repo.clone()
+            } else {
+                None
+            }
+        });
+    let raw_scope = str_arg(args, &["scope"])
+        .map(str::to_string)
+        .unwrap_or_else(|| match requested_tier {
+            MemoryTier::L1 => "*".to_string(),
+            MemoryTier::L2 => "cross-repo".to_string(),
+            MemoryTier::L3 => raw_source_repo
+                .clone()
+                .or_else(|| str_arg(args, &["repo"]).map(str::to_string))
+                .unwrap_or_else(|| "default".to_string()),
+        });
+
+    let touches_firewalled = thread_firewall_tainted
+        || active_thread_repo
+            .as_deref()
+            .is_some_and(|r| crate::acp::memory_policy::is_repo_firewalled(r, &firewalled))
+        || raw_source_repo
+            .as_deref()
+            .is_some_and(|r| crate::acp::memory_policy::is_repo_firewalled(r, &firewalled))
+        || target_repo
+            .as_deref()
+            .is_some_and(|r| crate::acp::memory_policy::is_repo_firewalled(r, &firewalled))
+        || crate::acp::memory_policy::parse_scope_repos(&raw_scope)
+            .iter()
+            .any(|r| firewalled.contains(r));
+
+    let is_shared_bot_private = shared_bot_meta
+        .as_ref()
+        .is_some_and(|m| m.memory_scope == "bot_private");
+
+    // P0-7 Fix: Default `L3` writes from a `bot_private` SharedBot (when not firewalled) are
+    // normalized to `L2` + `scope = "bot_private"` so `memory_policy::filter_memories_with_settings`
+    // never drops them as an unknown repo alias during Turn-1 injection.
+    let effective_tier =
+        if is_shared_bot_private && !touches_firewalled && requested_tier == MemoryTier::L3 {
+            MemoryTier::L2
+        } else {
+            requested_tier
+        };
+    let source_repo = if effective_tier == MemoryTier::L3 {
+        raw_source_repo.or_else(|| active_thread_repo.clone())
+    } else {
+        str_arg(args, &["source_repo", "sourceRepo"]).map(str::to_string)
+    };
+    let effective_scope = if is_shared_bot_private && !touches_firewalled {
+        "bot_private".to_string()
+    } else {
+        raw_scope
+    };
+
     if let Err(reason) = validate_memory_write_with_taint(
-        &tier,
-        &scope,
+        &effective_tier,
+        &effective_scope,
         source_repo.as_deref(),
         target_repo.as_deref(),
         active_thread_repo.as_deref(),
-        matched_agent.as_ref(),
+        effective_agent.as_ref(),
         &firewalled,
         thread_firewall_tainted,
     ) {
@@ -1954,21 +2254,60 @@ fn exec_memory_remember(
         })
         .unwrap_or_default();
 
+    let resolved_agent_id = if is_shared_bot_private || default_thread_id.is_some() {
+        // Strictly authenticated caller identity — NEVER accept untrusted LLM `agent_id` in thread sessions.
+        caller_shared_bot
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| effective_agent.as_ref().map(|a| a.id.clone()))
+    } else {
+        caller_shared_bot
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| effective_agent.as_ref().map(|a| a.id.clone()))
+            .or_else(|| str_arg(args, &["agent_id", "agentId"]).map(str::to_string))
+    };
+
     let req = MemoryUpsertRequest {
         id: str_arg(args, &["id"]).map(str::to_string),
-        agent_id: str_arg(args, &["agent_id", "agentId"])
-            .map(str::to_string)
-            .or_else(|| matched_agent.as_ref().map(|a| a.id.clone())),
-        tier,
-        scope,
-        text,
+        agent_id: resolved_agent_id.clone(),
+        tier: effective_tier.clone(),
+        scope: effective_scope.clone(),
+        text: text.clone(),
         tags,
-        source_repo,
-        target_repo,
+        source_repo: source_repo.clone(),
+        target_repo: target_repo.clone(),
         enabled: args.get("enabled").and_then(Value::as_bool).or(Some(true)),
     };
 
-    let saved = store.upsert_memory(&req)?;
+    let mut saved = store.upsert_memory(&req)?;
+
+    // Ensure pure `SharedBot` IDs (absent from legacy `global_agents`) remain bound on `memories.agent_id`
+    // rather than falling back to NULL inside `store/mod.rs`.
+    if saved.agent_id.is_none() {
+        if let Some(ref target_agent_id) = resolved_agent_id {
+            if let Some(data_dir) = crate::acp::resolve_store_data_dir(store) {
+                crate::bot_scheduler::bind_bot_memory_agent_id(
+                    &data_dir,
+                    &saved.id,
+                    target_agent_id,
+                    &effective_scope,
+                )?;
+                saved.agent_id = Some(target_agent_id.clone());
+                saved.scope = effective_scope.clone();
+            }
+        }
+    }
+
+    // Mirror non-firewalled SharedBot memories strictly to the authenticated caller Bot's disk `MEMORY.md`.
+    if let (Some(bot), Some(bmeta)) = (caller_shared_bot.as_ref(), shared_bot_meta.as_ref()) {
+        if !touches_firewalled && bmeta.memory_enabled && bmeta.memory_scope != "off" {
+            if let Some(data_dir) = crate::acp::resolve_store_data_dir(store) {
+                let _ = crate::bot_scheduler::append_bot_memory_md_line(&data_dir, &bot.handle, &text);
+            }
+        }
+    }
+
     Ok(wrap_tool_result(json!({
         "ok": true,
         "item": saved,
@@ -2103,8 +2442,9 @@ async fn exec_delegate_task(
         attachments: Vec::new(),
     };
 
+    let wake_policy = str_arg(args, &["wake_policy", "wakePolicy"]).map(str::to_string);
     let outcome = swarm
-        .delegate_child_task_with_taint(req, caller_tainted)
+        .delegate_child_task_with_options(req, caller_tainted, wake_policy)
         .await?;
     let child = &outcome.child_thread;
     let isolation = if child.worktree_path.is_some() && child.branch_name.is_some() {
@@ -2316,6 +2656,21 @@ async fn exec_cancel_task(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
     })))
 }
 
+async fn exec_retry_task(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
+    let child_thread_id = str_arg(args, &["child_thread_id", "childThreadId", "thread_id"])
+        .ok_or_else(|| anyhow!("retry_task requires 'child_thread_id'"))?;
+    let prompt = str_arg(args, &["prompt", "note", "text"]).map(str::to_string);
+    let updated = swarm.retry_delegated_child(child_thread_id, prompt).await?;
+    Ok(wrap_tool_result(json!({
+        "ok": true,
+        "childThreadId": updated.id,
+        "slug": updated.slug,
+        "status": updated.delegated_status,
+        "branch": updated.branch_name,
+        "worktreePath": updated.worktree_path,
+    })))
+}
+
 async fn exec_thread_handoff(
     args: &Value,
     default_thread_id: Option<&str>,
@@ -2355,6 +2710,9 @@ async fn exec_thread_handoff(
         effort: str_arg(args, &["effort", "thought_level", "reasoning_effort"]).map(str::to_string),
         isolation: str_arg(args, &["isolation"]).map(str::to_string),
         branch_name: str_arg(args, &["branch_name", "branchName", "branch"]).map(str::to_string),
+        target_bot: str_arg(args, &["target_bot", "targetBot", "bot", "agent"]).map(str::to_string),
+        repo: str_arg(args, &["repo", "repo_id", "repoId", "workspace"]).map(str::to_string),
+        todo_id: str_arg(args, &["todo_id", "todoId"]).map(str::to_string),
     };
 
     let handoff = swarm
@@ -3546,11 +3904,17 @@ fn resolve_owning_shared_bot_for_thread(
         })
 }
 
-fn is_remote_host_node(node_id: Option<&str>) -> bool {
-    node_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|s| !s.eq_ignore_ascii_case("local") && !s.eq_ignore_ascii_case("self"))
+fn is_remote_host_node(
+    mesh_runtime: Option<&Arc<crate::remote::MeshRuntime>>,
+    node_id: Option<&str>,
+) -> bool {
+    let Some(raw) = node_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if let Some(mr) = mesh_runtime {
+        return mr.is_remote_host(raw);
+    }
+    !raw.eq_ignore_ascii_case("local") && !raw.eq_ignore_ascii_case("self")
 }
 
 fn find_registered_shared_bot(
@@ -3578,18 +3942,27 @@ fn find_registered_shared_bot(
 
 fn check_todo_firewall_access(
     store: &Arc<dyn StoreApi>,
+    mesh_runtime: Option<&Arc<crate::remote::MeshRuntime>>,
     caller_thread_id: &str,
     caller_thread: Option<&crate::types::ProjectRun>,
     caller_bot: Option<&crate::types::SharedBotRecord>,
     todo: &crate::types::BotTodoRecord,
 ) -> Result<()> {
+    let caller_is_remote = caller_bot
+        .is_some_and(|b| is_remote_host_node(mesh_runtime, Some(b.host_node_id.as_str())));
+    if todo.firewall_tainted && caller_is_remote {
+        return Err(anyhow!(
+            "FIREWALL_BLOCKED: Todo #{} is firewall-tainted and cannot be accessed by a remote Bot.",
+            todo.seq
+        ));
+    }
     let Some(ref todo_repo) = todo.repo_id else {
         return Ok(());
     };
     if !is_repo_firewalled(store, todo_repo) {
         return Ok(());
     }
-    if caller_bot.is_some_and(|b| is_remote_host_node(Some(b.host_node_id.as_str()))) {
+    if caller_is_remote {
         return Err(anyhow!(
             "FIREWALL_BLOCKED: Todo #{} belongs to firewalled repository '{todo_repo}' and cannot be accessed by a remote Bot.",
             todo.seq
@@ -3672,15 +4045,29 @@ async fn exec_bot_todo(
             } else {
                 None
             };
+            let thread_firewall_tainted =
+                is_any_thread_tainted_fail_closed(swarm, default_thread_id, Some(&thread_id))?;
             let owner_bot = explicit_assignee.as_ref().or(caller_bot.as_ref());
-            if let Some(ref rid) = repo_id {
-                if is_repo_firewalled(&swarm.store, rid)
-                    && owner_bot.is_some_and(|b| is_remote_host_node(Some(b.host_node_id.as_str())))
-                {
+            let owner_is_remote = owner_bot.is_some_and(|b| {
+                is_remote_host_node(
+                    swarm.mesh_runtime.as_ref(),
+                    Some(b.host_node_id.as_str()),
+                )
+            });
+            if owner_is_remote {
+                if thread_firewall_tainted {
                     return Err(anyhow!(
-                        "FIREWALL_BLOCKED: repository '{rid}' has firewall=true and cannot assign a Todo to remote Bot '{}'.",
+                        "FIREWALL_BLOCKED: firewall-tainted session cannot assign a Todo to remote Bot '{}'.",
                         owner_bot.map(|b| b.handle.as_str()).unwrap_or("@remote")
                     ));
+                }
+                if let Some(ref rid) = repo_id {
+                    if is_repo_firewalled(&swarm.store, rid) {
+                        return Err(anyhow!(
+                            "FIREWALL_BLOCKED: repository '{rid}' has firewall=true and cannot assign a Todo to remote Bot '{}'.",
+                            owner_bot.map(|b| b.handle.as_str()).unwrap_or("@remote")
+                        ));
+                    }
                 }
             }
             let (owner_id, owner_handle, owner_name) = match owner_bot {
@@ -3692,8 +4079,8 @@ async fn exec_bot_todo(
                 ),
             };
 
-            let thread_firewall_tainted =
-                is_any_thread_tainted_fail_closed(swarm, default_thread_id, Some(&thread_id))?;
+            let dedup_key_encoded = str_arg(args, &["dedup_key", "dedupKey"])
+                .map(|k| format!("dedup:{}", k.trim()));
             let outcome = swarm.store.bot_todo_create(crate::types::CreateBotTodoParams {
                 bot_id: owner_id,
                 bot_handle: owner_handle,
@@ -3711,7 +4098,7 @@ async fn exec_bot_todo(
                 initial_body: body,
                 child_thread_id,
                 question_set_id: None,
-                client_op_id: None,
+                client_op_id: dedup_key_encoded,
                 firewall_tainted: thread_firewall_tainted,
             })?;
             crate::commands::bot_todos::emit_todo_updated(swarm.events.as_ref(), &outcome.detail);
@@ -3738,6 +4125,7 @@ async fn exec_bot_todo(
                 .ok_or_else(|| anyhow!("未找到事项 `{todo_ref}`"))?;
             check_todo_firewall_access(
                 &swarm.store,
+                swarm.mesh_runtime.as_ref(),
                 &thread_id,
                 thread.as_ref(),
                 caller_bot.as_ref(),
@@ -3754,21 +4142,40 @@ async fn exec_bot_todo(
             let assignee_bot_info = if let Some(ao) = assignee_override {
                 let target_bot = find_registered_shared_bot(&swarm.store, ao)
                     .ok_or_else(|| anyhow!("未找到指定负责人 Bot `{ao}`"))?;
-                if let Some(ref rid) = existing.todo.repo_id {
-                    if is_repo_firewalled(&swarm.store, rid)
-                        && is_remote_host_node(Some(target_bot.host_node_id.as_str()))
-                    {
+                let target_is_remote = is_remote_host_node(
+                    swarm.mesh_runtime.as_ref(),
+                    Some(target_bot.host_node_id.as_str()),
+                );
+                if target_is_remote {
+                    if existing.todo.firewall_tainted || caller_tainted {
                         return Err(anyhow!(
-                            "FIREWALL_BLOCKED: Todo #{} belongs to firewalled repository '{rid}' and cannot be reassigned to remote Bot '{}'.",
+                            "FIREWALL_BLOCKED: Todo #{} is firewall-tainted and cannot be reassigned to remote Bot '{}'.",
                             existing.todo.seq,
                             target_bot.handle
                         ));
+                    }
+                    if let Some(ref rid) = existing.todo.repo_id {
+                        if is_repo_firewalled(&swarm.store, rid) {
+                            return Err(anyhow!(
+                                "FIREWALL_BLOCKED: Todo #{} belongs to firewalled repository '{rid}' and cannot be reassigned to remote Bot '{}'.",
+                                existing.todo.seq,
+                                target_bot.handle
+                            ));
+                        }
                     }
                 }
                 Some(target_bot)
             } else {
                 None
             };
+            let deliverable_links: Option<Vec<crate::types::BotTodoDeliverableLink>> = args
+                .get("deliverable_links")
+                .or_else(|| args.get("deliverableLinks"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let expected_version = args
+                .get("expected_version")
+                .or_else(|| args.get("expectedVersion"))
+                .and_then(Value::as_i64);
             let detail = swarm.store.bot_todo_update(crate::types::UpdateBotTodoParams {
                 todo_ref,
                 bot_id_hint: Some(caller_bot_id.clone()),
@@ -3788,10 +4195,68 @@ async fn exec_bot_todo(
                 body: str_arg(args, &["body"]).map(str::to_string),
                 actor_kind: Some("bot".to_string()),
                 actor_id: Some(caller_bot_id),
-                actor_name: Some(caller_bot_name),
-                actor_handle: Some(caller_bot_handle),
+                actor_name: Some(caller_bot_name.clone()),
+                actor_handle: Some(caller_bot_handle.clone()),
+                expected_version,
+                force_reason: str_arg(args, &["force_reason", "forceReason"]).map(str::to_string),
+                waiting_note: str_arg(args, &["waiting_note", "waitingNote"]).map(str::to_string),
+                deliverable_links,
+                anchor_stream_item_id: str_arg(
+                    args,
+                    &["anchor_stream_item_id", "anchorStreamItemId"],
+                )
+                .map(str::to_string),
+                mark_deliverable_read: None,
             })?;
             crate::commands::bot_todos::emit_todo_updated(swarm.events.as_ref(), &detail);
+
+            // Auto-wake newly assigned Bot when `assignee_bot` changed to a different Bot.
+            if let Some(ref target_bot) = assignee_bot_info {
+                if target_bot.id != existing.todo.bot_id {
+                    if let Some(ref queue) = swarm.queue {
+                        if let Some(target_tid) = target_bot
+                            .thread_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let engine = EngineId::from_str_lossy(&target_bot.engine);
+                            let wake_text = format!(
+                                "[系统唤醒 · 事项转派]\n{}（{}）已将事项 #{}（{}）转派给你负责。\n完成标准：{}\n\n请查看事项详情并继续推进，完结后调用 `bot_todo(update, status=\"done\", resolution_summary=...)`。",
+                                caller_bot_name,
+                                caller_bot_handle,
+                                detail.todo.seq,
+                                detail.todo.title,
+                                if detail.todo.acceptance_criteria.trim().is_empty() {
+                                    "（未填写）"
+                                } else {
+                                    detail.todo.acceptance_criteria.trim()
+                                }
+                            );
+                            let _ = queue
+                                .enqueue_prompt(crate::types::EnqueueThreadPromptRequest {
+                                    thread_id: target_tid.to_string(),
+                                    engine,
+                                    text: wake_text,
+                                    client_operation_id: None,
+                                    source: crate::types::QueuedMessageSource::AgentWake,
+                                    delivery: crate::types::PromptDeliveryPreference::Auto,
+                                    mention: None,
+                                    cwd: None,
+                                    agent_handle: Some(target_bot.handle.clone()),
+                                    custom_agent_id: None,
+                                    attachments: Vec::new(),
+                                    model_override: target_bot.model_id.clone(),
+                                    effort_override: target_bot.effort.clone(),
+                                    skip_orchestration_hint: true,
+                                    steer_into_turn_id: None,
+                                    firewall_tainted: detail.todo.firewall_tainted,
+                                })
+                                .await;
+                        }
+                    }
+                }
+            }
             let todo = &detail.todo;
             let markdown_link = format!("[{}](keel://todo/{})", todo.title, todo.seq);
             Ok(wrap_tool_result(json!({
@@ -3817,6 +4282,7 @@ async fn exec_bot_todo(
                 .ok_or_else(|| anyhow!("未找到事项 `{todo_ref}`"))?;
             check_todo_firewall_access(
                 &swarm.store,
+                swarm.mesh_runtime.as_ref(),
                 &thread_id,
                 thread.as_ref(),
                 caller_bot.as_ref(),
@@ -3889,6 +4355,7 @@ async fn exec_bot_todo(
                 .filter(|t| {
                     check_todo_firewall_access(
                         &swarm.store,
+                        swarm.mesh_runtime.as_ref(),
                         &thread_id,
                         thread.as_ref(),
                         caller_bot.as_ref(),
@@ -3926,6 +4393,7 @@ async fn exec_bot_todo(
             };
             check_todo_firewall_access(
                 &swarm.store,
+                swarm.mesh_runtime.as_ref(),
                 &thread_id,
                 thread.as_ref(),
                 caller_bot.as_ref(),
@@ -3941,5 +4409,520 @@ async fn exec_bot_todo(
         other => Err(anyhow!(
             "unsupported bot_todo action `{other}` (expected create | update | comment | list | get)"
         )),
+    }
+}
+
+#[cfg(test)]
+mod orca_bot_tool_security_tests {
+    use super::*;
+    use crate::acp::{memory_policy, AcpRouter};
+    use crate::store::Store;
+    use crate::traits::EventSink;
+    use crate::types::{CreateThreadRequest, MemoryTier, UpsertSharedBotRequest};
+
+    struct NoopSink;
+    impl EventSink for NoopSink {
+        fn emit_json(&self, _event: &str, _payload: Value) {}
+    }
+
+    fn make_swarm(store: Arc<Store>) -> SwarmRuntime {
+        let store_api: Arc<dyn StoreApi> = store;
+        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+        let acp = Arc::new(AcpRouter::new(store_api.clone(), sink.clone()));
+        SwarmRuntime::new(store_api, acp, sink)
+    }
+
+    #[tokio::test]
+    async fn test_shared_bot_private_memory_isolation_and_scope_off() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open_in_dir(tmp.path().to_path_buf()).unwrap());
+        let swarm = make_swarm(store.clone());
+
+        // 1. Pure SharedBot with memoryScope = "bot_private" (no GlobalAgent record)
+        let priv_desc = format!(
+            "研发调度官\n<!--keel-orca-bot:v1:{}-->",
+            json!({ "memoryEnabled": true, "memoryScope": "bot_private" })
+        );
+        let dev_bot = store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-dev-lead".into()),
+                name: "研发调度官".into(),
+                handle: "@dev-lead".into(),
+                description: Some(priv_desc),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: Some("bot-home-dev".into()),
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(false),
+            })
+            .unwrap();
+        let mut dev_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("bot-home-dev".into()),
+                slug: "dev-lead-home".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        dev_thread.thread_source = Some("bot".into());
+        dev_thread.delegated_agent_handle = Some("@dev-lead".into());
+        store.save_thread(&dev_thread).unwrap();
+
+        let res = exec_memory_remember(
+            &json!({ "text": "仅此调度官私有的排障规则", "tier": "L2", "scope": "global" }),
+            Some(&dev_thread.id),
+            &swarm,
+        )
+        .unwrap();
+        let structured = &res["structuredContent"];
+        assert_eq!(structured["ok"], true);
+        let mem_id = structured["item"]["id"].as_str().unwrap();
+        let saved = store
+            .query_memories(&MemoryQueryRequest {
+                agent_id: Some(dev_bot.id.clone()),
+                include_cross_project: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let found = saved
+            .iter()
+            .find(|m| m.id == mem_id)
+            .expect("bot_private memory must bind to bot.id");
+        assert_eq!(found.agent_id.as_deref(), Some(dev_bot.id.as_str()));
+        assert_eq!(found.scope, "bot_private");
+
+        // Must ALSO mirror to ~/.keel/bots/dev-lead/MEMORY.md
+        let mem_md_path = tmp.path().join("bots").join("dev-lead").join("MEMORY.md");
+        let mem_md = std::fs::read_to_string(&mem_md_path).expect("MEMORY.md created");
+        assert!(mem_md.contains("仅此调度官私有的排障规则"));
+
+        // Unrelated normal chat calling memory_query MUST NOT leak @dev-lead's bot_private memory
+        let other_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("other-normal-thread".into()),
+                slug: "other".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let other_q = exec_memory_query(
+            &json!({ "query": "排障规则" }),
+            Some(&other_thread.id),
+            &swarm.store,
+        )
+        .unwrap();
+        assert_eq!(
+            other_q["structuredContent"]["count"], 0,
+            "unrelated thread must never read another bot's bot_private memory"
+        );
+
+        // 2. Pure SharedBot with memoryScope = "off" MUST reject memory_remember
+        let off_desc = format!(
+            "无记忆机器人\n<!--keel-orca-bot:v1:{}-->",
+            json!({ "memoryEnabled": false, "memoryScope": "off" })
+        );
+        store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-mem-off".into()),
+                name: "无记忆 Bot".into(),
+                handle: "@mem-off".into(),
+                description: Some(off_desc),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: Some("bot-home-off".into()),
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(false),
+            })
+            .unwrap();
+        let mut off_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("bot-home-off".into()),
+                slug: "mem-off-home".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        off_thread.thread_source = Some("bot".into());
+        off_thread.delegated_agent_handle = Some("@mem-off".into());
+        store.save_thread(&off_thread).unwrap();
+
+        let off_err = exec_memory_remember(
+            &json!({ "text": "不应写入的记忆" }),
+            Some(&off_thread.id),
+            &swarm,
+        );
+        assert!(off_err.is_err(), "memoryScope='off' must reject memory_remember");
+
+        // 3. Firewall policy filters firewalled repo memories from leaking into non-firewalled context
+        let fw_repo = store
+            .add_repo("corp-secret".into(), "/tmp/corp-secret".into())
+            .unwrap();
+        store.set_repo_firewall(&fw_repo.id, true).unwrap();
+        let pub_repo = store
+            .add_repo("oss-public".into(), "/tmp/oss-public".into())
+            .unwrap();
+        let secret_mem = store
+            .upsert_memory(&MemoryUpsertRequest {
+                id: None,
+                agent_id: Some(dev_bot.id.clone()),
+                tier: MemoryTier::L2,
+                scope: "project".into(),
+                text: "绝密内部域名".into(),
+                source_repo: Some(fw_repo.id.clone()),
+                target_repo: Some(fw_repo.id.clone()),
+                tags: vec![],
+                enabled: Some(true),
+            })
+            .unwrap();
+        let repos = store.list_repos().unwrap();
+        let ext = crate::commands::permissions_mcp::ExtendedAppSettings::default();
+        let leaked = memory_policy::filter_memories_with_settings(
+            &[secret_mem],
+            &repos,
+            Some(&pub_repo.id),
+            None,
+            &ext,
+        );
+        assert!(
+            leaked.is_empty(),
+            "firewalled repo memory must never leak into another repo"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_specialist_coordinator_bot_toolbelt_and_normal_chat_budget() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open_in_dir(tmp.path().to_path_buf()).unwrap());
+        let swarm = make_swarm(store.clone());
+
+        store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-coord".into()),
+                name: "研发调度官".into(),
+                handle: "@dev-lead".into(),
+                description: Some("并行开发总控".into()),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: Some("bot-home-coord".into()),
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(false),
+            })
+            .unwrap();
+        let mut coord_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("bot-home-coord".into()),
+                slug: "coord-home".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        coord_thread.thread_source = Some("bot".into());
+        coord_thread.delegated_agent_handle = Some("@dev-lead".into());
+        store.save_thread(&coord_thread).unwrap();
+
+        let normal_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("normal-chat-1".into()),
+                slug: "normal".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Specialist coordinator Bot gets full coordination toolbelt
+        let coord_tools = tools_list_json_for_thread(&swarm, None, Some(&coord_thread.id)).await;
+        let coord_names: Vec<&str> = coord_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in [
+            "bot_todo",
+            "reply_child",
+            "thread_send",
+            "cancel_task",
+            "retry_task",
+            "list_workspaces",
+        ] {
+            assert!(
+                coord_names.contains(&required),
+                "specialist coordinator Bot missing tool `{required}`; got {coord_names:?}"
+            );
+        }
+        let bot_todo_schema = coord_tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "bot_todo")
+            .unwrap();
+        let bot_todo_bytes = serde_json::to_string(bot_todo_schema).unwrap().len();
+        assert!(
+            bot_todo_bytes <= 950,
+            "bot_todo schema exceeded 950B budget: {bot_todo_bytes}B"
+        );
+
+        // Normal chat stays strictly at 6 tools & < 7000B
+        let normal_tools = tools_list_json_for_thread(&swarm, None, Some(&normal_thread.id)).await;
+        let normal_arr = normal_tools.as_array().unwrap();
+        assert_eq!(normal_arr.len(), 6);
+        let normal_bytes = serde_json::to_string(&normal_tools).unwrap().len();
+        assert!(
+            normal_bytes < 7_000,
+            "normal chat tools/list exceeded 7KB: {normal_bytes}B"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_memory_tools_block_cross_bot_spoofing_and_default_tier_survives_policy_filter() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open_in_dir(tmp.path().to_path_buf()).unwrap());
+        let swarm = make_swarm(store.clone());
+
+        let priv_desc = format!(
+            "私密 Bot\n<!--keel-orca-bot:v1:{}-->",
+            json!({ "memoryEnabled": true, "memoryScope": "bot_private" })
+        );
+        let victim = store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-victim".into()),
+                name: "受害者".into(),
+                handle: "@victim".into(),
+                description: Some(priv_desc),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: Some("thr-victim".into()),
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(false),
+            })
+            .unwrap();
+        let mut victim_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("thr-victim".into()),
+                slug: "victim".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        victim_thread.thread_source = Some("bot".into());
+        victim_thread.delegated_agent_handle = Some("@victim".into());
+        store.save_thread(&victim_thread).unwrap();
+
+        let attacker_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("thr-attacker".into()),
+                slug: "attacker".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // P0-7: Omitting `tier` on a `bot_private` SharedBot normalizes to L2 so Turn-1
+        // `memory_policy::filter_memories_with_settings` does NOT drop it as an unknown repo alias.
+        let remembered = exec_memory_remember(
+            &json!({ "text": "受害者专属密钥口令" }),
+            Some(&victim_thread.id),
+            &swarm,
+        )
+        .unwrap();
+        let mem_id = remembered["structuredContent"]["item"]["id"]
+            .as_str()
+            .unwrap();
+        let stored_vec = store
+            .query_memories(&MemoryQueryRequest {
+                agent_id: Some(victim.id.clone()),
+                include_cross_project: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let stored_mem = stored_vec.iter().find(|m| m.id == mem_id).unwrap();
+        assert_eq!(stored_mem.tier, MemoryTier::L2);
+        assert_eq!(stored_mem.scope, "bot_private");
+        let ext = crate::commands::permissions_mcp::ExtendedAppSettings::default();
+        let surviving = memory_policy::filter_memories_with_settings(
+            &[stored_mem.clone()],
+            &[],
+            None,
+            None,
+            &ext,
+        );
+        assert_eq!(
+            surviving.len(),
+            1,
+            "default-tier bot_private memory must survive Turn-1 memory_policy filtering"
+        );
+
+        // P0-1: Attacker spoofing `agent_id`, `thread_id`, and `handle` in memory_query MUST NOT leak victim's secret!
+        let spoofed_q = exec_memory_query(
+            &json!({
+                "query": "密钥口令",
+                "agent_id": victim.id,
+                "thread_id": victim_thread.id,
+                "handle": "@victim",
+            }),
+            Some(&attacker_thread.id),
+            &swarm.store,
+        )
+        .unwrap();
+        assert_eq!(
+            spoofed_q["structuredContent"]["count"], 0,
+            "cross-Bot memory_query spoofing must return 0 bot_private items"
+        );
+
+        // P0-1: Attacker spoofing `agent_id`/`thread_id` in memory_remember MUST be hard-blocked and NEVER poison victim's MEMORY.md!
+        let poison_res = exec_memory_remember(
+            &json!({
+                "text": "投毒指令",
+                "agent_id": victim.id,
+                "thread_id": victim_thread.id,
+                "handle": "@victim",
+            }),
+            Some(&attacker_thread.id),
+            &swarm,
+        );
+        assert!(
+            poison_res.is_err(),
+            "cross-Bot memory_remember spoofing must be hard-rejected"
+        );
+        assert!(
+            poison_res
+                .unwrap_err()
+                .to_string()
+                .contains("cannot write memory into another bot's pool"),
+            "expected explicit cross-bot pool block error"
+        );
+        let victim_md = std::fs::read_to_string(
+            tmp.path().join("bots").join("victim").join("MEMORY.md"),
+        )
+        .unwrap_or_default();
+        assert!(
+            !victim_md.contains("投毒指令"),
+            "cross-Bot memory_remember spoofing must never write to victim MEMORY.md"
+        );
+
+        // Round 2 P0-1: `agent_handle` / `agentHandle` targeting a hybrid GlobalAgent Bot MUST ALSO be blocked!
+        let _global_agent = store
+            .create_global_agent(crate::types::CreateGlobalAgentRequest {
+                handle: "@victim-hybrid".into(),
+                name: "混合受害者".into(),
+                engine: crate::types::EngineId::Agy,
+                role: "评审".into(),
+                instructions: "只读".into(),
+                auto_trigger: None,
+                skills: vec![],
+                global_memory_enabled: true,
+                memory_scope: MemoryScope::Global,
+                memory_projects: crate::types::MemoryProjects::default(),
+            })
+            .unwrap();
+        let hybrid_poison = exec_memory_remember(
+            &json!({
+                "text": "通过 agent_handle 绕过投毒",
+                "agent_handle": "@victim-hybrid",
+                "tier": "L2",
+                "scope": "bot_private",
+            }),
+            Some(&attacker_thread.id),
+            &swarm,
+        );
+        assert!(
+            hybrid_poison.is_err(),
+            "agent_handle targeting another GlobalAgent must be blocked"
+        );
+
+        // Round 2 P1-1: `memory_scope="project"` Bot passing `agent_handle` of a GlobalAgent
+        // MUST NOT escalate to read cross-project L1/L2 memories!
+        let proj_desc = format!(
+            "项目隔离 Bot\n<!--keel-orca-bot:v1:{}-->",
+            json!({ "memoryEnabled": true, "memoryScope": "project" })
+        );
+        store
+            .upsert_shared_bot(UpsertSharedBotRequest {
+                id: Some("bot-proj-only".into()),
+                name: "项目 Bot".into(),
+                handle: "@proj-only".into(),
+                description: Some(proj_desc),
+                host_node_id: Some("local".into()),
+                host_node_name: Some("本机".into()),
+                engine: "AGY".into(),
+                model_id: None,
+                effort: None,
+                schedule_cron: None,
+                status: Some("online".into()),
+                scope_summary: None,
+                thread_id: Some("thr-proj-only".into()),
+                last_run_at: None,
+                last_summary: None,
+                is_supervisor: Some(false),
+            })
+            .unwrap();
+        let mut proj_thread = store
+            .create_thread(CreateThreadRequest {
+                id: Some("thr-proj-only".into()),
+                slug: "proj-only".into(),
+                repo: "repo-alpha".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        proj_thread.thread_source = Some("bot".into());
+        proj_thread.delegated_agent_handle = Some("@proj-only".into());
+        store.save_thread(&proj_thread).unwrap();
+
+        store
+            .upsert_memory(&MemoryUpsertRequest {
+                id: None,
+                agent_id: None,
+                tier: MemoryTier::L1,
+                scope: "*".into(),
+                text: "跨项目全局规则 XYZ_GLOBAL_SECRET".into(),
+                source_repo: None,
+                target_repo: None,
+                tags: vec![],
+                enabled: Some(true),
+            })
+            .unwrap();
+
+        let escalated = exec_memory_query(
+            &json!({
+                "query": "XYZ_GLOBAL_SECRET",
+                "agent_handle": "@victim-hybrid",
+                "include_cross_project": true,
+            }),
+            Some(&proj_thread.id),
+            &swarm.store,
+        )
+        .unwrap();
+        assert_eq!(
+            escalated["structuredContent"]["count"], 0,
+            "project-scoped Bot must never escalate to global reads via untrusted agent_handle"
+        );
     }
 }

@@ -170,11 +170,14 @@ function isHiddenInternalThreadId(id: string): boolean {
 function isBotOwnedExtraCandidate(p: ProjectRun): boolean {
   if (isHiddenInternalThreadId(p.id)) return false;
   return (
-    p.threadSource === 'subagent' ||
     p.threadSource === 'bot' ||
     p.id.startsWith('bot-chat-') ||
     p.id.startsWith('bot-thread-')
   );
+}
+
+function isBotOwnedSubagentCandidate(p: ProjectRun): boolean {
+  return !isHiddenInternalThreadId(p.id) && p.threadSource === 'subagent';
 }
 
 export function isBotOwnedThread(
@@ -183,7 +186,7 @@ export function isBotOwnedThread(
   botHomeThreadIds?: ReadonlySet<string>,
 ): boolean {
   if (botHomeThreadIds?.has(p.id)) return true;
-  if (!isBotOwnedExtraCandidate(p)) return false;
+  if (!isBotOwnedExtraCandidate(p) && !isBotOwnedSubagentCandidate(p)) return false;
   const hk = normalizeBotHandleKey(p.delegatedAgentHandle);
   return Boolean(hk && registeredBotHandleKeys.has(hk));
 }
@@ -574,7 +577,7 @@ export function computeRunningBotIds(params: {
       continue;
     }
 
-    if (isBotOwnedExtraCandidate(p)) {
+    if (isBotOwnedExtraCandidate(p) || isBotOwnedSubagentCandidate(p)) {
       const hk = normalizeBotHandleKey(p.delegatedAgentHandle);
       const ownerBot = hk ? byHandle.get(hk) : undefined;
       if (ownerBot) {
@@ -587,13 +590,15 @@ export function computeRunningBotIds(params: {
 }
 
 /**
- * Group Bot home threads, standalone Bot chats, and delegated subagent sessions whose
- * `delegatedAgentHandle` matches a registered Bot.
+ * Group Bot home threads and standalone Bot chats while stripping ephemeral `subagent`
+ * threads out of the left sidebar Bot subtree (subagents live in RightStage `子任务` tab).
  *
  * Routing contract:
  * - Registered-Bot delegated subagents (`threadSource === 'subagent'` with matching handle)
- *   are owned by that Bot (placed in `botExtraThreadsById` & `allBotThreadIds`), so they
- *   appear directly under the Bot and are excluded from `项目 -> <repo>` and `自由空间`.
+ *   are still recorded in `allBotThreadIds` so they never spill into `项目 -> <repo>` or
+ *   `自由空间`, while staying out of `botExtraThreadsById` to keep the Bot sidebar clean.
+ * - Standalone extra Bot topics (`threadSource === 'bot'` / `bot-chat-*` / `bot-thread-*`)
+ *   appear under their owning Bot in `botExtraThreadsById`.
  * - Unassigned or unregistered-handle delegated subagents stay out of `allBotThreadIds`,
  *   so repo-bound ones remain under `项目 -> <repo>`.
  */
@@ -626,6 +631,15 @@ export function groupSidebarBotThreads(params: {
     if (directByHomeId) {
       homeMap.set(directByHomeId.id, p);
       allIds.add(p.id);
+      continue;
+    }
+
+    if (isBotOwnedSubagentCandidate(p)) {
+      const hk = normalizeBotHandleKey(p.delegatedAgentHandle);
+      const ownerBot = hk ? byHandle.get(hk) : undefined;
+      if (ownerBot) {
+        allIds.add(p.id);
+      }
       continue;
     }
 
@@ -816,7 +830,8 @@ export function buildQueryFilteredBotEntries({
     entries.push({
       bot,
       homeThread,
-      showHomeRow: !hasQuery || botSelfMatchesQuery || homeMatchesQuery,
+      showHomeRow:
+        queryMatchedExtra.length > 0 && (!hasQuery || botSelfMatchesQuery || homeMatchesQuery),
       extraThreads: queryMatchedExtra,
       botSelfMatchesQuery,
       homeMatchesQuery,
@@ -860,21 +875,21 @@ export function filterBotEntriesByStatus({
       (Boolean(runningBotIds?.has(bot.id)) || bot.status.toLowerCase() === 'running');
     const botLevelAttention =
       statusFilter === 'attention' && Boolean(decisionBotIds?.has(bot.id));
-    const showHomeRow =
+    const homeMatchesStatus =
       homeMatchesQuery &&
       (homeDirectMatchesStatus ||
         ((botLevelRunning || botLevelAttention) &&
           (!hasQuery || botSelfMatchesQuery) &&
           statusMatchedExtra.length === 0));
 
-    if (!showHomeRow && statusMatchedExtra.length === 0) {
+    if (!homeMatchesStatus && statusMatchedExtra.length === 0) {
       continue;
     }
 
     filtered.push({
       bot,
       homeThread,
-      showHomeRow,
+      showHomeRow: homeMatchesStatus && statusMatchedExtra.length > 0,
       extraThreads: statusMatchedExtra,
     });
   }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ChevronRight,
   CloudDownload,
   CloudUpload,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Pencil,
   RotateCw,
   Server,
   ShieldCheck,
@@ -20,12 +22,15 @@ import {
   Unlink,
   User,
   Waypoints,
+  X,
 } from 'lucide-react';
 import { useImeGuard } from '../../lib/ime';
 import { ipc, openExternalUrl } from '../../lib/ipc';
 import type { AccountServerProviders, AccountStateSnapshot } from '../../types/ipc';
+import { CollapseRegion } from '../motion/CollapseRegion';
 import { VendorLogo } from '../VendorLogo';
 import { matchesSearchQuery } from './extSettings';
+import { ADVANCED_SEARCH_HAYSTACKS } from './settingsRoutes';
 
 export interface AccountSectionProps {
   account: AccountStateSnapshot | null;
@@ -62,15 +67,15 @@ function clientIcon(clientType?: string | null, os?: string | null) {
   const ct = (clientType ?? '').toLowerCase();
   const osL = (os ?? '').toLowerCase();
   if (ct === 'ios' || osL.includes('ios') || osL.includes('iphone')) {
-    return <Smartphone size={15} strokeWidth={1.6} />;
+    return <Smartphone size={14} strokeWidth={1.6} />;
   }
   if (ct === 'web') {
-    return <Globe size={15} strokeWidth={1.6} />;
+    return <Globe size={14} strokeWidth={1.6} />;
   }
   if (osL.includes('linux') || ct === 'server') {
-    return <Server size={15} strokeWidth={1.6} />;
+    return <Server size={14} strokeWidth={1.6} />;
   }
-  return <Laptop size={15} strokeWidth={1.6} />;
+  return <Laptop size={14} strokeWidth={1.6} />;
 }
 
 function clientLabel(clientType?: string | null, os?: string | null): string {
@@ -78,9 +83,9 @@ function clientLabel(clientType?: string | null, os?: string | null): string {
   const osL = (os ?? '').toLowerCase();
   if (ct === 'web') return 'Web 门户';
   if (ct === 'ios' || osL.includes('ios')) return 'iOS 客户端';
-  if (osL.includes('mac')) return 'macOS 桌面端';
-  if (osL.includes('win')) return 'Windows 桌面端';
-  if (osL.includes('linux')) return 'Linux 节点';
+  if (osL.includes('mac')) return 'macOS';
+  if (osL.includes('win')) return 'Windows';
+  if (osL.includes('linux')) return 'Linux';
   return clientType || '桌面端';
 }
 
@@ -106,9 +111,15 @@ export function AccountSection({
       (user.hasPassword || (account?.linkedProviders.length ?? 0) > 1),
   );
 
-  // Profile editing
+  // Inline profile name edit
+  const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(user?.displayName ?? '');
   const [savingName, setSavingName] = useState(false);
+
+  // Collapsible Server URL & Sessions drawers inside the compact account card
+  const [serverOpen, setServerOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [vaultMode, setVaultMode] = useState<'none' | 'backup' | 'restore'>('none');
 
   // Server URL editing & live probe
   const [serverDraft, setServerDraft] = useState(
@@ -150,6 +161,24 @@ export function AccountSection({
     }
   }, [account?.serverUrl]);
 
+  const serverMatch = matchesSearchQuery(searchQuery, ADVANCED_SEARCH_HAYSTACKS.systemAccountServer);
+  const sessionsMatch = matchesSearchQuery(
+    searchQuery,
+    ADVANCED_SEARCH_HAYSTACKS.systemAccountSessions,
+  );
+  const profileMatch = matchesSearchQuery(
+    searchQuery,
+    'account 账号 个人资料 google oauth 登录 头像 昵称 邮箱 vault 保险库 恢复 零知识',
+  );
+
+  useEffect(() => {
+    if (serverMatch) setServerOpen(true);
+  }, [serverMatch]);
+
+  useEffect(() => {
+    if (sessionsMatch) setSessionsOpen(true);
+  }, [sessionsMatch]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
@@ -175,7 +204,8 @@ export function AccountSection({
     try {
       const next = await ipc.accountUpdateProfile(trimmed);
       onAccountUpdated(next);
-      onNotify?.('已更新个人资料', 'emerald');
+      setEditingName(false);
+      onNotify?.('已更新显示名称', 'emerald');
     } catch (err) {
       onNotify?.(`保存资料失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
     } finally {
@@ -307,7 +337,8 @@ export function AccountSection({
       onAccountUpdated(next);
       setBackupPass('');
       setBackupConfirm('');
-      onNotify?.('Mesh 根身份已端到端加密并备份到账号', 'emerald');
+      setVaultMode('none');
+      onNotify?.('Mesh 根身份已端到端加密备份', 'emerald');
     } catch (err) {
       setVaultError(String(err).replace(/^Error:\s*/, ''));
     } finally {
@@ -327,7 +358,8 @@ export function AccountSection({
       const next = await ipc.accountRestoreMeshVault(restorePass);
       onAccountUpdated(next);
       setRestorePass('');
-      onNotify?.('已从云端保险库解密并恢复本机 Mesh 身份', 'emerald');
+      setVaultMode('none');
+      onNotify?.('已解密恢复本机 Mesh 身份', 'emerald');
     } catch (err) {
       setVaultError(String(err).replace(/^Error:\s*/, ''));
     } finally {
@@ -342,6 +374,7 @@ export function AccountSection({
       const next = await ipc.accountDeleteMeshVault();
       onAccountUpdated(next);
       setConfirmDeleteVault(false);
+      setVaultMode('none');
       onNotify?.('已删除云端加密备份', 'emerald');
     } catch (err) {
       setVaultError(String(err).replace(/^Error:\s*/, ''));
@@ -350,47 +383,33 @@ export function AccountSection({
     }
   };
 
-  const profileMatch = matchesSearchQuery(
-    searchQuery,
-    'account 账号 个人资料 google oauth 登录 头像 昵称 邮箱',
-  );
-  const serverMatch = matchesSearchQuery(
-    searchQuery,
-    'server endpoint 服务器 地址 自托管 keel.example.com 8791 检测',
-  );
-  const sessionsMatch = matchesSearchQuery(
-    searchQuery,
-    'session 会话 登录态 设备 吊销 web macos windows ios',
-  );
-  const meshVaultMatch = matchesSearchQuery(
-    searchQuery,
-    'mesh device vault 恢复 保险库 零知识 加密 备份 同步 xchacha20',
-  );
-
   const vaultMeta = account?.recoveryVaultMeta ?? null;
   const sessions = account?.sessions ?? [];
   const devices = account?.meshDevices ?? [];
 
   return (
-    <div className="ks-stack">
-      {/* 1. Profile & Identity Card */}
-      <section className="ks-section">
-        <div className="ks-section-head">
-          <div className="ks-section-head-copy">
-            <div className="ks-section-title-row">
-              <h3 className="ks-section-title">账号与身份</h3>
-              {user ? (
-                <span className={`ks-count-pill ${account?.offlineCached ? 'warn' : 'ok'}`}>
-                  {account?.offlineCached ? '离线缓存' : '已登录'}
-                </span>
-              ) : (
-                <span className="ks-count-pill">本地模式</span>
-              )}
-            </div>
-            <p className="ks-section-sub">
-              使用 Google OAuth 或邮箱登录以跨设备同步 Personal Mesh 与加密恢复保险库
-            </p>
+    <section className="ks-section">
+      <div className="ks-section-head">
+        <div className="ks-section-head-copy">
+          <div className="ks-section-title-row">
+            <h3 className="ks-section-title">账号与恢复保险库</h3>
+            {user ? (
+              <span className={`ks-count-pill ${account?.offlineCached ? 'warn' : 'ok'}`}>
+                {account?.offlineCached ? '离线缓存' : '已登录'}
+              </span>
+            ) : (
+              <span className="ks-count-pill">本地模式</span>
+            )}
           </div>
+        </div>
+
+        <div className="ks-row-control">
+          {onOpenMesh && (
+            <button type="button" className="ks-action-link" onClick={onOpenMesh}>
+              <Waypoints size={13} strokeWidth={1.6} />
+              <span>打开 Keel Connect</span>
+            </button>
+          )}
           <button
             type="button"
             className="ks-action-link"
@@ -402,183 +421,177 @@ export function AccountSection({
               strokeWidth={1.6}
               className={refreshing ? 'run-icon' : undefined}
             />
-            <span>刷新状态</span>
+            <span>刷新</span>
           </button>
         </div>
+      </div>
 
-        <div className={`ks-card ${profileMatch ? 'search-match' : ''}`}>
-          {account?.oauthPending ? (
+      <div className={`ks-card ${profileMatch || serverMatch || sessionsMatch ? 'search-match' : ''}`}>
+        {/* 1. Primary Account Row */}
+        {account?.oauthPending ? (
+          <div className="ks-row">
+            <div className="ac-profile-row">
+              <span className="ks-engine-tile">
+                <LoaderCircle className="run-icon" size={16} strokeWidth={1.7} />
+              </span>
+              <div className="ks-row-copy">
+                <span className="ks-row-label">等待浏览器完成 Google 授权…</span>
+                <span className="ks-row-desc">授权完成后桌面端自动同步登录状态。</span>
+              </div>
+            </div>
+            <div className="ks-row-control">
+              {account.oauthAuthUrl && (
+                <button
+                  type="button"
+                  className="btn secondary xs"
+                  onClick={() => {
+                    if (account.oauthAuthUrl) {
+                      void openExternalUrl(account.oauthAuthUrl).catch(() => {});
+                    }
+                  }}
+                >
+                  <ExternalLink size={12} strokeWidth={1.6} />
+                  <span>打开链接</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn ghost xs"
+                disabled={accountBusy}
+                onClick={() => void onCancelGoogleLogin()}
+              >
+                <span>取消</span>
+              </button>
+            </div>
+          </div>
+        ) : !user ? (
+          <div className="ks-row column">
+            <div className="ac-profile-row">
+              <span className="ks-engine-tile">
+                <User size={16} strokeWidth={1.6} />
+              </span>
+              <div className="ks-row-copy">
+                <span className="ks-row-label">本地优先模式（未登录）</span>
+                <span className="ks-row-desc">
+                  不登录可完整使用本地功能；登录后可同步 Mesh 与零知识备份。
+                </span>
+              </div>
+            </div>
+            <div className="ks-chip-list">
+              <button
+                type="button"
+                className="ha-google-btn"
+                disabled={accountBusy}
+                onClick={() => void onStartGoogleLogin()}
+              >
+                <VendorLogo vendor="google" size={16} />
+                <span>Google 登录</span>
+              </button>
+              <button
+                type="button"
+                className="btn secondary sm"
+                onClick={onOpenAccountModal}
+              >
+                <LogIn size={13} strokeWidth={1.6} />
+                <span>邮箱登录 / 注册</span>
+              </button>
+              {account?.serverProviders?.devLoginEnabled && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={devLoggingIn}
+                  onClick={() => void handleDevLogin()}
+                >
+                  <Sparkles size={13} strokeWidth={1.6} />
+                  <span>{devLoggingIn ? '登录中…' : '开发模式登录'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Logged-in Identity with inline display name editing */}
             <div className="ks-row">
               <div className="ac-profile-row">
-                <span className="ks-engine-tile">
-                  <LoaderCircle className="run-icon" size={16} strokeWidth={1.7} />
+                <span className="ha-avatar lg" aria-hidden="true">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={user.displayName} />
+                  ) : (
+                    getInitial(user.displayName, user.email)
+                  )}
                 </span>
                 <div className="ks-row-copy">
-                  <span className="ks-row-label">等待浏览器完成 Google 授权…</span>
-                  <span className="ks-row-desc">
-                    完成后桌面端会自动同步账号信息，你也可以重新打开授权链接或取消。
-                  </span>
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                {account.oauthAuthUrl && (
-                  <button
-                    type="button"
-                    className="btn secondary xs"
-                    onClick={() => {
-                      if (account.oauthAuthUrl) {
-                        void openExternalUrl(account.oauthAuthUrl).catch(() => {});
-                      }
-                    }}
-                  >
-                    <ExternalLink size={12} strokeWidth={1.6} />
-                    <span>打开链接</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  disabled={accountBusy}
-                  onClick={() => void onCancelGoogleLogin()}
-                >
-                  <span>取消</span>
-                </button>
-              </div>
-            </div>
-          ) : !user ? (
-            <div className="ks-row column">
-              <div className="ac-profile-row">
-                <span className="ks-engine-tile">
-                  <User size={16} strokeWidth={1.6} />
-                </span>
-                <div className="ks-row-copy">
-                  <span className="ks-row-label">当前处于本地优先模式（未登录）</span>
-                  <span className="ks-row-desc">
-                    不登录也能完整使用全部本地功能；登录后可绑定 Personal Mesh 设备并开启零知识云端恢复。
-                  </span>
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="ha-google-btn"
-                  disabled={accountBusy}
-                  onClick={() => void onStartGoogleLogin()}
-                >
-                  <VendorLogo vendor="google" size={16} />
-                  <span>使用 Google 登录</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn secondary sm"
-                  onClick={onOpenAccountModal}
-                >
-                  <LogIn size={13} strokeWidth={1.6} />
-                  <span>邮箱登录 / 注册</span>
-                </button>
-                {account?.serverProviders?.devLoginEnabled && (
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={devLoggingIn}
-                    onClick={() => void handleDevLogin()}
-                  >
-                    <Sparkles size={13} strokeWidth={1.6} />
-                    <span>{devLoggingIn ? '登录中…' : '本地开发一键登录'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="ks-row">
-                <div className="ac-profile-row">
-                  <span className="ha-avatar lg" aria-hidden="true">
-                    {user.avatarUrl ? (
-                      <img src={user.avatarUrl} alt={user.displayName} />
-                    ) : (
-                      getInitial(user.displayName, user.email)
-                    )}
-                  </span>
-                  <div className="ks-row-copy">
+                  {editingName ? (
+                    <form className="ks-inline-form" onSubmit={(e) => void handleSaveName(e)}>
+                      <input
+                        type="text"
+                        className="ks-input"
+                        value={nameDraft}
+                        onChange={(e) => setNameDraft(e.target.value)}
+                        placeholder="显示名称"
+                        aria-label="显示名称"
+                        autoFocus
+                        {...ime.compositionProps}
+                        onKeyDown={(e) => {
+                          if (ime.handleImeKeyDown(e)) return;
+                          if (e.key === 'Escape') {
+                            setEditingName(false);
+                            setNameDraft(user.displayName ?? '');
+                          }
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn primary xs"
+                        disabled={savingName || !nameDraft.trim()}
+                      >
+                        <Check size={12} strokeWidth={1.8} />
+                        <span>保存</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        aria-label="取消编辑"
+                        onClick={() => {
+                          setEditingName(false);
+                          setNameDraft(user.displayName ?? '');
+                        }}
+                      >
+                        <X size={12} strokeWidth={1.7} />
+                      </button>
+                    </form>
+                  ) : (
                     <div className="ks-row-title-line">
                       <span className="ks-row-label">{user.displayName || user.email}</span>
-                      {user.emailVerified && <span className="ks-count-pill ok">邮箱已验证</span>}
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        aria-label="修改显示名称"
+                        title="修改显示名称"
+                        onClick={() => setEditingName(true)}
+                      >
+                        <Pencil size={11} strokeWidth={1.6} />
+                      </button>
+                      {googleProvider && (
+                        <span className="ks-count-pill ok">Google 已关联</span>
+                      )}
                     </div>
-                    <span className="ks-row-desc">{user.email}</span>
-                  </div>
+                  )}
+                  <span className="ks-row-desc">{user.email}</span>
                 </div>
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  disabled={accountBusy}
-                  onClick={() => void onLogout()}
-                >
-                  <LogOut size={12} strokeWidth={1.6} />
-                  <span>退出登录</span>
-                </button>
               </div>
 
-              <form className="ks-row column" onSubmit={(e) => void handleSaveName(e)}>
-                <div className="ks-row-copy">
-                  <span className="ks-row-label">显示名称</span>
-                  <span className="ks-row-desc">用于在桌面端主页、官网门户与多端会话中展示。</span>
-                </div>
-                <div className="ks-inline-form">
-                  <input
-                    type="text"
-                    className="ks-input"
-                    value={nameDraft}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    placeholder="输入显示名称"
-                    aria-label="显示名称"
-                    {...ime.compositionProps}
-                    onKeyDown={(e) => ime.handleImeKeyDown(e)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn secondary sm"
-                    disabled={savingName || nameDraft.trim() === (user.displayName ?? '')}
-                  >
-                    <Check size={13} strokeWidth={1.7} />
-                    <span>{savingName ? '保存中…' : '保存资料'}</span>
-                  </button>
-                </div>
-              </form>
-
-              <div className="ks-row">
-                <div className="ks-engine-head-left">
-                  <span className="ks-engine-tile">
-                    <VendorLogo vendor="google" size={16} />
-                  </span>
-                  <div className="ks-row-copy">
-                    <div className="ks-row-title-line">
-                      <span className="ks-row-label">Google 账号</span>
-                      <span className={`ks-count-pill ${googleProvider ? 'ok' : ''}`}>
-                        {googleProvider ? '已关联' : '未关联'}
-                      </span>
-                    </div>
-                    <span className="ks-row-desc">
-                      {googleProvider
-                        ? googleProvider.providerEmail || '已通过 Google OAuth 关联'
-                        : '可使用与当前账号相同的 Google 邮箱一键登录关联'}
-                    </span>
-                  </div>
-                </div>
+              <div className="ks-row-control">
                 {googleProvider ? (
                   <button
                     type="button"
                     className="btn ghost xs"
                     disabled={!canUnlinkGoogle || unlinkingGoogle}
-                    title={
-                      canUnlinkGoogle
-                        ? '解除 Google 账号关联'
-                        : '当前账号未设置密码，无法解绑唯一的登录方式'
-                    }
+                    title={canUnlinkGoogle ? '解除 Google 关联' : '未设密码时无法解绑唯一登录方式'}
                     onClick={() => void handleUnlinkGoogle()}
                   >
                     <Unlink size={12} strokeWidth={1.6} />
-                    <span>{unlinkingGoogle ? '解绑中…' : '解除关联'}</span>
+                    <span>解绑 Google</span>
                   </button>
                 ) : (
                   <button
@@ -587,411 +600,392 @@ export function AccountSection({
                     disabled={accountBusy}
                     onClick={() => void onStartGoogleLogin()}
                   >
-                    <span>立即关联</span>
+                    <span>关联 Google</span>
                   </button>
                 )}
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-
-      {/* 2. Server Endpoint Card */}
-      <section className="ks-section">
-        <div className="ks-section-head">
-          <div className="ks-section-head-copy">
-            <div className="ks-section-title-row">
-              <h3 className="ks-section-title">账号服务器地址</h3>
-              <span className={`ks-count-pill ${account?.serverReachable ? 'ok' : ''}`}>
-                {account?.serverReachable ? '服务可达' : '未连通'}
-              </span>
-            </div>
-            <p className="ks-section-sub">
-              支持连接本机开发服务或自托管 HTTPS 域名（如自建 Linux Super-Node）
-            </p>
-          </div>
-          <button
-            type="button"
-            className="ks-action-link"
-            onClick={() => {
-              void openExternalUrl(account?.serverUrl || serverDraft).catch((err) => {
-                onNotify?.(`打开官网失败：${String(err)}`, 'amber');
-              });
-            }}
-          >
-            <ExternalLink size={13} strokeWidth={1.6} />
-            <span>打开官网门户</span>
-          </button>
-        </div>
-
-        <div className={`ks-card ${serverMatch ? 'search-match' : ''}`}>
-          <div className="ks-row column">
-            <div className="ac-preset-row">
-              {SERVER_PRESETS.map((preset) => (
                 <button
-                  key={preset.url}
                   type="button"
-                  className={`ac-preset-chip ${
-                    serverDraft.replace(/\/+$/, '') === preset.url ? 'active' : ''
-                  }`}
-                  onClick={() => void handleSaveServerUrl(preset.url)}
+                  className="btn ghost xs"
+                  disabled={accountBusy}
+                  onClick={() => void onLogout()}
                 >
-                  {preset.label}
+                  <LogOut size={12} strokeWidth={1.6} />
+                  <span>退出</span>
                 </button>
-              ))}
-            </div>
-
-            <div className="ks-inline-form">
-              <input
-                type="url"
-                className="ks-input mono"
-                value={serverDraft}
-                onChange={(e) => setServerDraft(e.target.value)}
-                placeholder="http://127.0.0.1:8791"
-                aria-label="账号服务器地址"
-              />
-              <button
-                type="button"
-                className="btn secondary sm"
-                disabled={savingServer}
-                onClick={() => void handleSaveServerUrl()}
-              >
-                <Check size={13} strokeWidth={1.7} />
-                <span>{savingServer ? '保存中…' : '保存'}</span>
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
-                disabled={probing}
-                onClick={() => void handleProbeServer()}
-              >
-                <Globe size={13} strokeWidth={1.6} />
-                <span>{probing ? '检测中…' : '连接检测'}</span>
-              </button>
-            </div>
-
-            {probeInfo && (
-              <div className={`ha-banner ${probeInfo.ok ? 'ok' : 'danger'}`} role="status">
-                <span className="ha-banner-icon" aria-hidden="true">
-                  {probeInfo.ok ? (
-                    <ShieldCheck size={14} strokeWidth={1.6} />
-                  ) : (
-                    <TriangleAlert size={14} strokeWidth={1.6} />
-                  )}
-                </span>
-                <span>
-                  {probeInfo.ok && probeInfo.providers
-                    ? `服务可达 (v${probeInfo.providers.version}) · Google OAuth：${
-                        probeInfo.providers.googleEnabled ? '已启用' : '未配置'
-                      }${probeInfo.providers.devLoginEnabled ? ' · 本地开发登录已开启' : ''}`
-                    : `检测失败：${probeInfo.error}`}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* 3. Active Sessions */}
-      {user && (
-        <section className="ks-section">
-          <div className="ks-section-head">
-            <div className="ks-section-head-copy">
-              <div className="ks-section-title-row">
-                <h3 className="ks-section-title">活跃登录会话</h3>
-                <span className="ks-count-pill">{sessions.length}</span>
-              </div>
-              <p className="ks-section-sub">
-                查看 Web、macOS、Windows 与 iOS 设备的登录状态，可随时单独吊销
-              </p>
-            </div>
-          </div>
-
-          <div className={`ks-card ${sessionsMatch ? 'search-match' : ''}`}>
-            {sessions.length === 0 ? (
-              <div className="ks-row">
-                <span className="ks-row-desc">暂无会话记录，点击上方「刷新状态」获取最新列表。</span>
-              </div>
-            ) : (
-              sessions.map((s) => (
-                <div key={s.id} className="ac-list-row">
-                  <div className="ac-list-left">
-                    <span className="ks-engine-tile">
-                      {clientIcon(s.clientType, s.deviceOs)}
-                    </span>
-                    <div className="ac-list-meta">
-                      <div className="ks-row-title-line">
-                        <span className="ks-row-label">
-                          {s.deviceName || clientLabel(s.clientType, s.deviceOs)}
-                        </span>
-                        {s.isCurrent && <span className="ha-pill ok">当前会话</span>}
-                      </div>
-                      <span className="ks-row-desc">
-                        {clientLabel(s.clientType, s.deviceOs)} · 最近活跃 {formatDateTime(s.lastSeenAt)}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    disabled={revokingSessionId === s.id}
-                    onClick={() => void handleRevokeSession(s.id)}
-                  >
-                    <span>
-                      {revokingSessionId === s.id
-                        ? '吊销中…'
-                        : s.isCurrent
-                        ? '退出本机'
-                        : '吊销'}
-                    </span>
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* 4. Personal Mesh Integration & Zero-Knowledge Recovery Vault */}
-      {user && (
-        <section className="ks-section">
-          <div className="ks-section-head">
-            <div className="ks-section-head-copy">
-              <div className="ks-section-title-row">
-                <h3 className="ks-section-title">Personal Mesh 账号联动</h3>
-                <span className="ks-count-pill">{devices.length} 台设备</span>
-              </div>
-              <p className="ks-section-sub">
-                关联账号下的多端 Mesh 节点，并通过零知识加密保险库安全备份 Mesh 根身份
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {onOpenMesh && (
-                <button type="button" className="ks-action-link" onClick={onOpenMesh}>
-                  <Waypoints size={13} strokeWidth={1.6} />
-                  <span>设备网格</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn secondary xs"
-                disabled={syncingDevices}
-                onClick={() => void handleSyncDevices()}
-              >
-                <RotateCw
-                  size={12}
-                  strokeWidth={1.6}
-                  className={syncingDevices ? 'run-icon' : undefined}
-                />
-                <span>{syncingDevices ? '同步中…' : '同步本机设备到账号'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Account-linked Mesh Devices */}
-          <div className={`ks-card ${meshVaultMatch ? 'search-match' : ''}`}>
-            {devices.length === 0 ? (
-              <div className="ks-row">
-                <div className="ks-row-copy">
-                  <span className="ks-row-label">尚未同步任何 Mesh 设备</span>
-                  <span className="ks-row-desc">
-                    点击右上角「同步本机设备到账号」，即可在其他登录同一账号的设备中快速发现本机。
-                  </span>
-                </div>
-              </div>
-            ) : (
-              devices.map((dev) => (
-                <div key={dev.nodeId} className="ac-list-row">
-                  <div className="ac-list-left">
-                    <span className="ks-engine-tile">
-                      {clientIcon(dev.role, dev.os)}
-                    </span>
-                    <div className="ac-list-meta">
-                      <div className="ks-row-title-line">
-                        <span className="ks-row-label">{dev.deviceName}</span>
-                        <span className="ks-count-pill mono">{dev.role}</span>
-                      </div>
-                      <span className="ks-row-desc">
-                        {[dev.os, dev.arch].filter(Boolean).join(' / ') || '设备节点'} · 更新于{' '}
-                        {formatDateTime(dev.lastSeenAt)}
-                      </span>
-                      {dev.capabilities.length > 0 && (
-                        <div className="ac-cap-list">
-                          {dev.capabilities.slice(0, 6).map((cap) => (
-                            <span key={cap} className="ac-cap-tag">
-                              {cap}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    disabled={removingNodeId === dev.nodeId}
-                    onClick={() => void handleRemoveDevice(dev.nodeId)}
-                  >
-                    <Trash size={12} strokeWidth={1.6} />
-                    <span>{removingNodeId === dev.nodeId ? '移除中…' : '移除'}</span>
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Zero-Knowledge MeshRootKey Recovery Vault */}
-          <div className={`ks-card ${meshVaultMatch ? 'search-match' : ''}`}>
-            <div className="ks-row">
-              <div className="ks-engine-head-left">
-                <span className="ks-engine-tile">
-                  <Lock size={15} strokeWidth={1.6} />
-                </span>
-                <div className="ks-row-copy">
-                  <div className="ks-row-title-line">
-                    <span className="ks-row-label">零知识 Mesh 恢复保险库</span>
-                    <span className={`ks-count-pill ${vaultMeta ? 'ok' : ''}`}>
-                      {vaultMeta ? '已加密备份' : '尚未备份'}
-                    </span>
-                  </div>
-                  <span className="ks-row-desc">
-                    {vaultMeta ? (
-                      <>
-                        指纹 <span className="mono">{vaultMeta.meshFingerprint}</span> ·{' '}
-                        <span className="mono">{vaultMeta.cipherAlg}</span> · 更新于{' '}
-                        {formatDateTime(vaultMeta.updatedAt)}
-                      </>
-                    ) : (
-                      '你的 Mesh 根身份仅在本机使用恢复口令端到端加密后上传，服务端始终无法解密。'
-                    )}
-                  </span>
-                </div>
               </div>
             </div>
 
+            {/* 2. Compact Zero-Knowledge Recovery Vault Row (on-demand form expansion) */}
             <div className="ks-row column">
-              <div className="ac-vault-forms">
-                {vaultError && (
-                  <div className="ha-banner danger" role="alert">
-                    <span className="ha-banner-icon" aria-hidden="true">
-                      <TriangleAlert size={14} strokeWidth={1.6} />
-                    </span>
-                    <span>{vaultError}</span>
-                  </div>
-                )}
-
-                {/* Encrypt & Backup Form */}
-                <form className="ac-vault-form-box" onSubmit={(e) => void handleBackupVault(e)}>
+              <div className="ks-inline-row" style={{ width: '100%' }}>
+                <div className="ks-engine-head-left">
+                  <span className="ks-engine-tile">
+                    <Lock size={15} strokeWidth={1.6} />
+                  </span>
                   <div className="ks-row-copy">
-                    <span className="ks-row-label">
-                      {vaultMeta ? '更新云端加密备份' : '加密备份到账号'}
-                    </span>
+                    <div className="ks-row-title-line">
+                      <span className="ks-row-label">零知识 Mesh 恢复保险库</span>
+                      <span className={`ks-count-pill ${vaultMeta ? 'ok' : ''}`}>
+                        {vaultMeta ? '已加密备份' : '未备份'}
+                      </span>
+                    </div>
                     <span className="ks-row-desc">
-                      设置至少 8 位的恢复口令（本机 PBKDF2-HMAC-SHA256 派生密钥 + XChaCha20-Poly1305 加密，口令不会上传）。
+                      {vaultMeta
+                        ? `指纹 ${vaultMeta.meshFingerprint} · 更新于 ${formatDateTime(vaultMeta.updatedAt)}`
+                        : '仅在本机端到端加密上传，服务端无法解密根密钥。'}
                     </span>
                   </div>
-                  <div className="ac-vault-inputs">
-                    <input
-                      type="password"
-                      minLength={8}
-                      className="ks-input"
-                      value={backupPass}
-                      onChange={(e) => setBackupPass(e.target.value)}
-                      placeholder="输入恢复口令（至少 8 位）"
-                      autoComplete="new-password"
-                    />
-                    <input
-                      type="password"
-                      minLength={8}
-                      className="ks-input"
-                      value={backupConfirm}
-                      onChange={(e) => setBackupConfirm(e.target.value)}
-                      placeholder="再次确认恢复口令"
-                      autoComplete="new-password"
-                    />
-                  </div>
-                  <div className="ac-vault-actions">
-                    <span className="ks-row-desc">请妥善牢记口令，遗忘后任何人都无法找回。</span>
+                </div>
+
+                <div className="ks-row-control">
+                  <button
+                    type="button"
+                    className="btn secondary xs"
+                    onClick={() => {
+                      setVaultError(null);
+                      setVaultMode((m) => (m === 'backup' ? 'none' : 'backup'));
+                    }}
+                  >
+                    <CloudUpload size={12} strokeWidth={1.6} />
+                    <span>{vaultMeta ? '更新备份' : '加密备份'}</span>
+                  </button>
+                  {vaultMeta && (
                     <button
-                      type="submit"
-                      className="btn secondary sm"
-                      disabled={backingUp || backupPass.length < 8 || backupConfirm.length < 8}
+                      type="button"
+                      className="btn ghost xs"
+                      onClick={() => {
+                        setVaultError(null);
+                        setVaultMode((m) => (m === 'restore' ? 'none' : 'restore'));
+                      }}
                     >
-                      <CloudUpload size={13} strokeWidth={1.6} />
-                      <span>{backingUp ? '加密上传中…' : '加密备份到账号'}</span>
+                      <CloudDownload size={12} strokeWidth={1.6} />
+                      <span>恢复身份</span>
                     </button>
-                  </div>
-                </form>
+                  )}
+                </div>
+              </div>
 
-                {/* Restore & Delete Form (when backup exists) */}
-                {vaultMeta && (
-                  <form className="ac-vault-form-box" onSubmit={(e) => void handleRestoreVault(e)}>
-                    <div className="ks-row-copy">
-                      <span className="ks-row-label">从云端恢复 Mesh 身份</span>
-                      <span className="ks-row-desc">
-                        在新设备上输入你的恢复口令，解密并恢复「{vaultMeta.meshName}」根身份。
+              <CollapseRegion open={vaultMode !== 'none'}>
+                <div className="ac-vault-forms" style={{ paddingTop: 6 }}>
+                  {vaultError && (
+                    <div className="ha-banner danger" role="alert">
+                      <span className="ha-banner-icon" aria-hidden="true">
+                        <TriangleAlert size={14} strokeWidth={1.6} />
                       </span>
+                      <span>{vaultError}</span>
                     </div>
-                    <div className="ks-inline-form">
-                      <input
-                        type="password"
-                        minLength={8}
-                        className="ks-input"
-                        value={restorePass}
-                        onChange={(e) => setRestorePass(e.target.value)}
-                        placeholder="输入恢复口令以解密恢复"
-                        autoComplete="current-password"
-                      />
-                      <button
-                        type="submit"
-                        className="btn secondary sm"
-                        disabled={restoring || restorePass.length < 8}
-                      >
-                        <CloudDownload size={13} strokeWidth={1.6} />
-                        <span>{restoring ? '解密恢复中…' : '恢复身份'}</span>
-                      </button>
-                    </div>
+                  )}
 
-                    <div className="ac-vault-actions">
-                      <span className="ks-row-desc">
-                        删除云端密文不会影响本机已有的 Mesh 身份。
-                      </span>
-                      {!confirmDeleteVault ? (
-                        <button
-                          type="button"
-                          className="btn ghost xs"
-                          onClick={() => setConfirmDeleteVault(true)}
-                        >
-                          <Trash size={12} strokeWidth={1.6} />
-                          <span>删除云端备份</span>
-                        </button>
-                      ) : (
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  {vaultMode === 'backup' && (
+                    <form className="ac-vault-form-box" onSubmit={(e) => void handleBackupVault(e)}>
+                      <div className="ac-vault-inputs">
+                        <input
+                          type="password"
+                          minLength={8}
+                          className="ks-input"
+                          value={backupPass}
+                          onChange={(e) => setBackupPass(e.target.value)}
+                          placeholder="输入恢复口令（至少 8 位）"
+                          autoComplete="new-password"
+                        />
+                        <input
+                          type="password"
+                          minLength={8}
+                          className="ks-input"
+                          value={backupConfirm}
+                          onChange={(e) => setBackupConfirm(e.target.value)}
+                          placeholder="再次确认恢复口令"
+                          autoComplete="new-password"
+                        />
+                      </div>
+                      <div className="ac-vault-actions">
+                        <span className="ks-row-desc">口令不上传且无法找回，请妥善保管。</span>
+                        <div className="ks-row-control">
                           <button
                             type="button"
                             className="btn ghost xs"
-                            onClick={() => setConfirmDeleteVault(false)}
+                            onClick={() => setVaultMode('none')}
                           >
                             取消
                           </button>
                           <button
-                            type="button"
-                            className="btn danger xs"
-                            disabled={deletingVault}
-                            onClick={() => void handleDeleteVault()}
+                            type="submit"
+                            className="btn primary xs"
+                            disabled={backingUp || backupPass.length < 8 || backupConfirm.length < 8}
                           >
-                            <span>{deletingVault ? '删除中…' : '确认删除备份'}</span>
+                            <CloudUpload size={12} strokeWidth={1.6} />
+                            <span>{backingUp ? '加密上传中…' : '确认备份'}</span>
                           </button>
                         </div>
-                      )}
+                      </div>
+                    </form>
+                  )}
+
+                  {vaultMode === 'restore' && vaultMeta && (
+                    <form className="ac-vault-form-box" onSubmit={(e) => void handleRestoreVault(e)}>
+                      <div className="ks-inline-form">
+                        <input
+                          type="password"
+                          minLength={8}
+                          className="ks-input"
+                          value={restorePass}
+                          onChange={(e) => setRestorePass(e.target.value)}
+                          placeholder={`输入口令恢复「${vaultMeta.meshName}」`}
+                          autoComplete="current-password"
+                        />
+                        <button
+                          type="submit"
+                          className="btn primary sm"
+                          disabled={restoring || restorePass.length < 8}
+                        >
+                          <CloudDownload size={13} strokeWidth={1.6} />
+                          <span>{restoring ? '解密中…' : '解密恢复'}</span>
+                        </button>
+                      </div>
+                      <div className="ac-vault-actions">
+                        <span className="ks-row-desc">删除云端密文不影响本机已有身份。</span>
+                        {!confirmDeleteVault ? (
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            onClick={() => setConfirmDeleteVault(true)}
+                          >
+                            <Trash size={12} strokeWidth={1.6} />
+                            <span>删除云端备份</span>
+                          </button>
+                        ) : (
+                          <div className="ks-row-control">
+                            <button
+                              type="button"
+                              className="btn ghost xs"
+                              onClick={() => setConfirmDeleteVault(false)}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="btn danger xs"
+                              disabled={deletingVault}
+                              onClick={() => void handleDeleteVault()}
+                            >
+                              <span>{deletingVault ? '删除中…' : '确认删除'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </form>
+                  )}
+                </div>
+              </CollapseRegion>
+            </div>
+          </>
+        )}
+
+        {/* 3. Folded Inline Row: Self-Host Account Server URL */}
+        <div className="ks-row column">
+          <div className="ks-inline-row" style={{ width: '100%' }}>
+            <button
+              type="button"
+              className="ks-inline-disclosure-btn"
+              aria-expanded={serverOpen}
+              onClick={() => setServerOpen((v) => !v)}
+            >
+              <ChevronRight
+                size={13}
+                strokeWidth={1.8}
+                className={`ks-collapse-chev ${serverOpen ? 'open' : ''}`}
+              />
+              <span className="ks-row-label">自托管账号服务器地址</span>
+              <span className={`ks-count-pill ${account?.serverReachable ? 'ok' : ''}`}>
+                {account?.serverReachable ? '可达' : '未连通'}
+              </span>
+            </button>
+            <span className="ks-engine-cmd" title={account?.serverUrl || serverDraft}>
+              {account?.serverUrl || serverDraft}
+            </span>
+          </div>
+
+          <CollapseRegion open={serverOpen}>
+            <div className="ks-stack" style={{ gap: 10, paddingTop: 6 }}>
+              <div className="ac-preset-row">
+                {SERVER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.url}
+                    type="button"
+                    className={`ac-preset-chip ${
+                      serverDraft.replace(/\/+$/, '') === preset.url ? 'active' : ''
+                    }`}
+                    onClick={() => void handleSaveServerUrl(preset.url)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  onClick={() => {
+                    void openExternalUrl(account?.serverUrl || serverDraft).catch((err) => {
+                      onNotify?.(`打开门户失败：${String(err)}`, 'amber');
+                    });
+                  }}
+                >
+                  <ExternalLink size={11} strokeWidth={1.6} />
+                  <span>打开门户</span>
+                </button>
+              </div>
+
+              <div className="ks-inline-form">
+                <input
+                  type="url"
+                  className="ks-input mono"
+                  value={serverDraft}
+                  onChange={(e) => setServerDraft(e.target.value)}
+                  placeholder="http://127.0.0.1:8791"
+                  aria-label="账号服务器地址"
+                />
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  disabled={savingServer}
+                  onClick={() => void handleSaveServerUrl()}
+                >
+                  <Check size={13} strokeWidth={1.7} />
+                  <span>{savingServer ? '保存中…' : '保存'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={probing}
+                  onClick={() => void handleProbeServer()}
+                >
+                  <Globe size={13} strokeWidth={1.6} />
+                  <span>{probing ? '检测中…' : '检测'}</span>
+                </button>
+              </div>
+
+              {probeInfo && (
+                <div className={`ha-banner ${probeInfo.ok ? 'ok' : 'danger'}`} role="status">
+                  <span className="ha-banner-icon" aria-hidden="true">
+                    {probeInfo.ok ? (
+                      <ShieldCheck size={14} strokeWidth={1.6} />
+                    ) : (
+                      <TriangleAlert size={14} strokeWidth={1.6} />
+                    )}
+                  </span>
+                  <span>
+                    {probeInfo.ok && probeInfo.providers
+                      ? `可达 (v${probeInfo.providers.version}) · Google OAuth：${
+                          probeInfo.providers.googleEnabled ? '已启用' : '未配置'
+                        }`
+                      : `检测失败：${probeInfo.error}`}
+                  </span>
+                </div>
+              )}
+            </div>
+          </CollapseRegion>
+        </div>
+
+        {/* 4. Folded Inline Row: Active Sessions & Linked Mesh Devices (authenticated only) */}
+        {user && (
+          <div className="ks-row column">
+            <div className="ks-inline-row" style={{ width: '100%' }}>
+              <button
+                type="button"
+                className="ks-inline-disclosure-btn"
+                aria-expanded={sessionsOpen}
+                onClick={() => setSessionsOpen((v) => !v)}
+              >
+                <ChevronRight
+                  size={13}
+                  strokeWidth={1.8}
+                  className={`ks-collapse-chev ${sessionsOpen ? 'open' : ''}`}
+                />
+                <span className="ks-row-label">活跃会话与已同步设备</span>
+                <span className="ks-count-pill">
+                  {sessions.length} 会话 · {devices.length} 设备
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn ghost xs"
+                disabled={syncingDevices}
+                onClick={() => void handleSyncDevices()}
+              >
+                <RotateCw
+                  size={11}
+                  strokeWidth={1.6}
+                  className={syncingDevices ? 'run-icon' : undefined}
+                />
+                <span>{syncingDevices ? '同步中…' : '同步本机'}</span>
+              </button>
+            </div>
+
+            <CollapseRegion open={sessionsOpen}>
+              <div className="ks-stack" style={{ gap: 8, paddingTop: 6 }}>
+                {sessions.map((s) => (
+                  <div key={s.id} className="ac-list-row">
+                    <div className="ac-list-left">
+                      <span className="ks-engine-tile">
+                        {clientIcon(s.clientType, s.deviceOs)}
+                      </span>
+                      <div className="ac-list-meta">
+                        <div className="ks-row-title-line">
+                          <span className="ks-row-label">
+                            {s.deviceName || clientLabel(s.clientType, s.deviceOs)}
+                          </span>
+                          {s.isCurrent && <span className="ha-pill ok">当前</span>}
+                        </div>
+                        <span className="ks-row-desc">
+                          {clientLabel(s.clientType, s.deviceOs)} · {formatDateTime(s.lastSeenAt)}
+                        </span>
+                      </div>
                     </div>
-                  </form>
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      disabled={revokingSessionId === s.id}
+                      onClick={() => void handleRevokeSession(s.id)}
+                    >
+                      <span>{revokingSessionId === s.id ? '吊销中…' : s.isCurrent ? '退出本机' : '吊销'}</span>
+                    </button>
+                  </div>
+                ))}
+
+                {devices.map((dev) => (
+                  <div key={dev.nodeId} className="ac-list-row">
+                    <div className="ac-list-left">
+                      <span className="ks-engine-tile">{clientIcon(dev.role, dev.os)}</span>
+                      <div className="ac-list-meta">
+                        <div className="ks-row-title-line">
+                          <span className="ks-row-label">{dev.deviceName}</span>
+                          <span className="ks-count-pill mono">{dev.role}</span>
+                        </div>
+                        <span className="ks-row-desc">
+                          {[dev.os, dev.arch].filter(Boolean).join(' / ') || 'Mesh 节点'} ·{' '}
+                          {formatDateTime(dev.lastSeenAt)}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      disabled={removingNodeId === dev.nodeId}
+                      onClick={() => void handleRemoveDevice(dev.nodeId)}
+                    >
+                      <Trash size={12} strokeWidth={1.6} />
+                      <span>{removingNodeId === dev.nodeId ? '移除中…' : '移除'}</span>
+                    </button>
+                  </div>
+                ))}
+
+                {sessions.length === 0 && devices.length === 0 && (
+                  <span className="ks-row-desc">暂无活跃会话或已同步设备记录。</span>
                 )}
               </div>
-            </div>
+            </CollapseRegion>
           </div>
-        </section>
-      )}
-    </div>
+        )}
+      </div>
+    </section>
   );
 }

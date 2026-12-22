@@ -20,6 +20,7 @@ import {
   isLongDelegatedActivityBody,
   isOpenBotTodo,
   isPendingDecisionTodo,
+  isUnreadDeliverableTodo,
   resolveCollapsedStageToggleIndicator,
   resolveRightStageExpandAction,
   resolveSmartRightStageTab,
@@ -31,6 +32,7 @@ import {
   sortBotTodos,
   summarizeBotTodos,
   summarizePlanSteps,
+  unreadDeliverablesByBotId,
   upsertScopedBotTodo,
 } from '../src/lib/subthreadLiveProgress.ts';
 
@@ -728,6 +730,7 @@ test('pending-decision todo counting, canonical pinning sort, and status filteri
     active: 5,
     closed: 2,
     pendingDecision: 2,
+    unreadDeliverable: 0,
   });
 
   // Canonical sort pins open pending-decision todos ahead of all ordinary open todos regardless of updatedAt,
@@ -1126,5 +1129,155 @@ test('structural invariants: pending-decision tab badge, quick filter, collapsed
     /sb-decision-pulse|sb-bot-live-pulse|sb-bot-halo|infinite/.test(sidebarCss),
     false,
     'sidebar-orca.css must keep Bot/decision indicators strictly static with zero infinite CSS animations',
+  );
+});
+
+test('unread deliverable inbox data layer: predicate, Bot grouping, pinning order, and deliverable filter (Spec 2B M3)', () => {
+  const makeTodo = (id, seq, status, extra = {}) => ({
+    id,
+    seq,
+    botId: 'bot-chief',
+    botHandle: '@chief',
+    botName: '研发主管',
+    threadId: 'chief-home',
+    title: `事项 ${seq}`,
+    acceptanceCriteria: '',
+    status,
+    hasPendingDecision: false,
+    deliverableUnread: false,
+    createdBy: 'bot',
+    createdAt: '2026-12-22T01:00:00Z',
+    updatedAt: '2026-12-22T01:00:00Z',
+    closedAt: null,
+    ...extra,
+  });
+
+  const pendingDec = makeTodo('t-dec', 1, 'waiting', {
+    hasPendingDecision: true,
+    updatedAt: '2026-12-22T01:00:00Z',
+  });
+  const unreadOlder = makeTodo('t-deliv-old', 2, 'done', {
+    deliverableUnread: true,
+    closedAt: '2026-12-22T02:00:00Z',
+    updatedAt: '2026-12-22T02:00:00Z',
+  });
+  const unreadNewer = makeTodo('t-deliv-new', 3, 'done', {
+    botId: 'bot-dev-lead',
+    deliverableUnread: true,
+    closedAt: '2026-12-22T03:00:00Z',
+    updatedAt: '2026-12-22T03:00:00Z',
+  });
+  const activeProg = makeTodo('t-prog', 4, 'in_progress', {
+    updatedAt: '2026-12-22T05:00:00Z',
+  });
+  const readDone = makeTodo('t-read-done', 5, 'done', {
+    deliverableUnread: false,
+    closedAt: '2026-12-22T06:00:00Z',
+    updatedAt: '2026-12-22T06:00:00Z',
+  });
+  // Open todo with stale deliverableUnread flag must NOT be treated as an unread deliverable
+  const staleOpenDeliverable = makeTodo('t-stale-open', 6, 'todo', {
+    deliverableUnread: true,
+    updatedAt: '2026-12-22T04:00:00Z',
+  });
+
+  assert.equal(isUnreadDeliverableTodo(unreadNewer), true);
+  assert.equal(isUnreadDeliverableTodo(readDone), false);
+  assert.equal(isUnreadDeliverableTodo(staleOpenDeliverable), false);
+
+  const list = [readDone, activeProg, unreadOlder, staleOpenDeliverable, unreadNewer, pendingDec];
+  const summary = summarizeBotTodos(list);
+  assert.deepEqual(summary, {
+    total: 6,
+    active: 3,
+    closed: 3,
+    pendingDecision: 1,
+    unreadDeliverable: 2,
+  });
+
+  const byBot = unreadDeliverablesByBotId(list);
+  assert.equal(byBot.get('bot-chief'), 1);
+  assert.equal(byBot.get('bot-dev-lead'), 1);
+  assert.equal(byBot.size, 2);
+
+  // Ordering: pendingDecision -> unreadDeliverable (closedAt DESC) -> active (waiting/in_progress/todo) -> read done
+  const sorted = sortBotTodos(list);
+  assert.deepEqual(
+    sorted.map((t) => t.id),
+    ['t-dec', 't-deliv-new', 't-deliv-old', 't-prog', 't-stale-open', 't-read-done'],
+  );
+
+  // `deliverable` filter returns ONLY unread completed deliverables
+  assert.deepEqual(
+    filterBotTodosByStatus(sorted, 'deliverable').map((t) => t.id),
+    ['t-deliv-new', 't-deliv-old'],
+  );
+});
+
+test('structural invariants: pinned Deliverable Card, 2000ms auto-read, TriageInbox deliverables, ChildThread retry, Disk SOUL & 3-step BotCreateModal', () => {
+  const todoPanelSrc = fs.readFileSync('src/components/BotTodoStagePanel.tsx', 'utf8');
+  assert.ok(
+    todoPanelSrc.includes('export const DELIVERABLE_AUTO_READ_DELAY_MS = 2000;') &&
+      todoPanelSrc.includes('bt-deliverable-card') &&
+      todoPanelSrc.includes('markBotTodoDeliverableRead') &&
+      todoPanelSrc.includes('wakeBotTodo') &&
+      todoPanelSrc.includes('CLOSE_GUARD_BLOCKED') &&
+      todoPanelSrc.includes('强制取消') &&
+      todoPanelSrc.includes("link.kind === 'chat_anchor'") &&
+      todoPanelSrc.includes('markingInFlightRef') &&
+      todoPanelSrc.includes('bt-assignee-select') &&
+      todoPanelSrc.includes('PackageCheck'),
+    'BotTodoStagePanel must implement pinned deliverable card, 2000ms auto-mark-read, link click mark-read, chat_anchor routing, reassign/wake, and status-preserving close guard UI',
+  );
+  assert.equal(todoPanelSrc.includes('kubai-icons'), false);
+
+  const triageSrc = fs.readFileSync('src/components/TriageInboxPopover.tsx', 'utf8');
+  assert.ok(
+    triageSrc.includes("kind === 'todo_deliverable'") &&
+      triageSrc.includes('onMarkTodoDeliverableRead') &&
+      triageSrc.includes('ipc.markBotTodoDeliverableRead') &&
+      triageSrc.includes("s === 'silent_ok'") &&
+      triageSrc.includes("s === 'skipped_precheck'") &&
+      triageSrc.includes("s === 'circuit_open'") &&
+      triageSrc.includes('PackageCheck'),
+    'TriageInboxPopover must prioritize unread todo_deliverable items, support direct IPC deliverable mark-read fallback, and normalize silent_ok/skipped_precheck/circuit_open statuses',
+  );
+
+  const childPanelSrc = fs.readFileSync('src/components/ChildThreadStagePanel.tsx', 'utf8');
+  assert.ok(
+    childPanelSrc.includes('retryDelegatedChild') &&
+      childPanelSrc.includes('原址重试') &&
+      childPanelSrc.includes("status === 'interrupted'") &&
+      childPanelSrc.includes('RotateCw'),
+    'ChildThreadStagePanel must expose in-place retry button and interrupted status pill',
+  );
+
+  const botDetailSrc = fs.readFileSync('src/components/BotDetailPane.tsx', 'utf8');
+  assert.ok(
+    botDetailSrc.includes('readBotDiskProfile') &&
+      botDetailSrc.includes('saveBotDiskProfile') &&
+      botDetailSrc.includes('configJson: JSON.stringify(nextConfig)') &&
+      botDetailSrc.includes('soulDirtyRef') &&
+      botDetailSrc.includes('autoDirtyRef') &&
+      botDetailSrc.includes('resetCircuit: true') &&
+      botDetailSrc.includes('COMMON_IANA_TIMEZONES') &&
+      botDetailSrc.includes('SOUL.md 权威人设正文'),
+    'BotDetailPane must sync authoritative disk SOUL.md & configJson, protect unsaved drafts during patrol refresh, and support circuit_open recovery',
+  );
+
+  const botCreateSrc = fs.readFileSync('src/components/BotCreateModal.tsx', 'utf8');
+  assert.ok(
+    botCreateSrc.includes('saveBotDiskProfile') &&
+      botCreateSrc.includes('configJson: JSON.stringify(finalConfig)') &&
+      botCreateSrc.includes('if (cancelled || !profile) return;') &&
+      botCreateSrc.includes('SOUL.md 权威人设正文') &&
+      botCreateSrc.includes('高级配置：权限审批、专属记忆、定时触发与工作区工具'),
+    'BotCreateModal must slim first screen to 3 steps, edit single SOUL.md with cleanup guard & configJson sync, and fold advanced controls',
+  );
+
+  const templatesSrc = fs.readFileSync('src/data/botTemplates.ts', 'utf8');
+  assert.ok(
+    templatesSrc.includes('resolution_summary') && templatesSrc.includes('keel://todo/<seq>'),
+    'Supervisor bot template must mandate resolution_summary deliverable writing and concise closing links',
   );
 });

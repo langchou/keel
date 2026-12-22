@@ -18,6 +18,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  RotateCw,
   Send,
   Server,
   Wrench,
@@ -69,6 +70,7 @@ interface ChildThreadStagePanelProps {
   onSendMessage: (childThreadId: string, text: string) => Promise<void>;
   onReplyQuestion: (childThreadId: string, questionId: string, answer: string) => Promise<void>;
   onCancelChild: (childThreadId: string) => void;
+  onRetryChild?: (childThreadId: string) => Promise<void> | void;
   onStopAllChildren: () => void;
   onOpenFile: (localPath: string) => void;
   onOpenDelegateModal: () => void;
@@ -147,6 +149,14 @@ function ChildStatusPill({
       </span>
     );
   }
+  if (status === 'interrupted') {
+    return (
+      <span className={`del-status-pill failed ${compact ? 'compact' : ''}`}>
+        <CircleAlert size={11} strokeWidth={1.7} />
+        <span>已中断</span>
+      </span>
+    );
+  }
   if (status === 'failed') {
     return (
       <span className={`del-status-pill failed ${compact ? 'compact' : ''}`}>
@@ -169,6 +179,8 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
   onOpenInMain,
   onReplyQuestion,
   onCancelChild,
+  onRetryChild,
+  retrying,
 }: {
   child: ProjectRun;
   linkedCard?: DelegationCardItem;
@@ -176,6 +188,8 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
   onOpenInMain: (childThreadId: string) => void;
   onReplyQuestion: (childThreadId: string, questionId: string, answer: string) => Promise<void>;
   onCancelChild: (childThreadId: string) => void;
+  onRetryChild: (childThreadId: string) => void | Promise<void>;
+  retrying?: boolean;
 }) {
   const snap = useThreadStreamSnapshot(child.id);
   const [replyDraft, setReplyDraft] = usePersistedDraftText(`subthread-q:${child.id}`);
@@ -186,6 +200,10 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
   const isWaitingReply = meta.status === 'waiting_reply';
   const effectiveStatus = !isWaitingReply && snap ? 'running' : meta.status;
   const isActiveRun = effectiveStatus === 'running' || effectiveStatus === 'waiting_reply';
+  const canRetryInPlace =
+    effectiveStatus === 'failed' ||
+    effectiveStatus === 'interrupted' ||
+    effectiveStatus === 'cancelled';
   const hasDiff = meta.add > 0 || meta.del > 0;
 
   const pendingQ = child.pendingQuestion ?? null;
@@ -418,6 +436,22 @@ const SubthreadOverviewCard = React.memo(function SubthreadOverviewCard({
             <ArrowUpRight size={12} strokeWidth={1.6} />
             <span>主视图</span>
           </button>
+          {canRetryInPlace && (
+            <button
+              type="button"
+              className="btn ghost xs"
+              disabled={retrying}
+              title="在原 Worktree 原址重试该子任务（连续 3 次失败后熔断）"
+              onClick={() => onRetryChild(child.id)}
+            >
+              {retrying ? (
+                <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
+              ) : (
+                <RotateCw size={12} strokeWidth={1.65} />
+              )}
+              <span>{retrying ? '重试中' : '原址重试'}</span>
+            </button>
+          )}
           {isActiveRun && (
             <button
               type="button"
@@ -528,6 +562,7 @@ export function ChildThreadStagePanel({
   onSendMessage,
   onReplyQuestion,
   onCancelChild,
+  onRetryChild,
   onStopAllChildren,
   onOpenFile,
   onOpenDelegateModal,
@@ -543,6 +578,10 @@ export function ChildThreadStagePanel({
   );
   const [sending, setSending] = useState(false);
   const [replyBusy, setReplyBusy] = useState(false);
+  const [retryingChildId, setRetryingChildId] = useState<string | null>(null);
+  const [retryFeedback, setRetryFeedback] = useState<{ childId: string; message: string } | null>(
+    null,
+  );
   const overviewRailId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const railToggleBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -814,7 +853,9 @@ export function ChildThreadStagePanel({
       if (m.status === 'running') running += 1;
       else if (m.status === 'waiting_reply') waiting += 1;
       else if (m.status === 'done') done += 1;
-      else if (m.status === 'failed' || m.status === 'cancelled') failed += 1;
+      else if (m.status === 'failed' || m.status === 'interrupted' || m.status === 'cancelled') {
+        failed += 1;
+      }
       totalAdd += m.add;
       totalDel += m.del;
     }
@@ -829,6 +870,34 @@ export function ChildThreadStagePanel({
       totalDel,
     };
   }, [childThreads, cardByChildId]);
+
+  const retryingChildIdRef = useRef<string | null>(retryingChildId);
+  retryingChildIdRef.current = retryingChildId;
+
+  const handleRetryChild = useCallback(
+    async (childThreadId: string) => {
+      if (retryingChildIdRef.current === childThreadId) return;
+      retryingChildIdRef.current = childThreadId;
+      setRetryingChildId(childThreadId);
+      setRetryFeedback(null);
+      try {
+        if (onRetryChild) {
+          await onRetryChild(childThreadId);
+        } else {
+          await ipc.retryDelegatedChild(childThreadId);
+        }
+      } catch (err) {
+        const msg = String(err).replace(/^Error:\s*/, '').trim() || '原址重试失败';
+        setRetryFeedback({ childId: childThreadId, message: msg });
+      } finally {
+        if (retryingChildIdRef.current === childThreadId) {
+          retryingChildIdRef.current = null;
+        }
+        setRetryingChildId((cur) => (cur === childThreadId ? null : cur));
+      }
+    },
+    [onRetryChild],
+  );
 
   if (childThreads.length === 0) {
     return (
@@ -873,6 +942,12 @@ export function ChildThreadStagePanel({
     : isRunning
     ? 'running'
     : activeMeta?.status ?? 'done';
+  const canRetrySelectedChild =
+    Boolean(selectedChild) &&
+    (effectiveChildStatus === 'failed' ||
+      effectiveChildStatus === 'interrupted' ||
+      effectiveChildStatus === 'cancelled');
+
   const hasChildDiff = Boolean(activeMeta && (activeMeta.add > 0 || activeMeta.del > 0));
   const canOpenDiff = Boolean(
     selectedChild &&
@@ -1120,6 +1195,12 @@ export function ChildThreadStagePanel({
               </div>
 
               <div className="subthread-overview-list">
+                {retryFeedback && (
+                  <div className="bt-inline-alert" role="alert">
+                    <CircleAlert size={13} strokeWidth={1.7} />
+                    <span>{retryFeedback.message}</span>
+                  </div>
+                )}
                 {childThreads.map((ct) => (
                   <SubthreadOverviewCard
                     key={ct.id}
@@ -1129,6 +1210,8 @@ export function ChildThreadStagePanel({
                     onOpenInMain={onOpenInMain}
                     onReplyQuestion={onReplyQuestion}
                     onCancelChild={onCancelChild}
+                    onRetryChild={handleRetryChild}
+                    retrying={retryingChildId === ct.id}
                   />
                 ))}
               </div>
@@ -1199,6 +1282,22 @@ export function ChildThreadStagePanel({
                       <ArrowUpRight size={12} strokeWidth={1.6} />
                       <span>主视图打开</span>
                     </button>
+                    {canRetrySelectedChild && selectedChild && (
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        disabled={retryingChildId === selectedChild.id}
+                        title="在原 Worktree 原址重试该子任务（连续 3 次失败后熔断）"
+                        onClick={() => void handleRetryChild(selectedChild.id)}
+                      >
+                        {retryingChildId === selectedChild.id ? (
+                          <LoaderCircle size={12} strokeWidth={1.7} className="run-icon" />
+                        ) : (
+                          <RotateCw size={12} strokeWidth={1.65} />
+                        )}
+                        <span>{retryingChildId === selectedChild.id ? '重试中' : '原址重试'}</span>
+                      </button>
+                    )}
                     {isActiveRun && (
                       <button
                         type="button"
@@ -1289,6 +1388,12 @@ export function ChildThreadStagePanel({
               </div>
 
               <div className="subthread-feed" ref={feedRef}>
+                {retryFeedback && selectedChild && retryFeedback.childId === selectedChild.id && (
+                  <div className="bt-inline-alert" role="alert">
+                    <CircleAlert size={13} strokeWidth={1.7} />
+                    <span>{retryFeedback.message}</span>
+                  </div>
+                )}
                 {selectedChild.stream.length === 0 && !isRunning && (
                   <div className="subthread-feed-empty">子任务已创建，正在等待首条消息…</div>
                 )}

@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   Bell,
   BellOff,
+  Check,
+  CheckCheck,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
@@ -12,11 +14,18 @@ import {
   CircleDot,
   CircleStop,
   Clock,
+  ExternalLink,
+  FileCode2,
+  FileDiff,
+  FileText,
+  GitCommitHorizontal,
   GitFork,
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquare,
+  PackageCheck,
   Plus,
+  Tag,
   Trash,
   UserRound,
   X,
@@ -28,7 +37,9 @@ import {
   filterTodosByBotScope,
   isLightweightTodoActivity,
   isLongDelegatedActivityBody,
+  isOpenBotTodo,
   isPendingDecisionTodo,
+  isUnreadDeliverableTodo,
   resolveTodoActorMonogram,
   sortBotTodos,
   summarizeBotTodos,
@@ -37,6 +48,7 @@ import {
 } from '../lib/subthreadLiveProgress';
 import type {
   BotTodoActivity,
+  BotTodoDeliverableLink,
   BotTodoDetail,
   BotTodoRecord,
   BotTodoStatus,
@@ -44,6 +56,8 @@ import type {
   SharedBotRecord,
   StructuredQuestionAnswer,
 } from '../types/ipc';
+
+export const DELIVERABLE_AUTO_READ_DELAY_MS = 2000;
 import { AskQuestionsCard } from './AskQuestionsCard';
 import { EntityMonogram } from './EntityMonogram';
 import { MarkdownContent } from './MarkdownContent';
@@ -187,10 +201,20 @@ function formatActivityActionHeadline(act: BotTodoActivity): React.ReactNode {
   }
 }
 
+function DeliverableLinkIcon({ kind, size = 12 }: { kind: string; size?: number }) {
+  if (kind === 'spec') return <FileText size={size} strokeWidth={1.7} />;
+  if (kind === 'file') return <FileCode2 size={size} strokeWidth={1.7} />;
+  if (kind === 'diff') return <FileDiff size={size} strokeWidth={1.7} />;
+  if (kind === 'commit') return <GitCommitHorizontal size={size} strokeWidth={1.7} />;
+  if (kind === 'release') return <Tag size={size} strokeWidth={1.7} />;
+  return <ExternalLink size={size} strokeWidth={1.7} />;
+}
+
 function subtaskStatusLabel(status: string): string {
   if (status === 'running') return '执行中';
   if (status === 'waiting_reply') return '待回复';
   if (status === 'done') return '已完成';
+  if (status === 'interrupted') return '已中断';
   if (status === 'failed') return '需关注';
   if (status === 'cancelled') return '已取消';
   return status;
@@ -466,11 +490,22 @@ export function BotTodoStagePanel({
   const [creating, setCreating] = useState(false);
   const createIme = useImeGuard();
 
-  // Status dropdown & delete confirmation
+  // Status dropdown, close guard, deliverable read & delete confirmation
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [closeGuardState, setCloseGuardState] = useState<{
+    targetStatus: 'done' | 'cancelled';
+    message: string;
+  } | null>(null);
+  const [deliverableExpanded, setDeliverableExpanded] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [reassigning, setReassigning] = useState(false);
+  const [wakingTodo, setWakingTodo] = useState(false);
   const statusMenuRef = useRef<HTMLDivElement | null>(null);
+  const markedDeliverableIdsRef = useRef<Set<string>>(new Set());
+  const markingInFlightRef = useRef<Set<string>>(new Set());
 
   // Bottom comment input
   const [commentDraft, setCommentDraft] = useState('');
@@ -553,6 +588,8 @@ export function BotTodoStagePanel({
     if (refChanged) {
       setStatusMenuOpen(false);
       setConfirmDelete(false);
+      setCloseGuardState(null);
+      setDeliverableExpanded(false);
     }
     if (!selectedTodoRef) {
       detailFetchSeqRef.current += 1;
@@ -616,6 +653,159 @@ export function BotTodoStagePanel({
   const activeCount = scopedCounts.active;
   const closedCount = scopedCounts.closed;
   const pendingDecisionCount = scopedCounts.pendingDecision;
+  const unreadDeliverableCount = scopedCounts.unreadDeliverable;
+
+  useEffect(() => {
+    if (statusFilter === 'deliverable' && unreadDeliverableCount === 0) {
+      setStatusFilter('all');
+    }
+  }, [statusFilter, unreadDeliverableCount]);
+
+  // Keep markedDeliverableIdsRef in sync if a closed todo receives a fresh unread delivery
+  useEffect(() => {
+    const t = detail?.todo;
+    if (t && t.deliverableUnread && !markingInFlightRef.current.has(t.id)) {
+      markedDeliverableIdsRef.current.delete(t.id);
+    }
+  }, [detail?.todo?.id, detail?.todo?.updatedAt, detail?.todo?.deliverableUnread]);
+
+  const markCurrentDeliverableRead = useCallback(
+    async (todoId: string) => {
+      if (!todoId || markedDeliverableIdsRef.current.has(todoId)) return;
+      markedDeliverableIdsRef.current.add(todoId);
+      markingInFlightRef.current.add(todoId);
+      setMarkingRead(true);
+      try {
+        await ipc.markBotTodoDeliverableRead(todoId);
+        setDetail((prev) =>
+          prev && prev.todo.id === todoId
+            ? { ...prev, todo: { ...prev.todo, deliverableUnread: false } }
+            : prev,
+        );
+        onTodosChanged?.();
+        void fetchList();
+      } catch {
+        markedDeliverableIdsRef.current.delete(todoId);
+      } finally {
+        markingInFlightRef.current.delete(todoId);
+        setMarkingRead(false);
+      }
+    },
+    [fetchList, onTodosChanged],
+  );
+
+  // Auto-mark unread deliverable read after continuous >= 2000ms viewing in detail view
+  // (the pinned Deliverable Card stays permanently visible after read).
+  useEffect(() => {
+    const t = detail?.todo;
+    if (!selectedTodoRef || !t || !isUnreadDeliverableTodo(t)) return;
+    if (markedDeliverableIdsRef.current.has(t.id)) return;
+    const targetId = t.id;
+    const timer = window.setTimeout(() => {
+      void markCurrentDeliverableRead(targetId);
+    }, DELIVERABLE_AUTO_READ_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    selectedTodoRef,
+    detail?.todo?.id,
+    detail?.todo?.status,
+    detail?.todo?.deliverableUnread,
+    markCurrentDeliverableRead,
+  ]);
+
+  const handleMarkAllDeliverablesRead = useCallback(async () => {
+    if (markingAllRead || unreadDeliverableCount === 0) return;
+    setMarkingAllRead(true);
+    try {
+      const targetBot = effectiveBotScope === 'current_bot' ? botId ?? undefined : undefined;
+      const res = await ipc.markBotTodoDeliverableRead('all', targetBot);
+      onTodosChanged?.();
+      void fetchList();
+      if (res.updatedCount > 0) {
+        onNotify?.(`已将 ${res.updatedCount} 项交付标为已阅`, 'emerald');
+      }
+    } catch (err) {
+      onNotify?.(`批量标为已阅失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }, [botId, effectiveBotScope, fetchList, markingAllRead, onNotify, onTodosChanged, unreadDeliverableCount]);
+
+  const handleDeliverableLinkClick = useCallback(
+    (todoId: string, todoThreadId: string, unread: boolean, link: BotTodoDeliverableLink) => {
+      if (unread) {
+        void markCurrentDeliverableRead(todoId);
+      }
+      if (link.kind === 'chat_anchor') {
+        if (todoThreadId) {
+          onOpenThread?.(todoThreadId);
+        }
+        return;
+      }
+      if (link.kind === 'spec' || link.kind === 'file') {
+        onOpenFile?.(link.target);
+        return;
+      }
+      if (link.kind === 'diff') {
+        onOpenSubtask?.(link.childThreadId || link.target);
+        return;
+      }
+      if (link.kind === 'release' || link.kind === 'url') {
+        onOpenUrl?.(link.target);
+        return;
+      }
+      if (link.kind === 'commit') {
+        if (/^https?:\/\//i.test(link.target)) {
+          onOpenUrl?.(link.target);
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(link.target).then(
+            () => onNotify?.(`已复制 Commit ${link.target.slice(0, 7)}`, 'emerald'),
+            () => onNotify?.(`Commit: ${link.target}`, 'emerald'),
+          );
+        } else {
+          onNotify?.(`Commit: ${link.target}`, 'emerald');
+        }
+        return;
+      }
+      if (/^https?:\/\//i.test(link.target)) {
+        onOpenUrl?.(link.target);
+      }
+    },
+    [markCurrentDeliverableRead, onNotify, onOpenFile, onOpenSubtask, onOpenThread, onOpenUrl],
+  );
+
+  const handleReassignBot = async (nextBotId: string) => {
+    if (!detail || reassigning || !nextBotId || nextBotId === detail.todo.botId) return;
+    setReassigning(true);
+    try {
+      const updated = await ipc.updateBotTodo({
+        todoRef: detail.todo.id,
+        assigneeBotId: nextBotId,
+        expectedVersion: detail.todo.version,
+      });
+      setDetail(updated);
+      onTodosChanged?.();
+      void fetchList();
+      onNotify?.(`已转派给 ${updated.todo.botName} 并发送唤醒通知`, 'emerald');
+    } catch (err) {
+      onNotify?.(`转派失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+    } finally {
+      setReassigning(false);
+    }
+  };
+
+  const handleWakeTodo = async () => {
+    if (!detail || wakingTodo) return;
+    setWakingTodo(true);
+    try {
+      await ipc.wakeBotTodo(detail.todo.id);
+      onNotify?.(`已唤醒 ${detail.todo.botName} 跟进事项 #${detail.todo.seq}`, 'emerald');
+    } catch (err) {
+      onNotify?.(`唤醒失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+    } finally {
+      setWakingTodo(false);
+    }
+  };
 
   // Compute `1 / N` navigation list & index respecting active filter (e.g. `待拍板`),
   // gracefully falling back to `scopedTodos` when viewing a todo outside the active filter.
@@ -645,21 +835,32 @@ export function BotTodoStagePanel({
     [navIndex, navTodos, onSelectTodo],
   );
 
-  const handleStatusChange = async (nextStatus: BotTodoStatus) => {
+  const handleStatusChange = async (nextStatus: BotTodoStatus, forceReason?: string) => {
     if (!detail || updatingStatus) return;
     setStatusMenuOpen(false);
-    if (nextStatus === detail.todo.status) return;
+    if (nextStatus === detail.todo.status && !forceReason) return;
     setUpdatingStatus(true);
+    setCloseGuardState(null);
     try {
       const updated = await ipc.updateBotTodo({
         todoRef: detail.todo.id,
         status: nextStatus,
+        forceReason,
+        expectedVersion: detail.todo.version,
       });
       setDetail(updated);
       onTodosChanged?.();
       void fetchList();
     } catch (err) {
-      onNotify?.(`更新事项状态失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
+      const msg = String(err).replace(/^Error:\s*/, '');
+      if (msg.includes('CLOSE_GUARD_BLOCKED')) {
+        setCloseGuardState({
+          targetStatus: nextStatus === 'cancelled' ? 'cancelled' : 'done',
+          message: msg,
+        });
+      } else {
+        onNotify?.(`更新事项状态失败：${msg}`, 'amber');
+      }
     } finally {
       setUpdatingStatus(false);
     }
@@ -797,6 +998,16 @@ export function BotTodoStagePanel({
     const activeQuestionSet = detail?.activeQuestionSet ?? null;
     const hasPendingCard = Boolean(activeQuestionSet && activeQuestionSet.status === 'pending');
     const statusMeta = todo ? getBotTodoStatusMeta(todo.status) : null;
+    const deliverableSummary =
+      todo?.deliverable?.summaryMarkdown?.trim() || todo?.resolutionSummary?.trim() || '';
+    const deliverableLinks = todo?.deliverable?.links ?? [];
+    const showDeliverableCard = Boolean(
+      todo && todo.status === 'done' && (deliverableSummary || deliverableLinks.length > 0),
+    );
+    const isDeliverableUnread = Boolean(todo && isUnreadDeliverableTodo(todo));
+    const isLongDeliverableSummary =
+      deliverableSummary.length > 220 || deliverableSummary.split('\n').length > 4;
+    const assignableBots = bots && bots.length > 0 ? bots : [];
 
     return (
       <div className={`bt-stage ${embeddedInBotDetail ? 'is-embedded' : ''}`}>
@@ -900,16 +1111,167 @@ export function BotTodoStagePanel({
                     </span>
                   )}
 
+                  {isDeliverableUnread && (
+                    <span className="bt-deliverable-badge">
+                      <PackageCheck size={11} strokeWidth={1.8} />
+                      <span>新交付</span>
+                    </span>
+                  )}
+
                   <span className="bt-detail-submeta">
                     事项 {todo.seq} · {todo.threadTitle || '主聊天'} · {formatClockTime(todo.createdAt)}
                   </span>
                 </div>
               </div>
 
+              {closeGuardState && (
+                <div className="bt-close-guard-banner" role="alert">
+                  <div className="bt-close-guard-copy">
+                    <CircleAlert size={14} strokeWidth={1.8} />
+                    <span>{closeGuardState.message.replace(/^CLOSE_GUARD_BLOCKED:\s*/, '')}</span>
+                  </div>
+                  <div className="bt-close-guard-actions">
+                    <button
+                      type="button"
+                      className="btn secondary xs"
+                      disabled={updatingStatus}
+                      onClick={() =>
+                        void handleStatusChange(
+                          closeGuardState.targetStatus,
+                          closeGuardState.targetStatus === 'cancelled'
+                            ? '用户手动强制取消'
+                            : '用户手动强制结单',
+                        )
+                      }
+                    >
+                      {closeGuardState.targetStatus === 'cancelled' ? '强制取消' : '强制结单'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      onClick={() => setCloseGuardState(null)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Permanently Pinned Final Deliverable Summary Card (Spec 2B M3) */}
+              {showDeliverableCard && (
+                <section
+                  className={`bt-deliverable-card ${isDeliverableUnread ? 'is-unread' : 'is-read'}`}
+                  aria-label="最终交付摘要"
+                >
+                  <div className="bt-deliverable-head">
+                    <div className="bt-deliverable-title-wrap">
+                      <PackageCheck size={14} strokeWidth={1.8} className="bt-ico-teal" />
+                      <span className="bt-deliverable-title">最终交付摘要</span>
+                      {isDeliverableUnread && (
+                        <span className="bt-deliverable-badge compact">待查阅</span>
+                      )}
+                      {todo.deliverable?.deliveredAt && (
+                        <span className="bt-deliverable-time mono">
+                          {formatClockTime(todo.deliverable.deliveredAt)}
+                        </span>
+                      )}
+                    </div>
+
+                    {isDeliverableUnread && (
+                      <button
+                        type="button"
+                        className="bt-deliverable-read-btn"
+                        disabled={markingRead}
+                        onClick={() => void markCurrentDeliverableRead(todo.id)}
+                      >
+                        <Check size={11} strokeWidth={1.9} />
+                        <span>{markingRead ? '标记中…' : '标记已阅'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {deliverableSummary && (
+                    <div
+                      className={`bt-deliverable-body ${
+                        isLongDeliverableSummary && !deliverableExpanded ? 'is-clamped' : ''
+                      }`}
+                    >
+                      <MarkdownContent
+                        text={deliverableSummary}
+                        className="bt-act-md"
+                        onOpenFile={
+                          onOpenFile
+                            ? (localPath) => {
+                                if (isDeliverableUnread) {
+                                  void markCurrentDeliverableRead(todo.id);
+                                }
+                                onOpenFile(localPath);
+                              }
+                            : undefined
+                        }
+                        onOpenUrl={
+                          onOpenUrl
+                            ? (url) => {
+                                if (isDeliverableUnread) {
+                                  void markCurrentDeliverableRead(todo.id);
+                                }
+                                onOpenUrl(url);
+                              }
+                            : undefined
+                        }
+                        onOpenTodo={(ref) => {
+                          if (isDeliverableUnread) {
+                            void markCurrentDeliverableRead(todo.id);
+                          }
+                          onSelectTodo(ref);
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {isLongDeliverableSummary && (
+                    <button
+                      type="button"
+                      className="bt-act-expand-btn bt-deliverable-expand"
+                      aria-expanded={deliverableExpanded}
+                      onClick={() => setDeliverableExpanded((v) => !v)}
+                    >
+                      {deliverableExpanded ? '收起交付摘要' : '展开完整交付摘要'}
+                    </button>
+                  )}
+
+                  {deliverableLinks.length > 0 && (
+                    <div className="bt-deliverable-links" role="list" aria-label="交付直达链接">
+                      {deliverableLinks.map((link, idx) => (
+                        <button
+                          key={`${link.kind}-${link.target}-${idx}`}
+                          type="button"
+                          role="listitem"
+                          className={`bt-deliverable-link kind-${link.kind}`}
+                          title={link.target}
+                          onClick={() =>
+                            handleDeliverableLinkClick(
+                              todo.id,
+                              todo.threadId,
+                              isDeliverableUnread,
+                              link,
+                            )
+                          }
+                        >
+                          <DeliverableLinkIcon kind={link.kind} size={11} />
+                          <span className="bt-deliverable-link-label">{link.label}</span>
+                          <ArrowUpRight size={10} strokeWidth={1.7} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {/* Compact 2-Column Metadata Grid (Orca Style) */}
               <div className="bt-meta-grid">
                 <div className="bt-meta-label">负责人</div>
-                <div className="bt-meta-value">
+                <div className="bt-meta-value bt-assignee-row">
                   <span className="bt-assignee-chip">
                     <TodoActorAvatar
                       actorKind="bot"
@@ -921,11 +1283,53 @@ export function BotTodoStagePanel({
                       bots={bots}
                       size={20}
                     />
-                    <span className="bt-assignee-name">{todo.botName}</span>
-                    {todo.botHandle && (
-                      <span className="bt-assignee-handle mono">{todo.botHandle}</span>
+                    {assignableBots.length > 0 ? (
+                      <select
+                        className="bt-assignee-select"
+                        aria-label="转派负责人 Bot"
+                        value={
+                          assignableBots.some((b) => b.id === todo.botId) ? todo.botId : ''
+                        }
+                        disabled={reassigning}
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            void handleReassignBot(e.target.value);
+                          }
+                        }}
+                      >
+                        {!assignableBots.some((b) => b.id === todo.botId) && (
+                          <option value="">
+                            {todo.botName} {todo.botHandle ? `(${todo.botHandle})` : ''}
+                          </option>
+                        )}
+                        {assignableBots.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} ({b.handle})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <>
+                        <span className="bt-assignee-name">{todo.botName}</span>
+                        {todo.botHandle && (
+                          <span className="bt-assignee-handle mono">{todo.botHandle}</span>
+                        )}
+                      </>
                     )}
                   </span>
+
+                  {isOpenBotTodo(todo) && (
+                    <button
+                      type="button"
+                      className="bt-wake-btn"
+                      disabled={wakingTodo}
+                      title={`唤醒 ${todo.botName} 立即跟进事项 #${todo.seq}`}
+                      onClick={() => void handleWakeTodo()}
+                    >
+                      <Bell size={11} strokeWidth={1.75} />
+                      <span>{wakingTodo ? '唤醒中…' : '唤醒跟进'}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="bt-meta-label">聊天</div>
@@ -1154,6 +1558,22 @@ export function BotTodoStagePanel({
             <span>待拍板</span>
             <span className="bt-filter-decision-count mono">{pendingDecisionCount}</span>
           </button>
+          {unreadDeliverableCount > 0 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === 'deliverable'}
+              className={`bt-filter-pill bt-filter-pill-deliverable has-unread ${
+                statusFilter === 'deliverable' ? 'active' : ''
+              }`}
+              title={`${unreadDeliverableCount} 项已完成交付待查阅`}
+              onClick={() => setStatusFilter('deliverable')}
+            >
+              <PackageCheck size={11} strokeWidth={1.85} />
+              <span>待查阅</span>
+              <span className="bt-filter-deliverable-count mono">{unreadDeliverableCount}</span>
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -1174,23 +1594,37 @@ export function BotTodoStagePanel({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn ghost xs bt-new-btn"
-          onClick={() => setCreateOpen((v) => !v)}
-        >
-          {createOpen ? (
-            <>
-              <X size={12} strokeWidth={1.7} />
-              <span>收起</span>
-            </>
-          ) : (
-            <>
-              <Plus size={12} strokeWidth={1.7} />
-              <span>新建</span>
-            </>
+        <div className="bt-list-head-actions">
+          {unreadDeliverableCount > 0 && (
+            <button
+              type="button"
+              className="btn ghost xs bt-mark-all-read-btn"
+              disabled={markingAllRead}
+              title="将当前列表中全部待查阅交付标为已阅"
+              onClick={() => void handleMarkAllDeliverablesRead()}
+            >
+              <CheckCheck size={12} strokeWidth={1.7} />
+              <span>{markingAllRead ? '处理中…' : '全部标为已阅'}</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            className="btn ghost xs bt-new-btn"
+            onClick={() => setCreateOpen((v) => !v)}
+          >
+            {createOpen ? (
+              <>
+                <X size={12} strokeWidth={1.7} />
+                <span>收起</span>
+              </>
+            ) : (
+              <>
+                <Plus size={12} strokeWidth={1.7} />
+                <span>新建</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {globalScope && botId && (
@@ -1315,20 +1749,31 @@ export function BotTodoStagePanel({
           filteredTodos.map((item) => {
             const meta = getBotTodoStatusMeta(item.status);
             const hasPending = isPendingDecisionTodo(item);
+            const hasUnreadDeliverable = isUnreadDeliverableTodo(item);
             return (
               <button
                 key={item.id}
                 type="button"
-                className={`bt-list-row ${hasPending ? 'has-decision' : ''}`}
+                className={`bt-list-row ${hasPending ? 'has-decision' : ''} ${
+                  hasUnreadDeliverable ? 'has-deliverable' : ''
+                }`}
                 onClick={() => onSelectTodo(String(item.seq))}
               >
                 <span className="bt-list-row-ico">
-                  <StatusIcon status={item.status} size={14} />
+                  {hasUnreadDeliverable ? (
+                    <PackageCheck size={14} strokeWidth={1.85} className="bt-ico-teal" />
+                  ) : (
+                    <StatusIcon status={item.status} size={14} />
+                  )}
                 </span>
                 <div className="bt-list-row-body">
                   <div className="bt-list-row-top">
                     <span className="bt-list-row-seq mono">#{item.seq}</span>
-                    <span className="bt-list-row-title">{item.title}</span>
+                    <span
+                      className={`bt-list-row-title ${hasUnreadDeliverable ? 'is-unread' : ''}`}
+                    >
+                      {item.title}
+                    </span>
                   </div>
                   <div className="bt-list-row-meta">
                     {!embeddedInBotDetail && (item.botName || item.botHandle) && (
@@ -1354,6 +1799,9 @@ export function BotTodoStagePanel({
                     <span className={`bt-list-status tone-${meta.tone}`}>{meta.label}</span>
                     {hasPending && (
                       <span className="bt-decision-badge compact">待拍板</span>
+                    )}
+                    {hasUnreadDeliverable && (
+                      <span className="bt-deliverable-badge compact">新交付</span>
                     )}
                     {item.linkedSubtasks && item.linkedSubtasks.length > 0 && (
                       <span className="bt-list-subcount mono">

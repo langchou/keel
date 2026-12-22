@@ -2,20 +2,21 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   ArrowLeft,
   ArrowLeftRight,
-  BotMessageSquare,
+  ChevronDown,
   Clock,
   Copy,
+  Download,
   FileDiff,
   FolderOpen,
-  FolderPlus,
   Forward,
   GitFork,
   LoaderCircle,
   Lock,
-  MessageCircleQuestion,
+  PanelBottom,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Pin,
   Play,
   Plus,
   Server,
@@ -36,6 +37,7 @@ import { Composer, type ComposerHandle } from './components/Composer';
 import { HomeView } from './components/HomeView';
 import { DesktopConsentGuard } from './components/DesktopConsentGuard';
 import { EngineHandoffBanner } from './components/EngineHandoffBanner';
+import { EntityMonogram } from './components/EntityMonogram';
 import {
   ExtensionConsentModal,
   ExtensionOriginApprovalModal,
@@ -67,7 +69,6 @@ import {
   MessageAttachmentsRow,
 } from './components/PromptAttachments';
 import {
-  QueuedFloatingPill,
   QueuedMessagesFeed,
   describeBatchBlockReason,
 } from './components/QueuedMessagesFeed';
@@ -126,10 +127,9 @@ import { UnifiedBotsView } from './components/UnifiedBotsView';
 import { BUNDLED_CHANGELOG_MD } from './data/bundledChangelog';
 import {
   ENGINE_META,
-  EngineLogo,
-  KeelBrandMark,
   SessionTitle,
 } from './components/VendorLogo';
+import { useImeGuard } from './lib/ime';
 import { extractBotPurpose, parseBotOrcaConfig } from './data/botTemplates';
 import {
   VirtualizedStreamList,
@@ -187,7 +187,6 @@ import {
   findStandaloneChatBot,
   findThreadBoundBot,
   inferLastAssistantEngine,
-  resolveBotChatHeaderDisplay,
   resolveBotChatInitialEngine,
   resolvePromptTurnRouting,
   updateSelectionForConfigChange,
@@ -637,7 +636,7 @@ export default function App() {
   const [mobileSideOpen, setMobileSideOpen] = useState(false);
   const [isNarrow, setIsNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 1020 : false));
   const [stageWidth, setStageWidth] = useState<string>(() => readSavedStageWidth(46));
-  const [sidebarWidth, setSidebarWidth] = useState<string>(() => readSavedSidebarWidth(244));
+  const [sidebarWidth, setSidebarWidth] = useState<string>(() => readSavedSidebarWidth(252));
   const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>({});
   const [stageOpen, setStageOpen] = useState(() => Boolean(urlDeepLink.stage));
   const [stageFull, setStageFull] = useState(false);
@@ -740,7 +739,7 @@ export default function App() {
   const [steerStatusesByThread, setSteerStatusesByThread] = useState<
     Record<string, Record<string, AcpSteerStatusEvent>>
   >({});
-  const [isQueueFeedVisible, setIsQueueFeedVisible] = useState<boolean>(true);
+  const [headMenuOpen, setHeadMenuOpen] = useState<boolean>(false);
   const [composerModPreview, setComposerModPreview] = useState<{
     active: boolean;
     actionLabel: string;
@@ -4408,13 +4407,31 @@ export default function App() {
   };
 
   const openSettingsView = useCallback((tab?: SettingsTab, targetEngine?: EngineId | null) => {
+    if (!targetEngine) {
+      if (tab === 'bots' || tab === 'bot') {
+        setSettingsTargetEngine(null);
+        setMainView('bots');
+        return;
+      }
+      if (
+        tab === 'mesh' ||
+        tab === 'mobile' ||
+        tab === 'remote' ||
+        tab === 'remote-security' ||
+        tab === 'storage'
+      ) {
+        setSettingsTargetEngine(null);
+        setMainView('mesh');
+        return;
+      }
+    }
     if (targetEngine !== undefined) {
       setSettingsTargetEngine(targetEngine);
-    } else if (tab && tab !== 'providers') {
+    } else if (tab && tab !== 'providers' && tab !== 'engines') {
       setSettingsTargetEngine(null);
     }
     if (targetEngine) {
-      setSettingsTab('providers');
+      setSettingsTab('engines');
     } else if (tab) {
       setSettingsTab(tab);
     }
@@ -7759,28 +7776,16 @@ export default function App() {
       { label: '新对话', hint: newChatHint, run: () => { setCmdOpen(false); startNewChat(GLOBAL_SPACE_ID); } },
       { label: '在此新开对话', hint: '', run: () => { setCmdOpen(false); startNewChat(); } },
       { label: '打开本地项目', hint: '', run: () => { setCmdOpen(false); setRepoModalOpen(true); } },
-      { label: '共享 BOTs', hint: 'Mesh', run: () => { setCmdOpen(false); setMainView('bots'); } },
-      { label: '设备网格与组网治理', hint: 'Mesh', run: () => { setCmdOpen(false); setMainView('mesh'); } },
-      { label: '智能体', hint: '', run: () => { setCmdOpen(false); setMainView('agents'); } },
+      { label: 'Bots 工作台', hint: 'Bots / 智能体', run: () => { setCmdOpen(false); setMainView('bots'); } },
+      { label: 'Keel Connect (设备网格与远控安全)', hint: 'Mesh / SSH', run: () => { setCmdOpen(false); setMainView('mesh'); } },
       { label: '扩展与接入', hint: '', run: () => { setCmdOpen(false); setMainView('extensions'); } },
       { label: '设置', hint: windowChrome.modKey === '⌘' ? '⌘,' : 'Ctrl+,', run: () => { setCmdOpen(false); openSettingsView(); } },
-      { label: '设置 · 账号与同步', hint: '账号', run: () => { setCmdOpen(false); openSettingsView('account'); } },
-      { label: '设置 · 外观与主题', hint: '外观', run: () => { setCmdOpen(false); openSettingsView('appearance'); } },
-      { label: '设置 · 通知与电源', hint: '通知', run: () => { setCmdOpen(false); openSettingsView('notifications'); } },
-      { label: '设置 · 用量与费用', hint: '用量', run: () => { setCmdOpen(false); openSettingsView('usage'); } },
-      { label: '设置 · Bot', hint: 'Bot', run: () => { setCmdOpen(false); openSettingsView('bots'); } },
-      { label: '设置 · AI 供应商 (ACP)', hint: 'ACP', run: () => { setCmdOpen(false); openSettingsView('engines'); } },
-      { label: '设置 · 多任务编排', hint: '编排', run: () => { setCmdOpen(false); openSettingsView('orchestration'); } },
-      { label: '设置 · 记忆与防火墙', hint: '记忆', run: () => { setCmdOpen(false); openSettingsView('memory'); } },
-      { label: '设置 · MCP 服务器', hint: 'MCP', run: () => { setCmdOpen(false); openSettingsView('mcp'); } },
-      { label: '设置 · 权限规则', hint: '权限', run: () => { setCmdOpen(false); openSettingsView('permissions'); } },
-      { label: '设置 · 沙箱与审计', hint: '安全', run: () => { setCmdOpen(false); openSettingsView('security-sandbox'); } },
-      { label: '设置 · 设备与配对', hint: 'P2P', run: () => { setCmdOpen(false); openSettingsView('mobile'); } },
-      { label: '设置 · 网格与中继', hint: 'Mesh', run: () => { setCmdOpen(false); openSettingsView('mesh'); } },
-      { label: '设置 · 存储与缓存', hint: '缓存', run: () => { setCmdOpen(false); openSettingsView('storage'); } },
-      { label: '设置 · 系统权限与网络', hint: '系统', run: () => { setCmdOpen(false); openSettingsView('system-permissions'); } },
-      { label: '设置 · 更新与关于', hint: '更新', run: () => { setCmdOpen(false); openSettingsView('updates'); } },
-      { label: '设置 · 开发者诊断', hint: '诊断', run: () => { setCmdOpen(false); openSettingsView('diagnostics'); } },
+      { label: '设置 · 通用', hint: '外观 / 编辑器', run: () => { setCmdOpen(false); openSettingsView('general'); } },
+      { label: '设置 · AI 引擎', hint: 'ACP', run: () => { setCmdOpen(false); openSettingsView('engines'); } },
+      { label: '设置 · 工具与记忆', hint: 'MCP / 记忆', run: () => { setCmdOpen(false); openSettingsView('tools'); } },
+      { label: '设置 · 权限与沙箱', hint: '安全', run: () => { setCmdOpen(false); openSettingsView('security'); } },
+      { label: '设置 · 账号与系统', hint: '更新 / 诊断', run: () => { setCmdOpen(false); openSettingsView('system'); } },
+      { label: '设置 · 用量与费用', hint: 'Token', run: () => { setCmdOpen(false); openSettingsView('usage'); } },
       {
         label: '打开子线程总览',
         hint: '',
@@ -7840,7 +7845,7 @@ export default function App() {
     const onResize = () => {
       const narrow = window.innerWidth <= 1020;
       setIsNarrow(narrow);
-      if (!narrow) setMobileSideOpen(false);
+      if (window.innerWidth > 760) setMobileSideOpen(false);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -7972,16 +7977,16 @@ export default function App() {
   const hasTray = Boolean(
     pendingPermission || pendingDecision || pendingProposal,
   );
-  const needsDecisionHere =
-    (proj.projectState === 'decision' &&
-      !isSidebarThreadFailed(proj, turnErrorThreadIds) &&
-      !(proj.threadSource === 'subagent' && isSettledDelegatedStatus(proj.delegatedStatus))) ||
-    Boolean(pendingPermission || pendingDecision);
   const leadEngineMeta = ENGINE_META[leadEngine] ?? ENGINE_META.AGY;
   const activeRepoName =
     proj.repo === GLOBAL_SPACE_ID ? '自由空间' : repos.find((r) => r.id === proj.repo)?.name ?? proj.repo;
 
   const meshOnlineCount = meshStatus?.onlineCount ?? 0;
+  const meshRemoteOnlineCount = useMemo(
+    () =>
+      (meshStatus?.nodes ?? []).filter((n) => !n.isSelf && !n.isRevoked && n.online).length,
+    [meshStatus],
+  );
   const meshChannelSummary = useMemo(
     () => formatMeshNetworkChannelSummary(meshStatus?.nodes ?? []).label,
     [meshStatus],
@@ -8037,17 +8042,6 @@ export default function App() {
       setLeadEngine(initial);
     }
   }, [activeChatBot, leadEngine, proj.id]);
-
-  const activeBotChatDisplay = useMemo(
-    () =>
-      resolveBotChatHeaderDisplay({
-        activeChatBot,
-        leadEngine,
-        effectiveConfigOptions: effectiveComposerConfigOptions,
-        selection: activeThreadComposerSelection,
-      }),
-    [activeChatBot, leadEngine, effectiveComposerConfigOptions, activeThreadComposerSelection],
-  );
 
   const activeBotForTodos = useMemo<SharedBotRecord | null>(
     () => activeChatBot ?? null,
@@ -9567,6 +9561,7 @@ export default function App() {
       popover !== null ||
       projMenu !== null ||
       mainCtxMenu !== null ||
+      headMenuOpen ||
       agentMenuOpen ||
       launcherOpen ||
       mobileSideOpen ||
@@ -10352,6 +10347,60 @@ export default function App() {
     toggleRightStageSmart,
   ]);
 
+  const handleOpenBotChatRef = useRef(handleOpenBotChat);
+  handleOpenBotChatRef.current = handleOpenBotChat;
+  const parentThreadId = parentThreadOfActive?.id ?? null;
+  const parentThreadRepo = parentThreadOfActive?.repo;
+
+  const handleHeadOpenRemoteSettings = useCallback(() => {
+    openSettingsView('remote');
+  }, [openSettingsView]);
+
+  const handleHeadReturnParentThread = useCallback(() => {
+    if (!parentThreadId) return;
+    setSelectedChildThreadId(proj.id);
+    switchProjectRef.current(parentThreadId, parentThreadRepo);
+    openRightTab('subthread');
+  }, [openRightTab, parentThreadId, parentThreadRepo, proj.id]);
+
+  const handleHeadNewChat = useCallback(() => {
+    if (activeChatBot) {
+      handleOpenBotChatRef.current(activeChatBot, { forceNew: true });
+    } else {
+      startNewChatRef.current(proj.repo);
+    }
+  }, [activeChatBot, proj.repo]);
+
+  const handleHeadConfigureBot = useCallback(() => {
+    if (!activeChatBot) return;
+    setSelectedBotId(activeChatBot.id);
+    setMainView('bots');
+  }, [activeChatBot]);
+
+  const handleHeadOpenDelegate = useCallback(() => {
+    setDelegateInitialPrompt(undefined);
+    setDelegateModalOpen(true);
+  }, []);
+
+  const handleHeadOpenHandoff = useCallback(() => {
+    setHandoffInitialGoal(undefined);
+    setHandoffModalOpen(true);
+  }, []);
+
+  const handleHeadTogglePin = useCallback(
+    (tid: string) => {
+      void handleTogglePinThread(tid);
+    },
+    [handleTogglePinThread],
+  );
+
+  const handleHeadExportMarkdown = useCallback(
+    (tid: string) => {
+      void handleExportThread(tid, 'markdown');
+    },
+    [handleExportThread],
+  );
+
   return (
     <div
       className="keel-shell"
@@ -10404,6 +10453,7 @@ export default function App() {
         onPromptRestartUpdate={handlePromptRestartUpdate}
         meshInitialized={Boolean(meshStatus?.initialized)}
         meshOnlineCount={meshOnlineCount}
+        meshRemoteOnlineCount={meshRemoteOnlineCount}
         meshBestRttMs={meshBestRttMs}
         meshChannelSummary={meshChannelSummary}
         isMeshView={mainView === 'mesh'}
@@ -10833,153 +10883,90 @@ export default function App() {
                 aria-label="对话流"
               >
                 <header className="panel-head">
-                  <div className="panel-head-left">
-                    {activeHostId && (
-                      <button
-                        type="button"
-                        className="head-remote-pill"
-                        title="当前正在控制远端常驻主机 · 点击打开多端共联设置"
-                        onClick={() => openSettingsView('remote')}
-                      >
-                        <Server size={12} strokeWidth={1.6} />
-                        <span>
-                          {remoteHosts.find((h) => h.endpointId === activeHostId)?.hostName ??
-                            '远端主机'}
-                        </span>
-                      </button>
-                    )}
-                    {parentThreadOfActive && (
-                      <button
-                        type="button"
-                        className="panel-parent-back"
-                        title={`返回父对话：${parentThreadOfActive.slug}`}
-                        onClick={() => {
-                          setSelectedChildThreadId(proj.id);
-                          switchProject(parentThreadOfActive.id, parentThreadOfActive.repo);
-                          openRightTab('subthread');
-                        }}
-                      >
-                        <ArrowLeft size={13} strokeWidth={1.7} />
-                        <span>返回父对话</span>
-                      </button>
-                    )}
-                    {activeChatBot && (
-                      <button
-                        type="button"
-                        className="bot-chat-header-pill"
-                        title={`打开 ${activeChatBot.name} 配置（当前引擎：${ENGINE_META[activeBotChatDisplay.engine]?.name ?? activeBotChatDisplay.engine}）`}
-                        onClick={() => {
-                          setSelectedBotId(activeChatBot.id);
-                          setMainView('bots');
-                        }}
-                      >
-                        <EngineLogo engine={activeBotChatDisplay.engine} size={13} />
-                        <span>{activeChatBot.name}</span>
-                        <span className="mono">{activeChatBot.handle}</span>
-                      </button>
-                    )}
-                    <h1 className="panel-title">
-                      <SessionTitle state={proj.projectState}>{proj.slug}</SessionTitle>
-                    </h1>
-                    {needsDecisionHere ? (
-                      <span className="decide-chip">
-                        <MessageCircleQuestion size={12} strokeWidth={1.6} />
-                        <span>需要你决定</span>
-                      </span>
-                    ) : isCurrentThreadBusy ? (
-                      <LoaderCircle
-                        size={13}
-                        strokeWidth={1.7}
-                        className="run-icon"
-                        color="var(--accent-signal)"
-                        aria-label="工作中"
-                      />
-                    ) : proj.repo !== GLOBAL_SPACE_ID && activeRepoName ? (
-                      <span className="head-status">{activeRepoName}</span>
-                    ) : null}
-                  </div>
+                  <PanelHeadBreadcrumb
+                    threadId={proj.id}
+                    threadTitle={proj.slug}
+                    projectState={proj.projectState}
+                    contextLabel={activeChatBot ? activeChatBot.name : activeRepoName}
+                    activeChatBot={activeChatBot}
+                    isPinned={Boolean(threadFlags[proj.id]?.pinned)}
+                    sideCollapsed={sideCollapsed}
+                    activeHostName={
+                      activeHostId
+                        ? (remoteHosts.find((h) => h.endpointId === activeHostId)?.hostName ??
+                            '远端主机')
+                        : null
+                    }
+                    parentThreadSlug={parentThreadOfActive?.slug ?? null}
+                    onOpenRemoteSettings={handleHeadOpenRemoteSettings}
+                    onReturnParentThread={handleHeadReturnParentThread}
+                    onRenameThread={handleRenameThread}
+                    onNewChat={handleHeadNewChat}
+                    onConfigureBot={activeChatBot ? handleHeadConfigureBot : undefined}
+                    onOpenDelegate={handleHeadOpenDelegate}
+                    onOpenHandoff={handleHeadOpenHandoff}
+                    onTogglePin={handleHeadTogglePin}
+                    onExportMarkdown={handleHeadExportMarkdown}
+                    onMenuOpenChange={setHeadMenuOpen}
+                  />
 
                   <div className="panel-head-right">
-                    {activeChatBot && (
-                      <>
+                    {activeDiffTotals &&
+                      (activeDiffTotals.count > 0 ||
+                        activeDiffTotals.add > 0 ||
+                        activeDiffTotals.del > 0) && (
                         <button
                           type="button"
-                          className="icon-btn action-icon hide-sm"
-                          title={`与 ${activeChatBot.name} 新建独立对话`}
-                          aria-label={`与 ${activeChatBot.name} 新建独立对话`}
-                          onClick={() => handleOpenBotChat(activeChatBot, { forceNew: true })}
-                        >
-                          <Plus size={15} strokeWidth={1.6} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn action-icon hide-sm"
-                          title={`配置 ${activeChatBot.name}`}
-                          aria-label={`配置 ${activeChatBot.name}`}
+                          className={`head-diff-chip ${stageOpen && stageTab === 'review' ? 'is-open' : ''}`}
+                          title={
+                            stageOpen && stageTab === 'review'
+                              ? '收起右侧验收面板'
+                              : `点击在右侧栏查看 ${activeDiffTotals.count} 个文件的改动验收`
+                          }
+                          aria-label={`查看 ${activeDiffTotals.count} 个文件改动`}
+                          aria-pressed={stageOpen && stageTab === 'review'}
                           onClick={() => {
-                            setSelectedBotId(activeChatBot.id);
-                            setMainView('bots');
+                            if (stageOpen && stageTab === 'review') {
+                              setStageFull(false);
+                              setStageOpen(false);
+                            } else {
+                              openRightTab('review');
+                            }
                           }}
                         >
-                          <Sliders size={14} strokeWidth={1.6} />
+                          <FileDiff size={13} strokeWidth={1.7} />
+                          <span className="head-diff-stat mono">
+                            <span className="add">+{activeDiffTotals.add}</span>
+                            <span className="del">-{activeDiffTotals.del}</span>
+                          </span>
                         </button>
-                      </>
-                    )}
+                      )}
                     <button
                       type="button"
-                      className="icon-btn action-icon hide-sm"
-                      title="委派子任务 (/delegate)"
-                      aria-label="委派子任务"
+                      className={`icon-btn action-icon panel-head-icon-btn ${
+                        stageOpen && stageTab === 'pty' ? 'open' : ''
+                      }`}
+                      title={`${stageOpen && stageTab === 'pty' ? '收起终端' : '打开终端'} (${
+                        windowChrome.modKey === '⌘' ? '⌘J' : 'Ctrl+J'
+                      })`}
+                      aria-label={stageOpen && stageTab === 'pty' ? '收起终端' : '打开终端'}
+                      aria-pressed={stageOpen && stageTab === 'pty'}
                       onClick={() => {
-                        setDelegateInitialPrompt(undefined);
-                        setDelegateModalOpen(true);
-                      }}
-                    >
-                      <GitFork size={15} strokeWidth={1.6} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn action-icon hide-sm"
-                      title="交接到新线程 (/handoff)"
-                      aria-label="交接到新线程"
-                      onClick={() => {
-                        setHandoffInitialGoal(undefined);
-                        setHandoffModalOpen(true);
-                      }}
-                    >
-                      <Forward size={15} strokeWidth={1.6} />
-                    </button>
-                    {activeDiffTotals && (
-                      <button
-                        type="button"
-                        className={`head-diff-chip ${stageOpen && stageTab === 'review' ? 'is-open' : ''}`}
-                        title={
-                          stageOpen && stageTab === 'review'
-                            ? '收起右侧验收面板'
-                            : `点击在右侧栏查看 ${activeDiffTotals.count} 个文件的改动验收`
+                        if (stageOpen && stageTab === 'pty') {
+                          setStageFull(false);
+                          setStageOpen(false);
+                        } else {
+                          openRightTab('pty');
                         }
-                        aria-label={`查看 ${activeDiffTotals.count} 个文件改动`}
-                        aria-pressed={stageOpen && stageTab === 'review'}
-                        onClick={() => {
-                          if (stageOpen && stageTab === 'review') {
-                            setStageFull(false);
-                            setStageOpen(false);
-                          } else {
-                            openRightTab('review');
-                          }
-                        }}
-                      >
-                        <FileDiff size={12.5} strokeWidth={1.65} />
-                        <span>{activeDiffTotals.count} 文件</span>
-                        <span className="head-diff-stat mono">
-                          <span className="add">+{activeDiffTotals.add}</span>
-                          <span className="del">-{activeDiffTotals.del}</span>
-                        </span>
-                      </button>
-                    )}
+                      }}
+                    >
+                      <PanelBottom size={16} strokeWidth={1.65} />
+                    </button>
                     <button
                       type="button"
-                      className={`icon-btn action-icon stage-toggle-btn ${stageOpen ? 'open' : ''} ${
+                      className={`icon-btn action-icon panel-head-icon-btn stage-toggle-btn ${
+                        stageOpen ? 'open' : ''
+                      } ${
                         stageToggleIndicator.hasPendingDecision ? 'has-pending-decision' : ''
                       }`}
                       title={stageToggleIndicator.tooltip}
@@ -10987,10 +10974,10 @@ export default function App() {
                       onClick={toggleRightStageSmart}
                     >
                       {stageOpen ? (
-                        <PanelRightClose size={16} strokeWidth={1.6} />
+                        <PanelRightClose size={16} strokeWidth={1.65} />
                       ) : (
                         <>
-                          <PanelRightOpen size={16} strokeWidth={1.6} />
+                          <PanelRightOpen size={16} strokeWidth={1.65} />
                           {stageToggleIndicator.kind === 'decision' &&
                           stageToggleIndicator.badgeText ? (
                             <span className="stage-toggle-badge warn" aria-hidden="true">
@@ -11010,51 +10997,9 @@ export default function App() {
                   </div>
                 </header>
 
-                {/* Conditional Cross-Device Relay Bar (ONLY when thread carries remote lease / sync handoff) */}
-                {activeRemoteLease && (
-                  <div className="mesh-relay-strip-wrap" role="status" aria-live="polite">
-                    <div className="mesh-relay-strip">
-                      <div className="mesh-relay-copy">
-                        <ArrowLeftRight
-                          size={14}
-                          strokeWidth={1.6}
-                          color="var(--accent-signal)"
-                        />
-                        <span className="mesh-relay-text">
-                          跨机接力 · 当前由「{activeRemoteLease.holderNodeName}」持有写租约
-                        </span>
-                        <span className="mesh-relay-meta mono">
-                          epoch #{activeRemoteLease.leaseEpoch}
-                          {activeRemoteLease.wipCommitOid
-                            ? ` · WIP ${activeRemoteLease.wipCommitOid.slice(0, 7)}`
-                            : ''}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn primary xs"
-                        disabled={takingOverThreadId === proj.id}
-                        onClick={() => void handleTakeOverActiveThread()}
-                      >
-                        {takingOverThreadId === proj.id ? (
-                          <LoaderCircle
-                            size={12}
-                            strokeWidth={1.7}
-                            className="run-icon"
-                          />
-                        ) : (
-                          <Play size={11} strokeWidth={1.7} />
-                        )}
-                        <span>
-                          {takingOverThreadId === proj.id ? '接管中…' : '在本地继续执行'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
                 {/* Conversation Feed (Virtualized + Memoized rows, zero re-render on Composer typing) */}
                 <div className="feed-stage-wrap">
+                  <div className="topbar-scroll-fade" aria-hidden="true" />
                   <div className="feed-scroll" ref={feedRef}>
                   <VirtualizedStreamList
                     ref={streamListRef}
@@ -11063,7 +11008,7 @@ export default function App() {
                     scrollContainerRef={feedRef}
                     innerClassName="feed-inner"
                     cacheScopeKey={proj.id}
-                    followSignal={`${proj.id}:${visibleStream.length}:${pendingQuestionSets.length}:${Boolean(activeTurnError)}:${Boolean(activeHandoff)}`}
+                    followSignal={`${proj.id}:${visibleStream.length}:${pendingQuestionSets.length}:${Boolean(activeTurnError)}:${Boolean(activeHandoff)}:${Boolean(activeRemoteLease)}`}
                     hasMore={Boolean(activeStreamPageMeta?.hasMore)}
                     olderCount={
                       activeStreamPageMeta
@@ -11134,57 +11079,31 @@ export default function App() {
                           !activeLiveSessionId &&
                           (activeChatBot ? (
                             <div className="chat-empty bot-chat-welcome">
-                              <div className="bot-chat-welcome-head">
-                                <span className="bot-chat-welcome-avatar">
-                                  <EngineLogo engine={activeBotChatDisplay.engine} size={22} />
-                                </span>
-                                <div>
-                                  <h2 className="chat-empty-title">
-                                    与 {activeChatBot.name} 独立对话
-                                  </h2>
-                                  <div className="bot-chat-welcome-meta">
-                                    <span className="mono">{activeChatBot.handle}</span>
-                                    <span>·</span>
-                                    <span>
-                                      {ENGINE_META[activeBotChatDisplay.engine]?.name ??
-                                        activeBotChatDisplay.engine}
-                                    </span>
-                                    {activeBotChatDisplay.model && (
-                                      <>
-                                        <span>·</span>
-                                        <span className="mono">{activeBotChatDisplay.model}</span>
-                                      </>
+                              <div className="chat-empty-bot-head">
+                                <EntityMonogram
+                                  seed={activeChatBot.id || activeChatBot.name}
+                                  label={activeChatBot.handle || activeChatBot.name}
+                                  isSupervisor={Boolean(activeChatBot.isSupervisor)}
+                                  size={28}
+                                />
+                                <div className="chat-empty-bot-copy">
+                                  <div className="chat-empty-bot-title-row">
+                                    <h2 className="chat-empty-title">{activeChatBot.name}</h2>
+                                    {activeChatBot.isSupervisor && (
+                                      <span className="em-supervisor-tag">主管</span>
                                     )}
-                                    {activeChatBot.hostNodeName && (
-                                      <>
-                                        <span>·</span>
-                                        <span>{activeChatBot.hostNodeName}</span>
-                                      </>
+                                    {activeChatBot.handle && (
+                                      <span className="chat-empty-bot-handle mono">
+                                        {activeChatBot.handle}
+                                      </span>
                                     )}
                                   </div>
+                                  {extractBotPurpose(activeChatBot.description) && (
+                                    <p className="chat-empty-subtitle">
+                                      {extractBotPurpose(activeChatBot.description)}
+                                    </p>
+                                  )}
                                 </div>
-                              </div>
-                              {extractBotPurpose(activeChatBot.description) && (
-                                <p className="bot-chat-welcome-desc">
-                                  {extractBotPurpose(activeChatBot.description)}
-                                </p>
-                              )}
-                              <div className="empty-status-row">
-                                <span className="tag ok">
-                                  <BotMessageSquare size={12} strokeWidth={1.6} />
-                                  <span>专属人设与记忆已自动加载</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  className="btn secondary sm"
-                                  onClick={() => {
-                                    setSelectedBotId(activeChatBot.id);
-                                    setMainView('bots');
-                                  }}
-                                >
-                                  <Sliders size={13} strokeWidth={1.6} />
-                                  <span>配置此 Bot</span>
-                                </button>
                               </div>
                               <ChatStarterList
                                 repoId={proj.repo}
@@ -11199,41 +11118,11 @@ export default function App() {
                             </div>
                           ) : (
                             <div className="chat-empty">
-                              <KeelBrandMark size={32} />
                               <h2 className="chat-empty-title">
                                 {proj.repo === GLOBAL_SPACE_ID
                                   ? '准备好开工了'
                                   : `在 ${activeRepoName} 中工作`}
                               </h2>
-                              <div className="empty-status-row">
-                                {readyAcpCount > 0 ? (
-                                  <button
-                                    type="button"
-                                    className="tag ok"
-                                    onClick={() => openSettingsView('providers')}
-                                  >
-                                    {readyAcpCount} 个 AI 供应商就绪
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="tag warn"
-                                    onClick={() => openSettingsView('providers')}
-                                  >
-                                    尚未检测到可用 AI 供应商 · 去设置
-                                  </button>
-                                )}
-                                {proj.repo === GLOBAL_SPACE_ID && (
-                                  <button
-                                    type="button"
-                                    className="btn secondary sm"
-                                    onClick={() => setRepoModalOpen(true)}
-                                  >
-                                    <FolderPlus size={14} strokeWidth={1.6} />
-                                    <span>打开本地项目</span>
-                                  </button>
-                                )}
-                              </div>
                               <ChatStarterList
                                 repoId={proj.repo}
                                 repoPath={proj.worktreePath || activeRepoObj?.path || null}
@@ -11251,22 +11140,6 @@ export default function App() {
                     }
                     footer={
                       <>
-                        {/* Inline Cross-Engine Context Handoff Capsule (`acp:engine_handoff` / `preview_engine_handoff`) */}
-                        {activeHandoff && (
-                          <EngineHandoffBanner
-                            summary={activeHandoff}
-                            onOpenFile={handleOpenLocalFile}
-                            onOpenUrl={handleOpenExternalUrl}
-                            onDismiss={() =>
-                              setHandoffByThread((prev) => {
-                                const next = { ...prev };
-                                delete next[proj.id];
-                                return next;
-                              })
-                            }
-                          />
-                        )}
-
                         {/* Active Native Subagents & Delegated Child Threads Strip */}
                         {combinedNativeSubagents.length > 0 && (
                           <NativeSubagentStrip
@@ -11299,29 +11172,7 @@ export default function App() {
                           onOpenTodo={handleOpenTodoRef}
                         />
 
-                        {/* Structured Turn Error & 1-Click Recovery Banner (`acp:turn_error`) */}
-                        {activeTurnError && !isCurrentThreadBusy && (
-                          <TurnErrorBanner
-                            error={activeTurnError.error}
-                            engine={activeTurnError.engine ?? leadEngine}
-                            fallbackEngines={turnErrorFallbackEngines}
-                            retrying={isCurrentThreadBusy}
-                            onRetry={() => handleTurnErrorRetry()}
-                            onRetryWithEngine={(eid) => handleTurnErrorRetry(eid)}
-                            onCompactAndRetry={handleTurnErrorCompactAndRetry}
-                            onRelogin={(eng) => handleTurnErrorRelogin(eng)}
-                            onDismiss={() => {
-                              setTurnErrorByThread((prev) => {
-                                const next = { ...prev };
-                                delete next[proj.id];
-                                return next;
-                              });
-                              setThreadAcpError(proj.id, null);
-                            }}
-                          />
-                        )}
-
-                        {/* Pending queued user messages rendered directly in the conversation feed (dashed bubbles + inline editor + reorder + Send all) */}
+                        {/* Pending queued user messages rendered directly in the conversation feed */}
                         <QueuedMessagesFeed
                           threadId={proj.id}
                           snapshot={currentQueueSnapshot}
@@ -11346,7 +11197,6 @@ export default function App() {
                               : null
                           }
                           steerStatuses={steerStatusesByThread[proj.id]}
-                          onVisibilityChange={setIsQueueFeedVisible}
                           onOpenFile={handleOpenLocalFile}
                           onPreviewImage={setPreviewImageAtt}
                           onSendNow={handleSendQueuedNow}
@@ -11380,19 +11230,91 @@ export default function App() {
                   />
                 </div>
 
-                {/* Off-screen Floating Queue Pill above Composer when scrolled away from queued bubbles */}
-                {!isQueueFeedVisible && visibleQueuedCards.length > 0 && (
-                  <QueuedFloatingPill
-                    visibleCount={visibleQueuedCards.length}
-                    pausedReason={currentQueueSnapshot?.queuePause?.reason ?? null}
-                    blockedByInteraction={Boolean(currentQueueSnapshot?.blockedByInteraction)}
-                    returnedCount={
-                      visibleQueuedCards.filter(
-                        (c) => c.state === 'returned' || c.holdReason === 'send_failed',
-                      ).length
-                    }
-                    onJumpToQueue={() => streamListRef.current?.scrollToBottom('smooth')}
-                  />
+                {/* Unified ComposerSeamStack: docked seam slot above Composer (736px co-axial) */}
+                {(activeRemoteLease ||
+                  activeHandoff ||
+                  (activeTurnError && !isCurrentThreadBusy)) && (
+                  <div className="composer-seam-stack" data-composer-seam-stack="true">
+                    <div className="composer-seam-stack-inner">
+                      {activeRemoteLease && (
+                        <div className="mesh-relay-strip-wrap" role="status" aria-live="polite">
+                          <div className="mesh-relay-strip">
+                            <div className="mesh-relay-copy">
+                              <ArrowLeftRight
+                                size={14}
+                                strokeWidth={1.6}
+                                color="var(--accent-signal)"
+                              />
+                              <span className="mesh-relay-text">
+                                跨机接力 · 当前由「{activeRemoteLease.holderNodeName}」持有写租约
+                              </span>
+                              <span className="mesh-relay-meta mono">
+                                epoch #{activeRemoteLease.leaseEpoch}
+                                {activeRemoteLease.wipCommitOid
+                                  ? ` · WIP ${activeRemoteLease.wipCommitOid.slice(0, 7)}`
+                                  : ''}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn primary xs"
+                              disabled={takingOverThreadId === proj.id}
+                              onClick={() => void handleTakeOverActiveThread()}
+                            >
+                              {takingOverThreadId === proj.id ? (
+                                <LoaderCircle
+                                  size={12}
+                                  strokeWidth={1.7}
+                                  className="run-icon"
+                                />
+                              ) : (
+                                <Play size={11} strokeWidth={1.7} />
+                              )}
+                              <span>
+                                {takingOverThreadId === proj.id ? '接管中…' : '在本地继续执行'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {activeHandoff && (
+                        <EngineHandoffBanner
+                          summary={activeHandoff}
+                          onOpenFile={handleOpenLocalFile}
+                          onOpenUrl={handleOpenExternalUrl}
+                          onDismiss={() =>
+                            setHandoffByThread((prev) => {
+                              const next = { ...prev };
+                              delete next[proj.id];
+                              return next;
+                            })
+                          }
+                        />
+                      )}
+
+                      {activeTurnError && !isCurrentThreadBusy && (
+                        <TurnErrorBanner
+                          error={activeTurnError.error}
+                          engine={activeTurnError.engine ?? leadEngine}
+                          fallbackEngines={turnErrorFallbackEngines}
+                          retrying={isCurrentThreadBusy}
+                          onRetry={() => handleTurnErrorRetry()}
+                          onRetryWithEngine={(eid) => handleTurnErrorRetry(eid)}
+                          onCompactAndRetry={handleTurnErrorCompactAndRetry}
+                          onRelogin={(eng) => handleTurnErrorRelogin(eng)}
+                          onDismiss={() => {
+                            setTurnErrorByThread((prev) => {
+                              const next = { ...prev };
+                              delete next[proj.id];
+                              return next;
+                            });
+                            setThreadAcpError(proj.id, null);
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {/* Orca-Caliber Floating Composer + Context Meta Footer (owns its own draft state!) */}
@@ -12032,3 +11954,395 @@ export default function App() {
     </div>
   );
 }
+
+interface PanelHeadBreadcrumbProps {
+  threadId: string;
+  threadTitle: string;
+  projectState: ProjectRun['projectState'];
+  contextLabel: string;
+  activeChatBot: SharedBotRecord | null;
+  isPinned: boolean;
+  sideCollapsed: boolean;
+  activeHostName: string | null;
+  parentThreadSlug: string | null;
+  onOpenRemoteSettings: () => void;
+  onReturnParentThread: () => void;
+  onRenameThread: (threadId: string, nextTitle: string) => void;
+  onNewChat: () => void;
+  onConfigureBot?: () => void;
+  onOpenDelegate: () => void;
+  onOpenHandoff: () => void;
+  onTogglePin: (threadId: string) => void;
+  onExportMarkdown: (threadId: string) => void;
+  onMenuOpenChange?: (open: boolean) => void;
+}
+
+const PanelHeadBreadcrumb = React.memo(function PanelHeadBreadcrumb({
+  threadId,
+  threadTitle,
+  projectState,
+  contextLabel,
+  activeChatBot,
+  isPinned,
+  sideCollapsed,
+  activeHostName,
+  parentThreadSlug,
+  onOpenRemoteSettings,
+  onReturnParentThread,
+  onRenameThread,
+  onNewChat,
+  onConfigureBot,
+  onOpenDelegate,
+  onOpenHandoff,
+  onTogglePin,
+  onExportMarkdown,
+  onMenuOpenChange,
+}: PanelHeadBreadcrumbProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 16,
+    top: 84,
+    maxHeight: 360,
+  });
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(threadTitle);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameSettledRef = useRef<boolean>(false);
+  const renamingThreadIdRef = useRef<string | null>(null);
+  const renameIme = useImeGuard();
+
+  useEffect(() => {
+    renameSettledRef.current = true;
+    renamingThreadIdRef.current = null;
+    setMenuOpen(false);
+    setRenaming(false);
+  }, [threadId]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [sideCollapsed]);
+
+  useEffect(() => {
+    onMenuOpenChange?.(menuOpen);
+    return () => {
+      onMenuOpenChange?.(false);
+    };
+  }, [menuOpen, onMenuOpenChange]);
+
+  useEffect(() => {
+    if (renaming && renameInputRef.current) {
+      renameInputRef.current.focus();
+      renameInputRef.current.select();
+    }
+  }, [renaming]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const margin = 8;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const rect = anchor.getBoundingClientRect();
+    const menuWidth = menuRef.current && menuRef.current.offsetWidth > 0 ? menuRef.current.offsetWidth : 216;
+    const top = Math.min(rect.bottom + 6, Math.max(margin, vh - 120));
+    const left = Math.max(margin, Math.min(rect.left, vw - menuWidth - margin));
+    const maxHeight = Math.max(120, vh - top - margin);
+    setMenuPos({ left, top, maxHeight });
+  }, [menuOpen, threadId, activeChatBot]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = () => setMenuOpen(false);
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (anchorRef.current && target && anchorRef.current.contains(target)) ||
+        (menuRef.current && target && menuRef.current.contains(target))
+      ) {
+        return;
+      }
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [menuOpen]);
+
+  const startRename = () => {
+    setMenuOpen(false);
+    renameSettledRef.current = false;
+    renamingThreadIdRef.current = threadId;
+    renameIme.reset();
+    setRenameDraft(threadTitle);
+    setRenaming(true);
+  };
+
+  const cancelRename = useCallback(() => {
+    if (renameSettledRef.current) return;
+    renameSettledRef.current = true;
+    renamingThreadIdRef.current = null;
+    setRenaming(false);
+  }, []);
+
+  const commitRename = () => {
+    if (renameSettledRef.current) return;
+    if (renamingThreadIdRef.current !== threadId) {
+      renameSettledRef.current = true;
+      renamingThreadIdRef.current = null;
+      setRenaming(false);
+      return;
+    }
+    renameSettledRef.current = true;
+    renamingThreadIdRef.current = null;
+    const trimmed = renameDraft.trim();
+    setRenaming(false);
+    if (trimmed && trimmed !== threadTitle) {
+      onRenameThread(threadId, trimmed);
+    }
+  };
+
+  useEffect(() => {
+    if (!renaming) return undefined;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (renameIme.isImeEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRename();
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onCaptureKeyDown, true);
+    };
+  }, [renaming, cancelRename, renameIme]);
+
+  return (
+    <div className="panel-head-left">
+      {activeHostName && (
+        <button
+          type="button"
+          className="head-remote-pill"
+          title="当前正在控制远端常驻主机 · 点击打开多端共联设置"
+          onClick={onOpenRemoteSettings}
+        >
+          <Server size={12} strokeWidth={1.6} />
+          <span>{activeHostName}</span>
+        </button>
+      )}
+      {parentThreadSlug && (
+        <button
+          type="button"
+          className="panel-parent-back"
+          title={`返回父对话：${parentThreadSlug}`}
+          onClick={onReturnParentThread}
+        >
+          <ArrowLeft size={13} strokeWidth={1.7} />
+          <span>返回父对话</span>
+        </button>
+      )}
+      <div className="panel-breadcrumb">
+        <span className="panel-breadcrumb-ctx" title={contextLabel}>
+          {activeChatBot && (
+            <EntityMonogram
+              seed={activeChatBot.id || activeChatBot.name}
+              label={activeChatBot.handle || activeChatBot.name}
+              isSupervisor={Boolean(activeChatBot.isSupervisor)}
+              size={16}
+            />
+          )}
+          <span className="panel-breadcrumb-ctx-label">{contextLabel}</span>
+        </span>
+        <span className="panel-breadcrumb-sep" aria-hidden="true">/</span>
+        <div ref={anchorRef} className={`panel-title-anchor ${renaming ? 'is-renaming' : ''}`}>
+          {renaming ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="panel-title-rename-input"
+              aria-label="重命名对话"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (renameIme.handleImeKeyDown(e)) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.nativeEvent.stopImmediatePropagation();
+                  cancelRename();
+                }
+              }}
+              {...renameIme.compositionProps}
+            />
+          ) : (
+            <>
+              <h1
+                className="panel-title"
+                title="双击重命名对话"
+                onDoubleClick={startRename}
+              >
+                <SessionTitle state={projectState}>{threadTitle}</SessionTitle>
+              </h1>
+              <button
+                type="button"
+                className={`panel-title-menu-btn ${menuOpen ? 'open' : ''}`}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="会话操作"
+                title="会话操作"
+                onClick={() => setMenuOpen((v) => !v)}
+              >
+                <ChevronDown size={14} strokeWidth={1.75} />
+              </button>
+            </>
+          )}
+
+          <AnchoredPopover
+            open={menuOpen}
+            origin="top left"
+            popoverRef={menuRef}
+            className="menu panel-title-menu"
+            style={{ left: menuPos.left, top: menuPos.top, maxHeight: menuPos.maxHeight }}
+            role="menu"
+            ariaLabel="会话操作菜单"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="menu-head">
+              <span>
+                {activeChatBot ? `${activeChatBot.name} · ${activeChatBot.handle}` : contextLabel}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={startRename}
+            >
+              <Pencil size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              <span className="menu-label">
+                <span className="menu-title">重命名对话</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setMenuOpen(false);
+                onNewChat();
+              }}
+            >
+              {activeChatBot ? (
+                <Plus size={14} strokeWidth={1.75} color="var(--ink-secondary)" />
+              ) : (
+                <SquarePen size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              )}
+              <span className="menu-label">
+                <span className="menu-title">
+                  {activeChatBot ? `与 ${activeChatBot.name} 新建独立对话` : '在此新建对话'}
+                </span>
+              </span>
+            </button>
+            {activeChatBot && onConfigureBot && (
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onConfigureBot();
+                }}
+              >
+                <Sliders size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+                <span className="menu-label">
+                  <span className="menu-title">配置 {activeChatBot.name}</span>
+                </span>
+              </button>
+            )}
+            <div className="menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenDelegate();
+              }}
+            >
+              <GitFork size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              <span className="menu-label">
+                <span className="menu-title">委派子任务</span>
+              </span>
+              <span className="kbd">/delegate</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenHandoff();
+              }}
+            >
+              <Forward size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              <span className="menu-label">
+                <span className="menu-title">交接到新线程</span>
+              </span>
+              <span className="kbd">/handoff</span>
+            </button>
+            <div className="menu-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setMenuOpen(false);
+                onTogglePin(threadId);
+              }}
+            >
+              <Pin size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              <span className="menu-label">
+                <span className="menu-title">{isPinned ? '取消置顶' : '置顶对话'}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-row"
+              onClick={() => {
+                setMenuOpen(false);
+                onExportMarkdown(threadId);
+              }}
+            >
+              <Download size={14} strokeWidth={1.65} color="var(--ink-secondary)" />
+              <span className="menu-label">
+                <span className="menu-title">导出 Markdown</span>
+              </span>
+            </button>
+          </AnchoredPopover>
+        </div>
+      </div>
+    </div>
+  );
+});

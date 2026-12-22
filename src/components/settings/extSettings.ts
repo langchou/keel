@@ -1,142 +1,81 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ipc } from '../../lib/ipc';
-import type { ExtendedAppSettings, PermissionMode } from '../../types/ipc';
+import type { ExtendedAppSettings } from '../../types/ipc';
 
 export const EXT_SETTINGS_STORAGE_KEY = 'keel:settings:ext:v1';
 
-export type EnginePermissionOverride = 'inherit' | PermissionMode;
-export type EffortPreference = 'auto' | 'low' | 'medium' | 'high';
-export type SubagentIsolation = 'shared' | 'worktree';
 export type ProactiveDelegationMode = 'auto' | 'ask' | 'manual';
-export type ParallelSplitPolicy = 'conservative' | 'auto' | 'aggressive';
 export type SubagentModelPolicy = 'main_agent' | 'same_as_parent' | 'fast_preferred';
-export type BotMemoryPolicy = 'auto' | 'read_only' | 'isolated';
-export type WarmCacheTtl = 'ephemeral' | '24h' | '72h';
-export type WorktreeRootStrategy = 'repo_hidden' | 'keel_data_dir' | 'sibling';
 export type TerminalShellPref = 'system' | '/bin/zsh' | '/bin/bash' | 'fish' | 'pwsh';
 
-export interface ExternalMcpServer {
-  id: string;
-  name: string;
-  transport: 'stdio' | 'http';
-  commandOrUrl: string;
-  args: string;
-  enabled: boolean;
-}
+const VALID_PROACTIVE_MODES = new Set<ProactiveDelegationMode>(['auto', 'ask', 'manual']);
+const VALID_SUBAGENT_POLICIES = new Set<SubagentModelPolicy>([
+  'main_agent',
+  'same_as_parent',
+  'fast_preferred',
+]);
+const VALID_TERMINAL_SHELLS = new Set<TerminalShellPref>([
+  'system',
+  '/bin/zsh',
+  '/bin/bash',
+  'fish',
+  'pwsh',
+]);
 
+/** Strictly the 12 runtime-wired extended settings fields (zero placebo fields). */
 export interface KeelExtSettings {
-  /* AI Engines per-engine preferences */
-  enginePermissions: Record<string, EnginePermissionOverride>;
-  enginePreferredModel: Record<string, string>;
-  enginePreferredEffort: Record<string, EffortPreference>;
-
-  /* External MCP server registry */
-  externalMcpServers: ExternalMcpServer[];
-
-  /* Orchestration & Sub-threads */
-  maxConcurrentSubagents: number;
-  defaultIsolation: SubagentIsolation;
+  /* Orchestration & Sub-threads (4) */
   proactiveDelegation: ProactiveDelegationMode;
   autoReviewAfterDiff: boolean;
   autoVerifyTests: boolean;
-  parallelSplitPolicy: ParallelSplitPolicy;
   subagentModelPolicy: SubagentModelPolicy;
-  autoWakeupSummary: boolean;
-  highRiskTwoStepConfirm: boolean;
 
-  /* Memory & Firewall */
+  /* Layered Memory Injection (3) */
   injectL1: boolean;
   injectL2: boolean;
   injectL3: boolean;
-  botPrivateMemoryPolicy: BotMemoryPolicy;
-  crossProjectIsolationGuard: boolean;
-  autoRedactSecretsInMemory: boolean;
 
-  /* Personal Mesh & Privacy */
-  privateRelayUrl: string;
-  preferLanDirect: boolean;
-  clashFakeIpBypass: boolean;
-  autoAdvertiseCapabilities: boolean;
-
-  /* Storage & Workspace Cleanup */
-  hostFreeFloorGb: number;
-  warmCacheTtl: WarmCacheTtl;
-  bareMirrorRetentionDays: number;
-  extraShadowWipExcludes: string[];
-
-  /* Remote Viewport & Port Security */
-  remoteControlledGuardMode: boolean;
-  requireHumanApprovalForControl: boolean;
-  auditRemoteExecLog: boolean;
-
-  /* Appearance & General */
+  /* Appearance, Terminal & Notifications (4) */
   compactDensity: boolean;
-  cjkImeEnterGuard: boolean;
-  defaultWorkspaceDir: string;
   terminalShell: TerminalShellPref;
   desktopNotificationsEnabled: boolean;
   keepAwakeWhileRunning: boolean;
 
-  /* Git & Worktree */
+  /* Git Base Branch (1) */
   defaultBaseBranch: string;
-  worktreeRootStrategy: WorktreeRootStrategy;
-  dirtyWorktreeProtection: boolean;
-  shadowWipRefNamespace: string;
-  autoPruneStaleWorktrees: boolean;
-  staleWorktreeDays: number;
 }
 
+export const ACTIVE_EXT_SETTINGS_KEYS: ReadonlyArray<keyof KeelExtSettings> = [
+  'proactiveDelegation',
+  'autoReviewAfterDiff',
+  'autoVerifyTests',
+  'subagentModelPolicy',
+  'injectL1',
+  'injectL2',
+  'injectL3',
+  'compactDensity',
+  'terminalShell',
+  'desktopNotificationsEnabled',
+  'keepAwakeWhileRunning',
+  'defaultBaseBranch',
+];
+
 export const DEFAULT_EXT_SETTINGS: KeelExtSettings = {
-  enginePermissions: {},
-  enginePreferredModel: {},
-  enginePreferredEffort: {},
-
-  externalMcpServers: [],
-
-  maxConcurrentSubagents: 4,
-  defaultIsolation: 'worktree',
   proactiveDelegation: 'ask',
   autoReviewAfterDiff: false,
   autoVerifyTests: false,
-  parallelSplitPolicy: 'conservative',
   subagentModelPolicy: 'same_as_parent',
-  autoWakeupSummary: true,
-  highRiskTwoStepConfirm: true,
 
   injectL1: true,
   injectL2: true,
   injectL3: true,
-  botPrivateMemoryPolicy: 'auto',
-  crossProjectIsolationGuard: true,
-  autoRedactSecretsInMemory: true,
-
-  privateRelayUrl: '',
-  preferLanDirect: true,
-  clashFakeIpBypass: true,
-  autoAdvertiseCapabilities: true,
-
-  hostFreeFloorGb: 10,
-  warmCacheTtl: '24h',
-  bareMirrorRetentionDays: 14,
-  extraShadowWipExcludes: [],
-
-  remoteControlledGuardMode: true,
-  requireHumanApprovalForControl: true,
-  auditRemoteExecLog: true,
 
   compactDensity: false,
-  cjkImeEnterGuard: true,
-  defaultWorkspaceDir: '~/code',
   terminalShell: 'system',
   desktopNotificationsEnabled: true,
   keepAwakeWhileRunning: false,
 
   defaultBaseBranch: 'main',
-  worktreeRootStrategy: 'repo_hidden',
-  dirtyWorktreeProtection: true,
-  shadowWipRefNamespace: 'refs/keel/wip/*',
-  autoPruneStaleWorktrees: true,
-  staleWorktreeDays: 14,
 };
 
 const listeners = new Set<() => void>();
@@ -146,36 +85,70 @@ function notifyListeners() {
   for (const fn of listeners) fn();
 }
 
-function mergeExtSettings(parsed: Partial<KeelExtSettings> | Partial<ExtendedAppSettings>): KeelExtSettings {
+function pickCleanPatch(
+  patch: Partial<KeelExtSettings>,
+): Partial<ExtendedAppSettings> {
+  const clean: Partial<KeelExtSettings> = {};
+  for (const key of ACTIVE_EXT_SETTINGS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined) {
+      (clean as Record<string, unknown>)[key] = patch[key];
+    }
+  }
+  return clean as Partial<ExtendedAppSettings>;
+}
+
+export function mergeExtSettings(
+  parsed: Partial<KeelExtSettings> | Partial<ExtendedAppSettings> | null | undefined,
+): KeelExtSettings {
+  const src = (parsed ?? {}) as Partial<KeelExtSettings>;
+  const proactiveDelegation = VALID_PROACTIVE_MODES.has(src.proactiveDelegation as ProactiveDelegationMode)
+    ? (src.proactiveDelegation as ProactiveDelegationMode)
+    : DEFAULT_EXT_SETTINGS.proactiveDelegation;
+  const subagentModelPolicy = VALID_SUBAGENT_POLICIES.has(src.subagentModelPolicy as SubagentModelPolicy)
+    ? (src.subagentModelPolicy as SubagentModelPolicy)
+    : DEFAULT_EXT_SETTINGS.subagentModelPolicy;
+  const terminalShell = VALID_TERMINAL_SHELLS.has(src.terminalShell as TerminalShellPref)
+    ? (src.terminalShell as TerminalShellPref)
+    : DEFAULT_EXT_SETTINGS.terminalShell;
+  const defaultBaseBranch =
+    typeof src.defaultBaseBranch === 'string' && src.defaultBaseBranch.trim().length > 0
+      ? src.defaultBaseBranch.trim()
+      : DEFAULT_EXT_SETTINGS.defaultBaseBranch;
+
   return {
-    ...DEFAULT_EXT_SETTINGS,
-    ...(parsed as Partial<KeelExtSettings>),
-    enginePermissions: {
-      ...DEFAULT_EXT_SETTINGS.enginePermissions,
-      ...((parsed.enginePermissions as Record<string, EnginePermissionOverride> | undefined) ?? {}),
-    },
-    enginePreferredModel: {
-      ...DEFAULT_EXT_SETTINGS.enginePreferredModel,
-      ...(parsed.enginePreferredModel ?? {}),
-    },
-    enginePreferredEffort: {
-      ...DEFAULT_EXT_SETTINGS.enginePreferredEffort,
-      ...((parsed.enginePreferredEffort as Record<string, EffortPreference> | undefined) ?? {}),
-    },
-    externalMcpServers: Array.isArray(parsed.externalMcpServers)
-      ? (parsed.externalMcpServers as ExternalMcpServer[])
-      : DEFAULT_EXT_SETTINGS.externalMcpServers,
-    extraShadowWipExcludes: Array.isArray(parsed.extraShadowWipExcludes)
-      ? parsed.extraShadowWipExcludes
-      : DEFAULT_EXT_SETTINGS.extraShadowWipExcludes,
+    proactiveDelegation,
+    autoReviewAfterDiff:
+      typeof src.autoReviewAfterDiff === 'boolean'
+        ? src.autoReviewAfterDiff
+        : DEFAULT_EXT_SETTINGS.autoReviewAfterDiff,
+    autoVerifyTests:
+      typeof src.autoVerifyTests === 'boolean'
+        ? src.autoVerifyTests
+        : DEFAULT_EXT_SETTINGS.autoVerifyTests,
+    subagentModelPolicy,
+
+    injectL1:
+      typeof src.injectL1 === 'boolean' ? src.injectL1 : DEFAULT_EXT_SETTINGS.injectL1,
+    injectL2:
+      typeof src.injectL2 === 'boolean' ? src.injectL2 : DEFAULT_EXT_SETTINGS.injectL2,
+    injectL3:
+      typeof src.injectL3 === 'boolean' ? src.injectL3 : DEFAULT_EXT_SETTINGS.injectL3,
+
+    compactDensity:
+      typeof src.compactDensity === 'boolean'
+        ? src.compactDensity
+        : DEFAULT_EXT_SETTINGS.compactDensity,
+    terminalShell,
     desktopNotificationsEnabled:
-      typeof parsed.desktopNotificationsEnabled === 'boolean'
-        ? parsed.desktopNotificationsEnabled
+      typeof src.desktopNotificationsEnabled === 'boolean'
+        ? src.desktopNotificationsEnabled
         : DEFAULT_EXT_SETTINGS.desktopNotificationsEnabled,
     keepAwakeWhileRunning:
-      typeof parsed.keepAwakeWhileRunning === 'boolean'
-        ? parsed.keepAwakeWhileRunning
+      typeof src.keepAwakeWhileRunning === 'boolean'
+        ? src.keepAwakeWhileRunning
         : DEFAULT_EXT_SETTINGS.keepAwakeWhileRunning,
+
+    defaultBaseBranch,
   };
 }
 
@@ -193,18 +166,19 @@ export function loadExtSettings(): KeelExtSettings {
 
 export function saveExtSettings(
   next: KeelExtSettings,
-  opts?: { syncBackend?: boolean; patch?: Partial<ExtendedAppSettings> },
+  opts?: { syncBackend?: boolean; patch?: Partial<KeelExtSettings> },
 ): void {
+  const cleanNext = mergeExtSettings(next);
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(EXT_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(EXT_SETTINGS_STORAGE_KEY, JSON.stringify(cleanNext));
   } catch {
     // ignore storage quota failures in restricted contexts
   }
-  applyExtSettingsSideEffects(next);
+  applyExtSettingsSideEffects(cleanNext);
   notifyListeners();
   if (opts?.syncBackend !== false) {
-    const payload = (opts?.patch ?? next) as Partial<ExtendedAppSettings>;
+    const payload = pickCleanPatch(opts?.patch ?? cleanNext);
     void ipc.updateExtendedSettings(payload).catch(() => {
       // keep localStorage warm cache on non-Tauri or transient error
     });
@@ -262,10 +236,12 @@ export function useExtSettings(): [
   const update = useCallback(
     (patch: Partial<KeelExtSettings> | ((prev: KeelExtSettings) => KeelExtSettings)) => {
       const current = loadExtSettings();
-      const next = typeof patch === 'function' ? patch(current) : { ...current, ...patch };
+      const next = mergeExtSettings(
+        typeof patch === 'function' ? patch(current) : { ...current, ...patch },
+      );
       saveExtSettings(next, {
         syncBackend: true,
-        patch: typeof patch === 'function' ? (next as Partial<ExtendedAppSettings>) : (patch as Partial<ExtendedAppSettings>),
+        patch: typeof patch === 'function' ? next : patch,
       });
       setState(next);
     },
@@ -275,7 +251,10 @@ export function useExtSettings(): [
   return [state, update];
 }
 
-export function matchesSearchQuery(query: string, ...haystacks: Array<string | undefined | null>): boolean {
+export function matchesSearchQuery(
+  query: string,
+  ...haystacks: Array<string | undefined | null>
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return false;
   const combined = haystacks.filter(Boolean).join(' ').toLowerCase();

@@ -1178,6 +1178,12 @@ pub struct HandoffThreadRequest {
     pub isolation: Option<String>, // "shared" | "worktree"
     #[serde(default)]
     pub branch_name: Option<String>,
+    #[serde(default)]
+    pub target_bot: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub todo_id: Option<String>,
 }
 
 /* ── Git Worktree, Diff, PR, Editor & Lazy PTY ── */
@@ -3266,6 +3272,32 @@ pub struct BotTodoActivity {
     pub created_at: String,
 }
 
+fn default_bot_todo_version() -> i64 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTodoDeliverableLink {
+    /// `"spec" | "file" | "diff" | "commit" | "release" | "url" | "chat_anchor"`
+    pub kind: String,
+    pub label: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTodoDeliverablePayload {
+    #[serde(default)]
+    pub summary_markdown: String,
+    #[serde(default)]
+    pub links: Vec<BotTodoDeliverableLink>,
+    #[serde(default)]
+    pub delivered_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_stream_item_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTodoRecord {
@@ -3303,6 +3335,18 @@ pub struct BotTodoRecord {
     pub closed_at: Option<String>,
     #[serde(default)]
     pub firewall_tainted: bool,
+    #[serde(default)]
+    pub deliverable_unread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliverable: Option<BotTodoDeliverablePayload>,
+    #[serde(default = "default_bot_todo_version")]
+    pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedup_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_count: Option<i64>,
 }
@@ -3395,6 +3439,25 @@ pub struct UpdateBotTodoParams {
     pub actor_name: Option<String>,
     #[serde(default)]
     pub actor_handle: Option<String>,
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+    #[serde(default)]
+    pub force_reason: Option<String>,
+    #[serde(default)]
+    pub waiting_note: Option<String>,
+    #[serde(default)]
+    pub deliverable_links: Option<Vec<BotTodoDeliverableLink>>,
+    #[serde(default)]
+    pub anchor_stream_item_id: Option<String>,
+    #[serde(default)]
+    pub mark_deliverable_read: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkBotTodoDeliverableReadResponse {
+    pub updated_count: usize,
+    pub updated_todos: Vec<BotTodoRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

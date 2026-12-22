@@ -55,11 +55,13 @@ import type {
   AppSettings,
   BatchBlockReason,
   BootstrapState,
+  BotDiskProfile,
   BotTodoDeletedEvent,
   BotTodoDetail,
   BotTodoRecord,
   BotTodoStatus,
   BotTodoUpdatedEvent,
+  MarkBotTodoDeliverableReadResponse,
   CreateGlobalAgentRequest,
   CreatePrRequest,
   CreatePrResponse,
@@ -8087,6 +8089,65 @@ export const ipc = {
     };
   },
 
+  async readBotDiskProfile(botId: string, handle?: string): Promise<BotDiskProfile> {
+    if (isTauriRuntime()) {
+      return invoke<BotDiskProfile>('read_bot_disk_profile', {
+        botId,
+        handle: handle ?? null,
+      });
+    }
+    const slug = (handle ?? botId).replace(/^@+/, '').trim().toLowerCase() || 'bot';
+    return {
+      botId,
+      slug,
+      soulPath: `~/.keel/bots/${slug}/SOUL.md`,
+      memoryPath: `~/.keel/bots/${slug}/MEMORY.md`,
+      soulMd: '',
+      memoryMd: '',
+      soulExists: false,
+      memoryExists: false,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      consecutiveFailures: 0,
+      configJson: '{}',
+    };
+  },
+
+  async saveBotDiskProfile(params: {
+    botId: string;
+    handle: string;
+    soulMd?: string;
+    memoryMd?: string;
+    timezone?: string;
+    configJson?: string;
+    resetCircuit?: boolean;
+  }): Promise<BotDiskProfile> {
+    if (isTauriRuntime()) {
+      return invoke<BotDiskProfile>('save_bot_disk_profile', {
+        botId: params.botId,
+        handle: params.handle,
+        soulMd: params.soulMd ?? null,
+        memoryMd: params.memoryMd ?? null,
+        timezone: params.timezone ?? null,
+        configJson: params.configJson ?? null,
+        resetCircuit: params.resetCircuit ?? null,
+      });
+    }
+    const slug = params.handle.replace(/^@+/, '').trim().toLowerCase() || 'bot';
+    return {
+      botId: params.botId,
+      slug,
+      soulPath: `~/.keel/bots/${slug}/SOUL.md`,
+      memoryPath: `~/.keel/bots/${slug}/MEMORY.md`,
+      soulMd: params.soulMd ?? '',
+      memoryMd: params.memoryMd ?? '',
+      soulExists: Boolean(params.soulMd),
+      memoryExists: Boolean(params.memoryMd),
+      timezone: params.timezone ?? '',
+      consecutiveFailures: params.resetCircuit ? 0 : 0,
+      configJson: params.configJson ?? '{}',
+    };
+  },
+
   async listBotRuns(botId?: string | null, limit?: number | null): Promise<BotRunRecord[]> {
     if (isTauriRuntime()) {
       return invoke<BotRunRecord[]>('list_bot_runs', {
@@ -9650,6 +9711,9 @@ export const ipc = {
     acceptanceCriteria?: string;
     assigneeBotId?: string;
     body?: string;
+    forceReason?: string;
+    expectedVersion?: number;
+    waitingNote?: string;
   }): Promise<BotTodoDetail> {
     if (isTauriRuntime()) {
       return invoke<BotTodoDetail>('update_bot_todo', {
@@ -9659,6 +9723,9 @@ export const ipc = {
         acceptanceCriteria: params.acceptanceCriteria ?? null,
         assigneeBotId: params.assigneeBotId ?? null,
         body: params.body ?? null,
+        forceReason: params.forceReason ?? null,
+        expectedVersion: params.expectedVersion ?? null,
+        waitingNote: params.waitingNote ?? null,
       });
     }
     const all = loadBrowserJson<BotTodoDetail[]>('keel.browser.botTodos.v1', []);
@@ -9673,6 +9740,9 @@ export const ipc = {
       status: params.status ?? target.todo.status,
       title: params.title ?? target.todo.title,
       acceptanceCriteria: params.acceptanceCriteria ?? target.todo.acceptanceCriteria,
+      botId: params.assigneeBotId ?? target.todo.botId,
+      waitingNote: params.waitingNote ?? target.todo.waitingNote,
+      version: (target.todo.version ?? 1) + 1,
       updatedAt: now,
     };
     const nextDetail: BotTodoDetail = { ...target, todo: nextTodo };
@@ -9682,6 +9752,59 @@ export const ipc = {
     );
     emitLocal<BotTodoUpdatedEvent>('todo:updated', { todo: nextTodo });
     return nextDetail;
+  },
+
+  async markBotTodoDeliverableRead(
+    todoRef: string,
+    botId?: string,
+  ): Promise<MarkBotTodoDeliverableReadResponse> {
+    if (isTauriRuntime()) {
+      return invoke<MarkBotTodoDeliverableReadResponse>('mark_bot_todo_deliverable_read', {
+        todoRef,
+        botId: botId ?? null,
+      });
+    }
+    const all = loadBrowserJson<BotTodoDetail[]>('keel.browser.botTodos.v1', []);
+    const cleanRef = todoRef.trim();
+    const norm = cleanRef.replace(/^#/, '');
+    const isAll = cleanRef.toLowerCase() === 'all';
+    const updatedTodos: BotTodoRecord[] = [];
+    const nextAll = all.map((d) => {
+      const matched = isAll
+        ? Boolean(d.todo.deliverableUnread) && (!botId || d.todo.botId === botId)
+        : d.todo.id === cleanRef || String(d.todo.seq) === norm;
+      if (!matched) return d;
+      const nextTodo: BotTodoRecord = { ...d.todo, deliverableUnread: false };
+      updatedTodos.push(nextTodo);
+      return { ...d, todo: nextTodo };
+    });
+    saveBrowserJson('keel.browser.botTodos.v1', nextAll);
+    for (const todo of updatedTodos) {
+      emitLocal<BotTodoUpdatedEvent>('todo:updated', { todo, latestActivity: null });
+    }
+    return { updatedCount: updatedTodos.length, updatedTodos };
+  },
+
+  async wakeBotTodo(todoRef: string, note?: string): Promise<AddBotTodoCommentResponse> {
+    if (isTauriRuntime()) {
+      return invoke<AddBotTodoCommentResponse>('wake_bot_todo', {
+        todoRef,
+        note: note ?? null,
+      });
+    }
+    const detail = await ipc.getBotTodoDetail(todoRef);
+    if (!detail) throw new Error(`未找到事项 ${todoRef}`);
+    return { detail, enqueuedMessageId: null };
+  },
+
+  async retryDelegatedChild(childThreadId: string, prompt?: string): Promise<ProjectRun> {
+    if (isTauriRuntime()) {
+      return invoke<ProjectRun>('retry_delegated_child', {
+        childThreadId,
+        prompt: prompt ?? null,
+      });
+    }
+    throw new Error('当前环境不支持原址重试子任务');
   },
 
   async addBotTodoComment(params: {

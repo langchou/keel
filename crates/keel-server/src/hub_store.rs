@@ -139,6 +139,18 @@ pub struct HubBotRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
     pub blind_push_sent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck_exit_code: Option<i32>,
+}
+
+/// Extended runtime scheduling/precheck/circuit-breaker metadata persisted in `hub_shared_bots`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubBotRuntimeMeta {
+    pub timezone: String,
+    pub precheck_cmd: String,
+    pub runs_in: String,
+    pub consecutive_failures: i64,
 }
 
 /// High-level storage and operational counters for `KeelHubStore`.
@@ -704,6 +716,14 @@ impl KeelHubStore {
         bot.updated_at = now;
 
         let command_json = serde_json::to_string(&bot.command)?;
+        let has_embedded_meta = i64::from(bot.description.contains("<!--keel-orca-bot:"));
+        let (parsed_tz, parsed_precheck, parsed_runs_in) =
+            extract_embedded_runtime_meta(&bot.description);
+        let insert_runs_in = if parsed_runs_in.is_empty() {
+            "home_chat"
+        } else {
+            parsed_runs_in.as_str()
+        };
 
         let conn = self.lock_conn()?;
         conn.execute(
@@ -713,14 +733,14 @@ impl KeelHubStore {
                 command_json, working_dir, timeout_secs, interval_secs, schedule_cron,
                 enabled, status, scope_summary, thread_id,
                 notify_on_success, notify_on_failure, last_run_at, last_summary,
-                created_at, updated_at
+                created_at, updated_at, timezone, precheck_cmd, runs_in
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11,
                 ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20,
                 ?21, ?22, ?23, ?24,
-                ?25, ?26
+                ?25, ?26, ?27, ?28, ?29
              )
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -746,7 +766,10 @@ impl KeelHubStore {
                 notify_on_failure = excluded.notify_on_failure,
                 last_run_at = COALESCE(excluded.last_run_at, hub_shared_bots.last_run_at),
                 last_summary = COALESCE(excluded.last_summary, hub_shared_bots.last_summary),
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                timezone = CASE WHEN ?30 != 0 OR excluded.timezone != '' THEN excluded.timezone ELSE hub_shared_bots.timezone END,
+                precheck_cmd = CASE WHEN ?30 != 0 OR excluded.precheck_cmd != '' THEN excluded.precheck_cmd ELSE hub_shared_bots.precheck_cmd END,
+                runs_in = CASE WHEN ?30 != 0 THEN excluded.runs_in ELSE hub_shared_bots.runs_in END",
             params![
                 &bot.id,
                 &bot.name,
@@ -774,6 +797,10 @@ impl KeelHubStore {
                 &bot.last_summary,
                 &bot.created_at,
                 &bot.updated_at,
+                &parsed_tz,
+                &parsed_precheck,
+                insert_runs_in,
+                has_embedded_meta,
             ],
         )?;
         Ok(bot)
@@ -841,14 +868,158 @@ impl KeelHubStore {
         Ok(())
     }
 
+    pub fn list_all_bot_runtime_meta(
+        &self,
+    ) -> ServerResult<std::collections::HashMap<String, HubBotRuntimeMeta>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, COALESCE(timezone, ''), COALESCE(precheck_cmd, ''),
+                    COALESCE(runs_in, 'home_chat'), COALESCE(consecutive_failures, 0)
+             FROM hub_shared_bots",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    HubBotRuntimeMeta {
+                        timezone: r.get(1)?,
+                        precheck_cmd: r.get(2)?,
+                        runs_in: r.get(3)?,
+                        consecutive_failures: r.get(4)?,
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub fn get_bot_runtime_meta(&self, bot_id: &str) -> ServerResult<HubBotRuntimeMeta> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT COALESCE(timezone, ''), COALESCE(precheck_cmd, ''),
+                        COALESCE(runs_in, 'home_chat'), COALESCE(consecutive_failures, 0)
+                 FROM hub_shared_bots WHERE id = ?1",
+                params![bot_id],
+                |r| {
+                    Ok(HubBotRuntimeMeta {
+                        timezone: r.get(0)?,
+                        precheck_cmd: r.get(1)?,
+                        runs_in: r.get(2)?,
+                        consecutive_failures: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_else(|| HubBotRuntimeMeta {
+            runs_in: "home_chat".to_string(),
+            ..Default::default()
+        }))
+    }
+
+    pub fn set_bot_runtime_meta(
+        &self,
+        bot_id: &str,
+        timezone: Option<&str>,
+        precheck_cmd: Option<&str>,
+        runs_in: Option<&str>,
+    ) -> ServerResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        if let Some(tz) = timezone {
+            conn.execute(
+                "UPDATE hub_shared_bots SET timezone = ?2, updated_at = ?3 WHERE id = ?1",
+                params![bot_id, tz.trim(), &now],
+            )?;
+        }
+        if let Some(pre) = precheck_cmd {
+            conn.execute(
+                "UPDATE hub_shared_bots SET precheck_cmd = ?2, updated_at = ?3 WHERE id = ?1",
+                params![bot_id, pre.trim(), &now],
+            )?;
+        }
+        if let Some(ri) = runs_in {
+            let norm = if ri.trim().eq_ignore_ascii_case("new_chat")
+                || ri.trim().eq_ignore_ascii_case("new")
+            {
+                "new_chat"
+            } else {
+                "home_chat"
+            };
+            conn.execute(
+                "UPDATE hub_shared_bots SET runs_in = ?2, updated_at = ?3 WHERE id = ?1",
+                params![bot_id, norm, &now],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Updates failure counter & circuit breaker state after a bot run finishes.
+    /// Returns `(new_consecutive_failures, next_bot_status)`.
+    pub fn record_bot_run_outcome_state(
+        &self,
+        bot_id: &str,
+        succeeded: bool,
+        failure_threshold: i64,
+        last_run_at: Option<&str>,
+        last_summary: Option<&str>,
+    ) -> ServerResult<(i64, String)> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        let current_failures: i64 = conn
+            .query_row(
+                "SELECT COALESCE(consecutive_failures, 0) FROM hub_shared_bots WHERE id = ?1",
+                params![bot_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let (next_failures, next_status) = if succeeded {
+            (0i64, "idle".to_string())
+        } else {
+            let nf = current_failures.saturating_add(1);
+            let st = if nf >= failure_threshold.max(1) {
+                "circuit_open".to_string()
+            } else {
+                "error".to_string()
+            };
+            (nf, st)
+        };
+        conn.execute(
+            "UPDATE hub_shared_bots
+             SET status = ?2,
+                 consecutive_failures = ?3,
+                 last_run_at = COALESCE(?4, last_run_at),
+                 last_summary = COALESCE(?5, last_summary),
+                 updated_at = ?6
+             WHERE id = ?1",
+            params![bot_id, &next_status, next_failures, last_run_at, last_summary, &now],
+        )?;
+        Ok((next_failures, next_status))
+    }
+
+    pub fn reset_bot_circuit_breaker(&self, bot_id: &str) -> ServerResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE hub_shared_bots
+             SET consecutive_failures = 0,
+                 status = CASE WHEN status = 'circuit_open' THEN 'idle' ELSE status END,
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![bot_id, &now],
+        )?;
+        Ok(())
+    }
+
     pub fn insert_bot_run(&self, run: &HubBotRun) -> ServerResult<()> {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO hub_bot_runs (
                 run_id, bot_id, trigger_source, triggered_by_node, status,
                 exit_code, stdout_log, stderr_log, summary,
-                started_at, finished_at, duration_ms, blind_push_sent
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                started_at, finished_at, duration_ms, blind_push_sent, precheck_exit_code
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 &run.run_id,
                 &run.bot_id,
@@ -863,8 +1034,21 @@ impl KeelHubStore {
                 &run.finished_at,
                 &run.duration_ms,
                 i64::from(run.blind_push_sent),
+                &run.precheck_exit_code,
             ],
         )?;
+        // Rolling retention: keep latest 500 runs per bot.
+        let _ = conn.execute(
+            "DELETE FROM hub_bot_runs
+             WHERE bot_id = ?1
+               AND run_id NOT IN (
+                   SELECT run_id FROM hub_bot_runs
+                   WHERE bot_id = ?1
+                   ORDER BY started_at DESC, run_id DESC
+                   LIMIT 500
+               )",
+            params![&run.bot_id],
+        );
         Ok(())
     }
 
@@ -879,7 +1063,8 @@ impl KeelHubStore {
                  summary = ?6,
                  finished_at = ?7,
                  duration_ms = ?8,
-                 blind_push_sent = ?9
+                 blind_push_sent = ?9,
+                 precheck_exit_code = ?10
              WHERE run_id = ?1",
             params![
                 &run.run_id,
@@ -891,18 +1076,19 @@ impl KeelHubStore {
                 &run.finished_at,
                 &run.duration_ms,
                 i64::from(run.blind_push_sent),
+                &run.precheck_exit_code,
             ],
         )?;
         Ok(())
     }
 
     pub fn list_bot_runs(&self, bot_id: &str, limit: usize) -> ServerResult<Vec<HubBotRun>> {
-        let limit = limit.clamp(1, 200) as i64;
+        let limit = limit.clamp(1, 500) as i64;
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT run_id, bot_id, trigger_source, triggered_by_node, status,
                     exit_code, stdout_log, stderr_log, summary,
-                    started_at, finished_at, duration_ms, blind_push_sent
+                    started_at, finished_at, duration_ms, blind_push_sent, precheck_exit_code
              FROM hub_bot_runs
              WHERE bot_id = ?1
              ORDER BY started_at DESC, run_id DESC
@@ -924,6 +1110,7 @@ impl KeelHubStore {
                     finished_at: row.get(10)?,
                     duration_ms: row.get(11)?,
                     blind_push_sent: row.get::<_, i64>(12)? != 0,
+                    precheck_exit_code: row.get(13).ok().flatten(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1166,16 +1353,64 @@ fn apply_migrations(conn: &Connection) -> ServerResult<()> {
             ON hub_bot_runs (bot_id, started_at DESC);
         ",
     )?;
-    // Idempotent column migrations for existing `hub.db` installations upgrading to ACP Bots.
+    // Idempotent column migrations for existing `hub.db` installations upgrading to ACP Bots
+    // and Orca Bot v2 scheduling (IANA timezone, precheck_cmd, runs_in, circuit breaker).
     for stmt in [
         "ALTER TABLE hub_shared_bots ADD COLUMN model_id TEXT",
         "ALTER TABLE hub_shared_bots ADD COLUMN effort TEXT",
         "ALTER TABLE hub_shared_bots ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'",
         "ALTER TABLE hub_shared_bots ADD COLUMN system_prompt TEXT",
+        "ALTER TABLE hub_shared_bots ADD COLUMN timezone TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE hub_shared_bots ADD COLUMN precheck_cmd TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE hub_shared_bots ADD COLUMN runs_in TEXT NOT NULL DEFAULT 'home_chat'",
+        "ALTER TABLE hub_shared_bots ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE hub_bot_runs ADD COLUMN precheck_exit_code INTEGER",
     ] {
         let _ = conn.execute(stmt, []);
     }
     Ok(())
+}
+
+fn extract_embedded_runtime_meta(description: &str) -> (String, String, String) {
+    const PREFIX: &str = "<!--keel-orca-bot:v1:";
+    const SUFFIX: &str = "-->";
+    let Some(start) = description.find(PREFIX) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let json_start = start + PREFIX.len();
+    let Some(rel_end) = description[json_start..].find(SUFFIX) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&description[json_start..json_start + rel_end]) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let tz = val
+        .get("timezone")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let precheck = val
+        .get("precheckCmd")
+        .or_else(|| val.get("precheck_cmd"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let runs_in_raw = val
+        .get("runsIn")
+        .or_else(|| val.get("runs_in"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("home_chat");
+    let runs_in = if runs_in_raw.eq_ignore_ascii_case("new_chat")
+        || runs_in_raw.eq_ignore_ascii_case("new")
+    {
+        "new_chat".to_string()
+    } else {
+        "home_chat".to_string()
+    };
+    (tz, precheck, runs_in)
 }
 
 type LeaseTuple = (String, String, i64, String, Option<String>, i64, String);

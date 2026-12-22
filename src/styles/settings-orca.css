@@ -121,19 +121,8 @@
     padding: 6px 2px 8px;
   }
 
-  .ks-nav-group {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .ks-nav-group-label {
-    padding: 0 10px 4px;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.03em;
-    color: var(--ink-muted);
-    user-select: none;
+  .ks-rail-scroll.ks-rail-flat {
+    gap: 3px;
   }
 
   .ks-nav-item {
@@ -1477,6 +1466,166 @@
     background: var(--hover);
   }
 
+  /* ── Compact 4-Theme Selector Grid (Tab 1) ── */
+  .ks-theme-compact-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .ks-theme-compact-card {
+    position: relative;
+    padding: 8px 10px;
+    border-radius: var(--r-ctl);
+    background: var(--surface-canvas);
+    border: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    text-align: left;
+    transition: border-color var(--dur-fast) var(--ease-fast), background var(--dur-fast) var(--ease-fast);
+  }
+
+  .ks-theme-compact-card:hover {
+    border-color: var(--line-strong);
+    background: var(--hover);
+  }
+
+  .ks-theme-compact-card.active {
+    border-color: var(--accent-border);
+    background: var(--accent-bg);
+  }
+
+  .ks-theme-swatch {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid var(--line-mid);
+    position: relative;
+    overflow: hidden;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 3px;
+  }
+
+  .ks-theme-swatch-panel {
+    position: absolute;
+    inset: 4px 0 0 8px;
+    border-top-left-radius: 3px;
+  }
+
+  .ks-theme-swatch-dot {
+    position: relative;
+    z-index: 1;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+  }
+
+  .ks-theme-compact-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .ks-theme-compact-name {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ks-theme-compact-mode {
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+
+  .ks-theme-compact-check {
+    color: var(--accent-signal);
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  /* ── Compact MCP Hub Status Capsule (Tab 3 Header) ── */
+  .ks-hub-capsule {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: var(--r-pill);
+    background: var(--surface-recessed);
+    border: 1px solid var(--line-soft);
+    color: var(--ink-secondary);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast);
+  }
+
+  .ks-hub-capsule:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    color: var(--ink-primary);
+  }
+
+  .ks-hub-capsule:disabled {
+    cursor: default;
+    opacity: 0.8;
+  }
+
+  /* ── Single-Row L1/L2/L3 Memory Tier Pills (Tab 3) ── */
+  .ks-tier-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .ks-tier-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--r-pill);
+    background: var(--surface-canvas);
+    border: 1px solid var(--line-soft);
+    color: var(--ink-muted);
+    font-size: 12px;
+    font-weight: 450;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: border-color var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast), background var(--dur-fast) var(--ease-fast);
+  }
+
+  .ks-tier-pill:hover {
+    border-color: var(--line-strong);
+    color: var(--ink-primary);
+  }
+
+  .ks-tier-pill.active {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+
+  /* ── Inline Git Base Branch Control (Tab 5) ── */
+  .ks-branch-control {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .ks-branch-input {
+    width: 118px;
+    height: 28px;
+    padding: 0 9px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .ks-disclosure-chev {
       transition: none;
@@ -1508,13 +1657,6 @@
       padding: 4px 0;
     }
 
-    .ks-nav-group {
-      flex-direction: row;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .ks-nav-group-label,
     .ks-rail-foot {
       display: none;
     }
@@ -1533,8 +1675,9 @@
     }
 
     .ks-field-grid-2,
-    .ks-kv-grid {
-      grid-template-columns: 1fr;
+    .ks-kv-grid,
+    .ks-theme-compact-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 }

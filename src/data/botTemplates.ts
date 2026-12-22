@@ -59,6 +59,7 @@ export interface BotOrcaConfig {
   scheduleTime: string;
   scheduleDay: number;
   scheduleCron: string;
+  timezone?: string;
   eventTriggers: string[];
   precheckCmd: string;
   runsIn: BotRunsIn;
@@ -85,6 +86,7 @@ export interface BotTemplateDefinition {
   scheduleTime: string;
   scheduleDay: number;
   scheduleCron: string;
+  timezone?: string;
   eventTriggers: string[];
   precheckCmd: string;
   runsIn: BotRunsIn;
@@ -217,7 +219,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplateDefinition> = [
     purpose: '作为单一主入口统筹多个本地仓库、专职 Bot 与 Mesh 远端设备，负责拆解需求、隔离派发并汇总交付结果。',
     watches: '已接入的所有本地 Git 仓库、在册专职 Bot、在线 Mesh 节点以及当前进行中的委派子任务',
     does: '先盘点仓库/Bot/节点状态，再将代码改动通过 Worktree 隔离派发至目标仓库，将专项任务路由给最合适的专职 Bot，并在全部完成后统一复核 Diff 与产出',
-    reports: '先给出简明总控结论与任务状态表，再附上涉及仓库、Diff 统计、验证结果与需人工拍板的事项',
+    reports: '所有结单交付摘要与 Spec/文件/Diff/Commit/Release 链接必须写入对应事项的 resolution_summary；主聊天回复严格控制在 8 行以内并附 [#seq 标题](keel://todo/<seq>) 直达链接',
     instructions: [
       '# 研发主管 (SOUL.md)',
       '',
@@ -227,7 +229,11 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplateDefinition> = [
       '- 收到涉及具体仓库、多模块或多专长的需求时，优先通过 `list_workspaces` / `list_bots` / `list_active_tasks` 盘点全局，再做清晰拆解。',
       '- 凡涉及代码修改的任务，默认使用 `isolation: "worktree"` 隔离执行，不污染用户当前工作区；只读分析与调研可使用 `shared`。',
       '- 发现现有专职 Bot 能更好承接任务时，直接通过 `agent_handle` 委派并保留其引擎、人设与长期记忆。',
-      '- 绝不向自己递归委派；所有子任务完成后主动汇总核心结论、Diff 影响面与待决策项。',
+      '- 绝不向自己递归委派；并行子任务默认采用 Quiescence 静默汇聚，全部收口或遇 `ask_parent` 提问时统一处理。',
+      '',
+      '## 交付收口与精简回执',
+      '- 事项结单时必须调用 `bot_todo(action="update", status="done", resolution_summary=...)`，将完整交付结论、关键 Spec/文件/Diff/Commit/Release 路径写入 `resolution_summary`（系统自动提取直达链接并点亮「待查阅」收件箱）。',
+      '- 主聊天结单汇报严格控制在 8 行以内：一行结论 + 关键变更/验证结果 + `[#seq 标题](keel://todo/<seq>)` 事项直达链接，避免刷屏大段日志。',
     ].join('\n'),
     defaultMemoryScope: 'global',
     triggerKind: 'manual',
@@ -417,6 +423,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplateDefinition> = [
     scheduleTime: '09:00',
     scheduleDay: 1,
     scheduleCron: '',
+    timezone: '',
     eventTriggers: [],
     precheckCmd: '',
     runsIn: 'home_chat',
@@ -519,6 +526,7 @@ export function createConfigFromTemplate(templateId: BotTemplateId): BotOrcaConf
     scheduleTime: tpl.scheduleTime,
     scheduleDay: tpl.scheduleDay,
     scheduleCron: tpl.scheduleCron,
+    timezone: '',
     eventTriggers: [...tpl.eventTriggers],
     precheckCmd: tpl.precheckCmd,
     runsIn: tpl.runsIn,
@@ -1452,6 +1460,7 @@ function hydrateBotOrcaConfigFromJson(
       scheduleTime: asString(parsedUnknown.scheduleTime).trim() || inferredSchedule.time,
       scheduleDay,
       scheduleCron: effectiveCron,
+      timezone: asString(parsedUnknown.timezone).trim(),
       eventTriggers: asStringArray(parsedUnknown.eventTriggers),
       precheckCmd: asString(parsedUnknown.precheckCmd),
       runsIn: parsedUnknown.runsIn === 'new_chat' ? 'new_chat' : 'home_chat',
@@ -1542,6 +1551,7 @@ export function parseBotOrcaConfig(
     scheduleTime: inferredSchedule.time,
     scheduleDay: inferredSchedule.day,
     scheduleCron: safeBotCron ?? '',
+    timezone: '',
     eventTriggers: [],
     precheckCmd: '',
     runsIn: 'home_chat',
@@ -1593,6 +1603,7 @@ export function legacyAgentToBotRecord(
     scheduleTime: '09:00',
     scheduleDay: 1,
     scheduleCron: '',
+    timezone: '',
     eventTriggers: [],
     precheckCmd: '',
     runsIn: 'home_chat',

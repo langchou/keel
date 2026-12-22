@@ -26,7 +26,6 @@ import {
   Search,
   Server,
   Sliders,
-  SquarePen,
   Trash,
   Waypoints,
   X,
@@ -206,11 +205,6 @@ function botStatusMeta(status: string): { label: string; tone: 'ok' | 'run' | 'w
   if (s === 'paused') return { label: '已暂停', tone: 'warn' };
   if (s === 'offline') return { label: '离线', tone: 'muted' };
   return { label: '待命', tone: 'muted' };
-}
-
-function isBotOnline(bot: SharedBotRecord): boolean {
-  const s = bot.status.toLowerCase();
-  return s === 'online' || s === 'running' || s === 'active';
 }
 
 export function Sidebar({
@@ -474,13 +468,14 @@ export function Sidebar({
   const isBotsView = mainView === 'bots' || mainView === 'agents';
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const hasQuery = normalizedQuery.length > 0;
+  const isSidebarOffcanvasHidden = sideCollapsed && !mobileSideOpen;
 
-  const effectiveBotsOnlineCount = useMemo(() => {
-    if (bots !== undefined || resolvedBots.length > 0) {
-      return resolvedBots.filter(isBotOnline).length;
+  useEffect(() => {
+    if (isSidebarOffcanvasHidden) {
+      dragDepthRef.current = 0;
+      setDragFolderOver(false);
     }
-    return sharedBotsOnlineCount;
-  }, [bots, resolvedBots, sharedBotsOnlineCount]);
+  }, [isSidebarOffcanvasHidden]);
 
   const registeredBotHandleSig = buildRegisteredBotHandleSignature(resolvedBots);
   const registeredBotHandleKeys = useMemo(
@@ -654,8 +649,6 @@ export function Sidebar({
     useParentRunningBotIds ? undefined : childStatsByParent,
     useParentRunningBotIds ? undefined : threadFlags,
   ]);
-
-  const runningBotsCount = effectiveRunningBotIds.size;
 
   const gatedQueryRepoNameById = hasQuery ? repoNameById : undefined;
   const queryFilteredBotEntries = useMemo(
@@ -1216,15 +1209,6 @@ export function Sidebar({
     );
   };
 
-  const totalBotTodoDecisions = useMemo(() => {
-    if (!todoDecisionCountByBotId || todoDecisionCountByBotId.size === 0) return 0;
-    let total = 0;
-    todoDecisionCountByBotId.forEach((n) => {
-      total += n;
-    });
-    return total;
-  }, [todoDecisionCountByBotId]);
-
   const botHeaderCount = resolveSidebarBotHeaderCount({
     hasQuery,
     statusFilter,
@@ -1296,156 +1280,21 @@ export function Sidebar({
       data-keel-sidebar="true"
       className={`sidebar ${sideCollapsed ? 'collapsed' : ''} ${!mobileSideOpen ? 'mobile-hidden' : ''} ${dragFolderOver ? 'drag-folder-over' : ''}`}
       aria-label="空间与导航"
+      aria-hidden={isSidebarOffcanvasHidden ? true : undefined}
+      inert={isSidebarOffcanvasHidden ? true : undefined}
       onDragEnter={handleSidebarDragEnter}
       onDragOver={handleSidebarDragOver}
       onDragLeave={handleSidebarDragLeave}
       onDrop={handleSidebarDrop}
     >
-      {dragFolderOver && !sideCollapsed && (
+      {dragFolderOver && !isSidebarOffcanvasHidden && (
         <div className="sb-drop-overlay" aria-live="polite">
           <FolderPlus size={20} strokeWidth={1.6} />
           <span>松开添加项目文件夹</span>
           <span className="sb-drop-overlay-sub">拖入本地目录即可注册为工作区仓库</span>
         </div>
       )}
-      {sideCollapsed ? (
-        <>
-          <div className="rail-group">
-            <button
-              type="button"
-              className={`rail-btn ${mainView === 'home' ? 'active' : ''}`}
-              title="主页"
-              aria-label="主页"
-              onClick={() => onSetMainView(mainView === 'home' ? 'chat' : 'home')}
-            >
-              <Home size={16} strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              className="rail-btn action-icon"
-              title={`新对话 (${newChatShortcut})`}
-              aria-label="新对话"
-              onClick={() => onStartNewChat(GLOBAL_SPACE_ID)}
-            >
-              <SquarePen size={16} strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              className={`rail-btn ${isBotsView ? 'active' : ''}`}
-              title={
-                totalBotTodoDecisions > 0
-                  ? `Bot（${totalBotTodoDecisions} 项事项待拍板${
-                      runningBotsCount > 0 ? ` · ${runningBotsCount} 个工作中` : ''
-                    }）`
-                  : runningBotsCount > 0
-                    ? `Bot（${runningBotsCount} 个工作中）`
-                    : effectiveBotsOnlineCount > 0
-                      ? `Bot (${effectiveBotsOnlineCount} 在线)`
-                      : 'Bot'
-              }
-              aria-label={
-                totalBotTodoDecisions > 0
-                  ? `Bot（${totalBotTodoDecisions} 项事项待拍板）`
-                  : 'Bot'
-              }
-              onClick={handleOpenBots}
-            >
-              <BotMessageSquare size={16} strokeWidth={1.6} />
-              {totalBotTodoDecisions > 0 ? (
-                <span className="rail-online-dot decision" aria-hidden="true" />
-              ) : runningBotsCount > 0 ? (
-                <span className="rail-online-dot running" aria-hidden="true" />
-              ) : (
-                effectiveBotsOnlineCount > 0 && (
-                  <span className="rail-online-dot" aria-hidden="true" />
-                )
-              )}
-            </button>
-            <button
-              type="button"
-              className={`rail-btn ${mainView === 'mesh' ? 'active' : ''}`}
-              title={meshInitialized ? `Keel Connect (${meshOnlineCount} 在线)` : 'Keel Connect'}
-              aria-label="Keel Connect"
-              onClick={() => onSetMainView(mainView === 'mesh' ? 'chat' : 'mesh')}
-            >
-              <Waypoints size={16} strokeWidth={1.6} />
-              {meshInitialized && meshOnlineCount > 0 && (
-                <span className="rail-online-dot" aria-hidden="true" />
-              )}
-            </button>
-            <div className="rail-divider" />
-            <button
-              type="button"
-              className={`rail-btn ${mainView === 'chat' && activeRepo === GLOBAL_SPACE_ID ? 'active' : ''}`}
-              title="自由空间"
-              aria-label="自由空间"
-              onClick={() => {
-                onSetMainView('chat');
-                const first = visibleProjects.find(
-                  (p) =>
-                    p.repo === GLOBAL_SPACE_ID &&
-                    !allBotThreadIds.has(p.id) &&
-                    p.threadSource !== 'subagent',
-                );
-                if (first) onSwitchProject(first.id, GLOBAL_SPACE_ID);
-                else onStartNewChat(GLOBAL_SPACE_ID);
-              }}
-            >
-              <MessageSquare size={16} strokeWidth={1.6} />
-            </button>
-            <div className="rail-repos-scroll">
-              {repos.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  className={`rail-btn ${mainView === 'chat' && activeRepo === r.id ? 'active' : ''}`}
-                  title={r.name}
-                  onClick={() => {
-                    onSetMainView('chat');
-                    const first = visibleProjects.find(
-                      (p) => p.repo === r.id && !allBotThreadIds.has(p.id),
-                    );
-                    if (first) onSwitchProject(first.id, r.id);
-                    else onStartNewChat(r.id);
-                  }}
-                >
-                  <span>{r.short || r.name.charAt(0).toUpperCase()}</span>
-                </button>
-              ))}
-              <button
-                type="button"
-                className="rail-btn action-icon"
-                title="打开项目"
-                aria-label="打开项目"
-                onClick={onOpenRepoModal}
-              >
-                <FolderPlus size={16} strokeWidth={1.6} />
-              </button>
-            </div>
-          </div>
-
-          <div className="rail-group">
-            <button
-              type="button"
-              className={`rail-btn ${mainView === 'extensions' ? 'active' : ''}`}
-              title="扩展"
-              aria-label="扩展"
-              onClick={() => onSetMainView(mainView === 'extensions' ? 'chat' : 'extensions')}
-            >
-              <Blocks size={16} strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              className={`rail-btn ${mainView === 'settings' ? 'active' : ''}`}
-              title={`设置 (${settingsShortcut})`}
-              aria-label="设置"
-              onClick={() => onSetMainView(mainView === 'settings' ? 'chat' : 'settings')}
-            >
-              <Sliders size={16} strokeWidth={1.6} />
-            </button>
-          </div>
-        </>
-      ) : (
+      {isSidebarOffcanvasHidden ? null : (
         <>
           <div className="sb-top">
             {showHostSwitcher && (
@@ -1856,6 +1705,8 @@ export function Sidebar({
                             className={`sb-bot-row-wrap ${isBotSelected ? 'active' : ''} ${
                               isBotRunning ? 'is-running' : ''
                             } ${botTodoDecisionCount > 0 ? 'has-decision' : ''} ${
+                              onOpenBotChat ? 'has-actions' : ''
+                            } ${
                               isChatCollapsed && (isHomeChatActive || hasActiveExtra)
                                 ? 'chat-active-collapsed'
                                 : ''
@@ -1883,59 +1734,51 @@ export function Sidebar({
                             <button
                               type="button"
                               className="sb-bot-row"
-                              title={`进入 ${bot.name} 主聊天 (${bot.handle}) · ${bot.hostNodeName || '本机'}${
+                              title={`进入 ${bot.name} 主聊天 (${bot.handle}) · ${hostShort} · ${status.label}${
                                 botTodoDecisionCount > 0
                                   ? ` · ${botTodoDecisionCount} 项事项待拍板`
                                   : ''
-                              }${isBotRunning ? ' · 工作中' : ''}`}
+                              }`}
                               onClick={() => handleOpenBotHomeChat(bot)}
                             >
-                              <span
-                                className={`sb-bot-avatar ${isBotRunning ? 'running' : ''}`}
-                                aria-hidden="true"
-                              >
+                              <span className="sb-bot-avatar" aria-hidden="true">
                                 <EntityMonogram
                                   seed={bot.id || bot.name}
                                   label={bot.handle || bot.name}
                                   isSupervisor={Boolean(bot.isSupervisor)}
-                                  size={22}
+                                  size={18}
                                 />
                               </span>
-                              <span className="sb-bot-copy">
-                                <span className="sb-bot-name-line">
-                                  <span className="sb-bot-name">{bot.name}</span>
-                                  {bot.isSupervisor && (
-                                    <span className="em-supervisor-tag">主管</span>
-                                  )}
-                                </span>
-                                <span className="sb-bot-sub">
-                                  <span className="sb-bot-host">{hostShort}</span>
-                                  <span className="sb-bot-sep" aria-hidden="true">·</span>
-                                  <span className={`sb-bot-status ${status.tone}`}>
-                                    {isBotRunning && (
-                                      <span className="sb-bot-live-dot" aria-hidden="true" />
-                                    )}
-                                    <span>{status.label}</span>
-                                  </span>
-                                </span>
+                              <span className="sb-bot-name-line">
+                                <span className="sb-bot-name">{bot.name}</span>
+                                {bot.isSupervisor && (
+                                  <span className="em-supervisor-tag">主管</span>
+                                )}
                               </span>
-                              {botTodoDecisionCount > 0 && (
-                                <span
-                                  className="sb-bot-decision-badge mono"
-                                  title={`${botTodoDecisionCount} 项事项待拍板`}
-                                  aria-label={`${botTodoDecisionCount} 项事项待拍板`}
-                                >
-                                  <span className="sb-bot-decision-dot" aria-hidden="true" />
-                                  <span>
-                                    {botTodoDecisionCount > 9 ? '9+' : botTodoDecisionCount}
+                              <span className="sb-bot-tail">
+                                {botTodoDecisionCount > 0 ? (
+                                  <span
+                                    className="sb-bot-decision-badge mono"
+                                    title={`${botTodoDecisionCount} 项事项待拍板`}
+                                    aria-label={`${botTodoDecisionCount} 项事项待拍板`}
+                                  >
+                                    <span className="sb-bot-decision-dot" aria-hidden="true" />
+                                    <span>
+                                      {botTodoDecisionCount > 9 ? '9+' : botTodoDecisionCount}
+                                    </span>
                                   </span>
-                                </span>
-                              )}
-                              {isBotRunning && (
-                                <span className="sb-bot-run-badge" aria-label="工作中">
-                                  <LoaderCircle className="run-icon" size={12} strokeWidth={1.9} />
-                                </span>
-                              )}
+                                ) : isBotRunning ? (
+                                  <span className="sb-bot-run-badge" aria-label="工作中">
+                                    <LoaderCircle className="run-icon" size={12} strokeWidth={1.85} />
+                                  </span>
+                                ) : status.tone === 'ok' || status.tone === 'warn' ? (
+                                  <span
+                                    className={`sb-bot-status-dot ${status.tone}`}
+                                    title={status.label}
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                              </span>
                             </button>
                             {onOpenBotChat && (
                               <div className="sb-bot-actions">
@@ -2518,7 +2361,7 @@ export function Sidebar({
                                   </button>
                                   <button
                                     type="button"
-                                    className="sb-proj-new-btn"
+                                    className="sb-row-act-btn"
                                     title={`在 ${r.name} 新建线程`}
                                     aria-label={`在 ${r.name} 新建线程`}
                                     onClick={(e) => {
@@ -2527,8 +2370,7 @@ export function Sidebar({
                                       onCloseMobile();
                                     }}
                                   >
-                                    <Plus size={11} strokeWidth={2} />
-                                    <span>新线程</span>
+                                    <Plus size={13} strokeWidth={1.8} />
                                   </button>
                                 </div>
                               </div>

@@ -1749,143 +1749,379 @@ pub async fn import_external_mcp_configs(
 }
 
 /* =========================================================================
- * 3. Rust-Persisted Extended Settings (Migrated from extSettings.ts)
+ * 3. Rust-Persisted Extended Settings (12 Real Runtime-Wired Fields)
  * ========================================================================= */
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyExternalMcpServerEntry {
-    pub id: String,
-    pub name: String,
-    pub transport: String,
-    pub command_or_url: String,
-    #[serde(default)]
-    pub args: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
+const MIGRATED_EXT_MCP_META_KEY: &str = "migrated_ext_mcp_servers_v1";
+
+fn default_parallel_split_policy() -> &'static str {
+    "conservative"
+}
+
+fn split_legacy_shell_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            in_quote = Some(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if escaped {
+        current.push('\\');
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Idempotent startup migration (`meta['migrated_ext_mcp_servers_v1'] == '1'`) that moves
+/// legacy `extended_settings.externalMcpServers` entries into the authoritative SQLite
+/// `external_mcp_servers` table with case-insensitive name deduplication.
+pub(crate) fn migrate_legacy_ext_mcp_servers_once(conn: &Connection) -> Result<(), String> {
+    let already_migrated: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![MIGRATED_EXT_MCP_META_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed to check legacy MCP migration gate: {e}"))?;
+
+    if already_migrated.as_deref() == Some("1") {
+        return Ok(());
+    }
+
+    let has_ext_table: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'extended_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed to inspect extended_settings table: {e}"))?;
+
+    let raw_json: Option<String> = if has_ext_table.is_some() {
+        conn.query_row(
+            "SELECT settings_json FROM extended_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed to read legacy extended_settings: {e}"))?
+    } else {
+        None
+    };
+
+    let legacy_entries: Vec<Value> = match raw_json.as_deref() {
+        Some(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v) => v
+                .get("externalMcpServers")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!(
+                    "Skipping legacy externalMcpServers migration due to malformed extended_settings JSON: {err}"
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+
+    if !legacy_entries.is_empty() {
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS external_mcp_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                transport TEXT NOT NULL CHECK (transport IN ('stdio', 'http')),
+                command TEXT NOT NULL DEFAULT '',
+                args_json TEXT NOT NULL DEFAULT '[]',
+                url TEXT NOT NULL DEFAULT '',
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                env_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                bot_id TEXT,
+                last_probe_ok INTEGER,
+                last_probe_tools_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_external_mcp_enabled
+                ON external_mcp_servers(enabled, bot_id);
+            "#,
+        )
+        .map_err(|e| format!("failed to ensure external_mcp_servers table during migration: {e}"))?;
+    }
+
+    conn.execute_batch("SAVEPOINT migrate_ext_mcp_v1")
+        .map_err(|e| format!("failed to start legacy MCP migration savepoint: {e}"))?;
+
+    let migrate_res: Result<(), String> = (|| {
+        if !legacy_entries.is_empty() {
+            let mut seen_names: HashSet<String> = HashSet::new();
+            let mut seen_ids: HashSet<String> = HashSet::new();
+
+            {
+                let mut name_stmt = conn
+                    .prepare("SELECT TRIM(name) FROM external_mcp_servers WHERE bot_id IS NULL")
+                    .map_err(|e| format!("failed to query existing external MCP names: {e}"))?;
+                let rows = name_stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| format!("failed to read existing external MCP names: {e}"))?;
+                for name in rows.flatten() {
+                    let key = name.trim().to_lowercase();
+                    if !key.is_empty() {
+                        seen_names.insert(key);
+                    }
+                }
+            }
+
+            {
+                let mut id_stmt = conn
+                    .prepare("SELECT id FROM external_mcp_servers")
+                    .map_err(|e| format!("failed to query existing external MCP ids: {e}"))?;
+                let rows = id_stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| format!("failed to read existing external MCP ids: {e}"))?;
+                for id in rows.flatten() {
+                    seen_ids.insert(id);
+                }
+            }
+
+            let first_non_empty_str =
+                |obj: &serde_json::Map<String, Value>, keys: &[&str]| -> String {
+                    for key in keys {
+                        if let Some(s) = obj.get(*key).and_then(Value::as_str) {
+                            let trimmed = s.trim();
+                            if !trimmed.is_empty() {
+                                return trimmed.to_string();
+                            }
+                        }
+                    }
+                    String::new()
+                };
+
+            let now = chrono::Utc::now().to_rfc3339();
+            for item in &legacy_entries {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                let name_key = name.to_lowercase();
+                if seen_names.contains(&name_key) {
+                    continue;
+                }
+
+                let raw_transport = obj
+                    .get("transport")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stdio")
+                    .trim()
+                    .to_ascii_lowercase();
+                let transport = match raw_transport.as_str() {
+                    "http" | "https" | "sse" | "streamable-http" | "streamable_http" => "http",
+                    _ => "stdio",
+                };
+
+                let raw_endpoint = if transport == "http" {
+                    first_non_empty_str(obj, &["commandOrUrl", "command_or_url", "url", "endpoint"])
+                } else {
+                    first_non_empty_str(
+                        obj,
+                        &["commandOrUrl", "command_or_url", "command", "endpoint"],
+                    )
+                };
+
+                let (command, args, url_str) = if transport == "http" {
+                    let Ok(parsed) = Url::parse(&raw_endpoint) else {
+                        continue;
+                    };
+                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                        continue;
+                    }
+                    (String::new(), Vec::new(), raw_endpoint)
+                } else {
+                    let mut parsed_args: Vec<String> = match obj.get("args") {
+                        Some(Value::Array(arr)) => arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                        Some(Value::String(s)) => split_legacy_shell_args(s),
+                        _ => Vec::new(),
+                    };
+
+                    let cmd = if parsed_args.is_empty()
+                        && raw_endpoint.chars().any(char::is_whitespace)
+                    {
+                        let mut parts = split_legacy_shell_args(&raw_endpoint);
+                        if parts.is_empty() {
+                            String::new()
+                        } else {
+                            let head = parts.remove(0);
+                            parsed_args = parts;
+                            head
+                        }
+                    } else {
+                        raw_endpoint
+                    };
+
+                    if cmd.trim().is_empty() {
+                        continue;
+                    }
+                    (cmd, parsed_args, String::new())
+                };
+
+                // Record dedup key only after validation succeeds so an invalid entry
+                // never blocks a subsequent valid entry with the same name.
+                seen_names.insert(name_key);
+
+                let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let raw_id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let id = match raw_id {
+                    Some(candidate) if !seen_ids.contains(candidate) => candidate.to_string(),
+                    _ => format!("mcp-{}", uuid::Uuid::new_v4()),
+                };
+                seen_ids.insert(id.clone());
+
+                let args_json = serde_json::to_string(&args).map_err(|e| e.to_string())?;
+                conn.execute(
+                    r#"
+                    INSERT INTO external_mcp_servers (
+                        id, name, transport, command, args_json, url, headers_json, env_json,
+                        enabled, bot_id, last_probe_ok, last_probe_tools_json, updated_at
+                    )
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', '{}', ?7, NULL, NULL, '[]', ?8)
+                    "#,
+                    params![
+                        &id,
+                        name,
+                        transport,
+                        &command,
+                        &args_json,
+                        &url_str,
+                        if enabled { 1i64 } else { 0i64 },
+                        &now,
+                    ],
+                )
+                .map_err(|e| format!("failed to migrate legacy external MCP '{name}': {e}"))?;
+            }
+        }
+
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+            params![MIGRATED_EXT_MCP_META_KEY],
+        )
+        .map_err(|e| format!("failed to persist legacy MCP migration marker: {e}"))?;
+        Ok(())
+    })();
+
+    match migrate_res {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT migrate_ext_mcp_v1")
+                .map_err(|e| format!("failed to commit legacy MCP migration savepoint: {e}"))?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT migrate_ext_mcp_v1; RELEASE SAVEPOINT migrate_ext_mcp_v1;",
+            );
+            Err(err)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExtendedAppSettings {
-    /* AI Engines per-engine preferences */
-    pub engine_permissions: HashMap<String, String>,
-    pub engine_preferred_model: HashMap<String, String>,
-    pub engine_preferred_effort: HashMap<String, String>,
-
-    /* Legacy external MCP server registry (backwards-compatible with extSettings.ts) */
-    pub external_mcp_servers: Vec<LegacyExternalMcpServerEntry>,
-
-    /* Orchestration & Sub-threads */
-    pub max_concurrent_subagents: u32,
-    pub default_isolation: String,
+    /* Orchestration & Sub-threads (4 active fields) */
     pub proactive_delegation: String,
     pub auto_review_after_diff: bool,
     pub auto_verify_tests: bool,
-    pub parallel_split_policy: String,
     pub subagent_model_policy: String,
-    pub auto_wakeup_summary: bool,
-    pub high_risk_two_step_confirm: bool,
 
-    /* Memory & Firewall */
+    /* Layered Memory Injection (3 active fields) */
     pub inject_l1: bool,
     pub inject_l2: bool,
     pub inject_l3: bool,
-    pub bot_private_memory_policy: String,
-    pub cross_project_isolation_guard: bool,
-    pub auto_redact_secrets_in_memory: bool,
 
-    /* Personal Mesh & Privacy */
-    pub private_relay_url: String,
-    pub prefer_lan_direct: bool,
-    pub clash_fake_ip_bypass: bool,
-    pub auto_advertise_capabilities: bool,
-
-    /* Storage & Workspace Cleanup */
-    pub host_free_floor_gb: u32,
-    pub warm_cache_ttl: String,
-    pub bare_mirror_retention_days: u32,
-    pub extra_shadow_wip_excludes: Vec<String>,
-
-    /* Remote Viewport & Port Security */
-    pub remote_controlled_guard_mode: bool,
-    pub require_human_approval_for_control: bool,
-    pub audit_remote_exec_log: bool,
-
-    /* Appearance & General */
+    /* Appearance, Terminal & Notifications (4 active fields) */
     pub compact_density: bool,
-    pub cjk_ime_enter_guard: bool,
-    pub default_workspace_dir: String,
     pub terminal_shell: String,
     pub desktop_notifications_enabled: bool,
     pub keep_awake_while_running: bool,
-    /// Legacy field retained for v0.4.24 extended_settings JSON / rollback compatibility.
-    #[serde(default = "default_true")]
-    pub show_mascot_pet: bool,
 
-    /* Git & Worktree */
+    /* Git Base Branch (1 active field) */
     pub default_base_branch: String,
-    pub worktree_root_strategy: String,
-    pub dirty_worktree_protection: bool,
-    pub shadow_wip_ref_namespace: String,
-    pub auto_prune_stale_worktrees: bool,
-    pub stale_worktree_days: u32,
+
+    /// Internal compile-compatibility constant for untouched `mcp_hub/tools.rs`.
+    /// Never serialized to or deserialized from `extended_settings` JSON.
+    #[serde(skip, default = "default_parallel_split_policy")]
+    pub parallel_split_policy: &'static str,
 }
 
 impl Default for ExtendedAppSettings {
     fn default() -> Self {
         Self {
-            engine_permissions: HashMap::new(),
-            engine_preferred_model: HashMap::new(),
-            engine_preferred_effort: HashMap::new(),
-
-            external_mcp_servers: Vec::new(),
-
-            max_concurrent_subagents: 4,
-            default_isolation: "worktree".to_string(),
             proactive_delegation: "ask".to_string(),
             auto_review_after_diff: false,
             auto_verify_tests: false,
-            parallel_split_policy: "conservative".to_string(),
             subagent_model_policy: "same_as_parent".to_string(),
-            auto_wakeup_summary: true,
-            high_risk_two_step_confirm: true,
 
             inject_l1: true,
             inject_l2: true,
             inject_l3: true,
-            bot_private_memory_policy: "auto".to_string(),
-            cross_project_isolation_guard: true,
-            auto_redact_secrets_in_memory: true,
-
-            private_relay_url: String::new(),
-            prefer_lan_direct: true,
-            clash_fake_ip_bypass: true,
-            auto_advertise_capabilities: true,
-
-            host_free_floor_gb: 10,
-            warm_cache_ttl: "24h".to_string(),
-            bare_mirror_retention_days: 14,
-            extra_shadow_wip_excludes: Vec::new(),
-
-            remote_controlled_guard_mode: true,
-            require_human_approval_for_control: true,
-            audit_remote_exec_log: true,
 
             compact_density: false,
-            cjk_ime_enter_guard: true,
-            default_workspace_dir: "~/code".to_string(),
             terminal_shell: "system".to_string(),
             desktop_notifications_enabled: true,
             keep_awake_while_running: false,
-            show_mascot_pet: true,
 
             default_base_branch: "main".to_string(),
-            worktree_root_strategy: "repo_hidden".to_string(),
-            dirty_worktree_protection: true,
-            shadow_wip_ref_namespace: "refs/keel/wip/*".to_string(),
-            auto_prune_stale_worktrees: true,
-            stale_worktree_days: 14,
+            parallel_split_policy: default_parallel_split_policy(),
         }
     }
 }
@@ -2233,17 +2469,23 @@ mod tests {
         let defaults = load_extended_settings(dir).expect("load defaults");
         assert_eq!(defaults.terminal_shell, "system");
         assert_eq!(defaults.default_base_branch, "main");
-        assert_eq!(defaults.worktree_root_strategy, "repo_hidden");
         assert_eq!(defaults.proactive_delegation, "ask");
         assert!(!defaults.auto_review_after_diff);
         assert!(!defaults.auto_verify_tests);
-        assert_eq!(defaults.parallel_split_policy, "conservative");
         assert_eq!(defaults.subagent_model_policy, "same_as_parent");
-        assert!(defaults.auto_prune_stale_worktrees);
         assert!(defaults.inject_l1 && defaults.inject_l2 && defaults.inject_l3);
-        assert!(defaults.auto_redact_secrets_in_memory);
+        assert!(!defaults.compact_density);
         assert!(defaults.desktop_notifications_enabled);
         assert!(!defaults.keep_awake_while_running);
+
+        // Serialized schema must contain strictly the 12 real active fields.
+        let serialized = serde_json::to_value(&defaults).expect("serialize defaults");
+        let obj = serialized.as_object().expect("json object");
+        assert_eq!(obj.len(), 12, "expected strictly 12 active fields, got: {:?}", obj.keys().collect::<Vec<_>>());
+        assert!(!obj.contains_key("parallelSplitPolicy"));
+        assert!(!obj.contains_key("externalMcpServers"));
+        assert!(!obj.contains_key("crossProjectIsolationGuard"));
+        assert!(!obj.contains_key("autoRedactSecretsInMemory"));
 
         let updated = update_extended_settings_in_dir(
             dir,
@@ -2252,7 +2494,9 @@ mod tests {
                 "defaultBaseBranch": "develop",
                 "injectL3": false,
                 "keepAwakeWhileRunning": true,
-                "desktopNotificationsEnabled": false
+                "desktopNotificationsEnabled": false,
+                "unknownLegacyKey": 123,
+                "parallelSplitPolicy": "aggressive"
             }),
         )
         .expect("partial update");
@@ -2264,11 +2508,297 @@ mod tests {
         assert!(!updated.inject_l3);
         assert!(updated.keep_awake_while_running);
         assert!(!updated.desktop_notifications_enabled);
-        // Untouched fields keep defaults
-        assert_eq!(updated.max_concurrent_subagents, 4);
+        assert_eq!(updated.parallel_split_policy, "conservative");
 
         let reloaded = load_extended_settings(dir).expect("reload");
         assert_eq!(reloaded, updated);
+    }
+
+    #[test]
+    fn test_extended_settings_reads_legacy_43_field_json_without_error() {
+        let tmp = TempDir::new().expect("temp dir");
+        let dir = tmp.path();
+        let conn = open_db(dir).expect("open db");
+
+        let legacy_43 = r#"{
+            "enginePermissions": { "CLAUDE": "supervised" },
+            "enginePreferredModel": { "CLAUDE": "sonnet" },
+            "enginePreferredEffort": { "CLAUDE": "high" },
+            "externalMcpServers": [
+                { "id": "legacy-1", "name": "Context7", "transport": "stdio", "commandOrUrl": "npx", "args": "-y @upstash/context7-mcp", "enabled": true }
+            ],
+            "maxConcurrentSubagents": 8,
+            "defaultIsolation": "shared",
+            "proactiveDelegation": "auto",
+            "autoReviewAfterDiff": true,
+            "autoVerifyTests": true,
+            "parallelSplitPolicy": "aggressive",
+            "subagentModelPolicy": "fast_preferred",
+            "autoWakeupSummary": false,
+            "highRiskTwoStepConfirm": false,
+            "injectL1": false,
+            "injectL2": true,
+            "injectL3": false,
+            "botPrivateMemoryPolicy": "isolated",
+            "crossProjectIsolationGuard": false,
+            "autoRedactSecretsInMemory": false,
+            "privateRelayUrl": "https://relay.example.com",
+            "preferLanDirect": false,
+            "clashFakeIpBypass": false,
+            "autoAdvertiseCapabilities": false,
+            "hostFreeFloorGb": 25,
+            "warmCacheTtl": "72h",
+            "bareMirrorRetentionDays": 30,
+            "extraShadowWipExcludes": ["*.log"],
+            "remoteControlledGuardMode": false,
+            "requireHumanApprovalForControl": false,
+            "auditRemoteExecLog": false,
+            "compactDensity": true,
+            "cjkImeEnterGuard": false,
+            "defaultWorkspaceDir": "~/work",
+            "terminalShell": "fish",
+            "desktopNotificationsEnabled": false,
+            "keepAwakeWhileRunning": true,
+            "showMascotPet": false,
+            "defaultBaseBranch": "master",
+            "worktreeRootStrategy": "sibling",
+            "dirtyWorktreeProtection": false,
+            "shadowWipRefNamespace": "refs/custom/*",
+            "autoPruneStaleWorktrees": false,
+            "staleWorktreeDays": 7
+        }"#;
+
+        conn.execute(
+            "INSERT INTO extended_settings (id, settings_json, updated_at) VALUES (1, ?1, '2026-01-01T00:00:00Z')",
+            params![legacy_43],
+        )
+        .expect("seed legacy 43-field json");
+        drop(conn);
+
+        let loaded = load_extended_settings(dir).expect("load legacy 43-field json");
+        assert_eq!(loaded.proactive_delegation, "auto");
+        assert!(loaded.auto_review_after_diff);
+        assert!(loaded.auto_verify_tests);
+        assert_eq!(loaded.subagent_model_policy, "fast_preferred");
+        assert!(!loaded.inject_l1);
+        assert!(loaded.inject_l2);
+        assert!(!loaded.inject_l3);
+        assert!(loaded.compact_density);
+        assert_eq!(loaded.terminal_shell, "fish");
+        assert!(!loaded.desktop_notifications_enabled);
+        assert!(loaded.keep_awake_while_running);
+        assert_eq!(loaded.default_base_branch, "master");
+        assert_eq!(loaded.parallel_split_policy, "conservative");
+
+        // Anti-safety dirty booleans in legacy JSON must stay locked true in MemoryPolicyRuntimeConfig
+        let policy = crate::acp::memory_policy::MemoryPolicyRuntimeConfig::from_extended_settings(&loaded);
+        assert!(policy.cross_project_isolation_guard);
+        assert!(policy.auto_redact_secrets_in_memory);
+        assert!(!policy.inject_l1 && policy.inject_l2 && !policy.inject_l3);
+    }
+
+    #[test]
+    fn test_migrate_legacy_ext_mcp_servers_once_dedup_and_idempotent() {
+        let tmp = TempDir::new().expect("temp dir");
+        let dir = tmp.path();
+
+        // Pre-seed an existing v0.4.24 database with meta table, one existing authoritative
+        // server, and legacy extended_settings.externalMcpServers (2 stdio + 1 http + 1 case dup + 1 existing dup).
+        let conn = open_db(dir).expect("open db");
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .expect("create meta");
+        conn.execute(
+            r#"
+            INSERT INTO external_mcp_servers (
+                id, name, transport, command, args_json, url, headers_json, env_json,
+                enabled, bot_id, last_probe_ok, last_probe_tools_json, updated_at
+            )
+            VALUES ('existing-gh', 'GitHub MCP', 'stdio', 'npx', '["-y","@modelcontextprotocol/server-github"]', '', '{}', '{}', 1, NULL, NULL, '[]', '2026-01-01T00:00:00Z')
+            "#,
+            [],
+        )
+        .expect("seed existing server");
+
+        let legacy_json = json!({
+            "externalMcpServers": [
+                {
+                    "id": "legacy-ctx7",
+                    "name": "Context7",
+                    "transport": "stdio",
+                    "commandOrUrl": "npx",
+                    "args": "-y \"@upstash/context7-mcp\"",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-pw",
+                    "name": "Playwright",
+                    "transport": "stdio",
+                    "endpoint": "npx -y @playwright/mcp@latest",
+                    "enabled": false
+                },
+                {
+                    "id": "legacy-http",
+                    "name": "Docs HTTP",
+                    "transport": "http",
+                    "commandOrUrl": "https://mcp.example.com/v1",
+                    "args": "",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-dup-case",
+                    "name": "context7",
+                    "transport": "stdio",
+                    "commandOrUrl": "npx",
+                    "args": "-y duplicate",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-dup-existing",
+                    "name": "github mcp",
+                    "transport": "stdio",
+                    "commandOrUrl": "npx",
+                    "args": "-y duplicate-existing",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-invalid-http",
+                    "name": "Broken HTTP",
+                    "transport": "http",
+                    "commandOrUrl": "not-a-url",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-valid-after-invalid",
+                    "name": "Broken HTTP",
+                    "transport": "streamable_http",
+                    "commandOrUrl": "",
+                    "url": "https://recovered.example.com/mcp",
+                    "enabled": true
+                },
+                {
+                    "id": "legacy-shadowed-stdio",
+                    "name": "Shadowed Stdio",
+                    "transport": "stdio",
+                    "commandOrUrl": null,
+                    "url": "",
+                    "command": "uvx",
+                    "args": ["mcp-server-git"],
+                    "enabled": true
+                }
+            ]
+        });
+
+        conn.execute(
+            "INSERT INTO extended_settings (id, settings_json, updated_at) VALUES (1, ?1, '2026-01-01T00:00:00Z')",
+            params![legacy_json.to_string()],
+        )
+        .expect("seed extended_settings");
+
+        migrate_legacy_ext_mcp_servers_once(&conn).expect("first migration");
+
+        let marker: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'migrated_ext_mcp_servers_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("query marker");
+        assert_eq!(marker.as_deref(), Some("1"));
+
+        let first_list = list_external_mcp_servers_in_dir(dir, None).expect("list after first");
+        assert_eq!(
+            first_list.len(),
+            6,
+            "expected 1 existing + 5 unique valid migrated servers (including recovered & shadowed entries)"
+        );
+
+        let recovered = first_list
+            .iter()
+            .find(|s| s.name == "Broken HTTP")
+            .expect("valid entry after invalid same-name entry must not be blocked");
+        assert_eq!(recovered.transport, "http");
+        assert_eq!(recovered.url, "https://recovered.example.com/mcp");
+
+        let shadowed = first_list
+            .iter()
+            .find(|s| s.name == "Shadowed Stdio")
+            .expect("null/empty fields must not shadow command");
+        assert_eq!(shadowed.transport, "stdio");
+        assert_eq!(shadowed.command, "uvx");
+        assert_eq!(shadowed.args, vec!["mcp-server-git"]);
+
+        let ctx7 = first_list.iter().find(|s| s.name == "Context7").expect("Context7");
+        assert_eq!(ctx7.transport, "stdio");
+        assert_eq!(ctx7.command, "npx");
+        assert_eq!(ctx7.args, vec!["-y", "@upstash/context7-mcp"]);
+        assert!(ctx7.enabled);
+
+        let pw = first_list.iter().find(|s| s.name == "Playwright").expect("Playwright");
+        assert_eq!(pw.transport, "stdio");
+        assert_eq!(pw.command, "npx");
+        assert_eq!(pw.args, vec!["-y", "@playwright/mcp@latest"]);
+        assert!(!pw.enabled);
+
+        let docs = first_list.iter().find(|s| s.name == "Docs HTTP").expect("Docs HTTP");
+        assert_eq!(docs.transport, "http");
+        assert_eq!(docs.url, "https://mcp.example.com/v1");
+        assert!(docs.enabled);
+
+        // Second invocation must be an O(1) no-op without duplicating rows
+        migrate_legacy_ext_mcp_servers_once(&conn).expect("second migration idempotent");
+        let second_list = list_external_mcp_servers_in_dir(dir, None).expect("list after second");
+        assert_eq!(second_list.len(), 6);
+    }
+
+    #[test]
+    fn test_store_open_in_dir_triggers_legacy_ext_mcp_migration_idempotently() {
+        let tmp = TempDir::new().expect("temp dir");
+        let dir = tmp.path().to_path_buf();
+
+        // Seed legacy extended_settings before Store::open_in_dir initializes the database
+        {
+            let conn = open_db(&dir).expect("open db");
+            let legacy_json = json!({
+                "externalMcpServers": [
+                    {
+                        "id": "boot-ctx7",
+                        "name": "Boot Context7",
+                        "transport": "stdio",
+                        "commandOrUrl": "npx",
+                        "args": "-y @upstash/context7-mcp",
+                        "enabled": true
+                    },
+                    {
+                        "id": "boot-http",
+                        "name": "Boot HTTP",
+                        "transport": "http",
+                        "commandOrUrl": "https://docs.example.com/mcp",
+                        "enabled": true
+                    }
+                ]
+            });
+            conn.execute(
+                "INSERT INTO extended_settings (id, settings_json, updated_at) VALUES (1, ?1, '2026-01-01T00:00:00Z')",
+                params![legacy_json.to_string()],
+            )
+            .expect("seed legacy extended_settings");
+        }
+
+        // First boot migrates both records
+        let _store1 = crate::store::Store::open_in_dir(dir.clone()).expect("first Store::open_in_dir");
+        drop(_store1);
+        let after_first = list_external_mcp_servers_in_dir(&dir, None).expect("list after boot 1");
+        assert_eq!(after_first.len(), 2);
+
+        // Second boot is idempotent
+        let _store2 = crate::store::Store::open_in_dir(dir.clone()).expect("second Store::open_in_dir");
+        drop(_store2);
+        let after_second = list_external_mcp_servers_in_dir(&dir, None).expect("list after boot 2");
+        assert_eq!(after_second.len(), 2);
     }
 
     #[tokio::test]

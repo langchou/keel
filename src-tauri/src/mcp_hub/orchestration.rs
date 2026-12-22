@@ -9,10 +9,118 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{OnceLock, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 /// Hard recursion ceiling: root/supervisor (0) -> worker (1) -> helper (2); depth >= 2 cannot fan out further.
 pub const MAX_DELEGATION_DEPTH: usize = 2;
+
+/// Maximum automatic/manual in-place retry attempts on the same delegated child worktree
+/// before tripping the retry circuit breaker.
+pub const MAX_IN_PLACE_RETRY_ATTEMPTS: usize = 3;
+
+/// Compact per-child summary budget for reactive parent wakes (keeps parent turns crisp).
+const MAX_CHILD_WAKE_SUMMARY_CHARS: usize = 400;
+
+/// Per-child override set for callers opting into `wake_policy: "immediate"` instead of
+/// default Quiescence coalesced waking when sibling async subtasks are still running.
+static IMMEDIATE_WAKE_CHILDREN: OnceLock<StdRwLock<HashSet<String>>> = OnceLock::new();
+
+/// Per-child in-flight guard preventing concurrent `retry_delegated_child` calls on the same worktree.
+static RETRYING_CHILDREN: OnceLock<StdRwLock<HashSet<String>>> = OnceLock::new();
+
+fn immediate_wake_children() -> &'static StdRwLock<HashSet<String>> {
+    IMMEDIATE_WAKE_CHILDREN.get_or_init(|| StdRwLock::new(HashSet::new()))
+}
+
+struct RetryInFlightGuard {
+    child_id: String,
+}
+
+impl RetryInFlightGuard {
+    fn try_acquire(child_id: &str) -> Result<Self> {
+        let set = RETRYING_CHILDREN.get_or_init(|| StdRwLock::new(HashSet::new()));
+        let mut guard = set
+            .write()
+            .map_err(|_| anyhow!("RETRY_LOCK_POISONED"))?;
+        if !guard.insert(child_id.to_string()) {
+            bail!(
+                "RETRY_ALREADY_IN_PROGRESS: 子任务 '{}' 正在执行原址重试，请勿重复并发触发。",
+                child_id
+            );
+        }
+        Ok(Self {
+            child_id: child_id.to_string(),
+        })
+    }
+}
+
+impl Drop for RetryInFlightGuard {
+    fn drop(&mut self) {
+        if let Some(set) = RETRYING_CHILDREN.get() {
+            if let Ok(mut guard) = set.write() {
+                guard.remove(&self.child_id);
+            }
+        }
+    }
+}
+
+fn set_child_immediate_wake(child_id: &str, immediate: bool) {
+    if let Ok(mut guard) = immediate_wake_children().write() {
+        if immediate {
+            guard.insert(child_id.to_string());
+        } else {
+            guard.remove(child_id);
+        }
+    }
+}
+
+fn is_child_immediate_wake(child_id: &str) -> bool {
+    immediate_wake_children()
+        .read()
+        .map(|g| g.contains(child_id))
+        .unwrap_or(false)
+}
+
+fn count_in_place_retries(child: &ProjectRun) -> usize {
+    child
+        .stream
+        .iter()
+        .filter(|item| match item {
+            StreamItem::User { text, .. } => text.trim_start().starts_with("[原址重试 #"),
+            _ => false,
+        })
+        .count()
+}
+
+/// Startup self-healing: converges any stale `delegated_status = 'running'` subagent threads
+/// left behind in SQLite by an unexpected crash/restart into `'interrupted'` so they no longer
+/// deadlock Todo close guards or show phantom spinners and can be resumed via `retry_task`.
+pub fn recover_stale_running_subagents(data_dir: &Path) -> Result<usize> {
+    let db_path = data_dir.join("keel.db");
+    if !db_path.is_file() {
+        return Ok(0);
+    }
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let _ = conn.busy_timeout(Duration::from_millis(5000));
+    let affected = conn.execute(
+        "UPDATE threads
+         SET delegated_status = 'interrupted',
+             project_state = 'ready',
+             ambient = 'amber',
+             tests_label = '已中断（可原址重试）'
+         WHERE thread_source = 'subagent'
+           AND LOWER(COALESCE(delegated_status, '')) = 'running'",
+        [],
+    )?;
+    if affected > 0 {
+        tracing::info!(
+            recovered_subagents = affected,
+            "Recovered stale running delegated subagent threads to 'interrupted' on startup"
+        );
+    }
+    Ok(affected)
+}
 
 fn safe_repo_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -304,6 +412,16 @@ impl SwarmRuntime {
         &self,
         req: DelegateTaskRequest,
         force_firewall_tainted: bool,
+    ) -> Result<DelegateTaskOutcome> {
+        self.delegate_child_task_with_options(req, force_firewall_tainted, None)
+            .await
+    }
+
+    pub async fn delegate_child_task_with_options(
+        &self,
+        req: DelegateTaskRequest,
+        force_firewall_tainted: bool,
+        wake_policy: Option<String>,
     ) -> Result<DelegateTaskOutcome> {
         let parent_id = req.parent_thread_id.trim().to_string();
         if parent_id.is_empty() {
@@ -683,13 +801,24 @@ impl SwarmRuntime {
                         branch_name = Some(wt.branch);
                         worktree_path = Some(wt.path);
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            child = %child_id,
-                            slug = %slug,
-                            "Could not create git worktree for delegated child (using shared cwd): {err}"
-                        );
-                        worktree_path = Some(base_repo.clone());
+                    Err(first_err) => {
+                        // Retry once with a fresh short suffix in case of branch-name collision.
+                        let retry_suffix = &uuid::Uuid::new_v4().to_string()[..4];
+                        let retry_branch = format!("{wt_branch}-{retry_suffix}");
+                        match crate::workspace::git::create_worktree(base_repo, &retry_branch, None)
+                        {
+                            Ok(wt) => {
+                                branch_name = Some(wt.branch);
+                                worktree_path = Some(wt.path);
+                            }
+                            Err(second_err) => {
+                                // Fail-Closed: NEVER silently fall back to `base_repo` when
+                                // worktree isolation was explicitly requested!
+                                bail!(
+                                    "WORKTREE_CREATE_FAILED: 无法为子任务 '{slug}' 创建隔离 Git Worktree（已拒绝降级回主目录）。首次失败：{first_err}；重试失败：{second_err}"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -793,6 +922,10 @@ impl SwarmRuntime {
         if !wake_parent {
             self.no_wake_children.write().await.insert(child_id.clone());
         }
+        let immediate_wake = wake_policy
+            .as_deref()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("immediate"));
+        set_child_immediate_wake(&child_id, immediate_wake);
 
         let initial_card = build_delegation_card(
             &child,
@@ -976,6 +1109,7 @@ impl SwarmRuntime {
         let was_cancelled = self.acp.is_thread_cancelled(&child_thread_id).await
             || child.delegated_status.as_deref() == Some("cancelled");
         if was_cancelled {
+            set_child_immediate_wake(&child_thread_id, false);
             child.delegated_status = Some("cancelled".to_string());
             child.pending_question = None;
             child.project_state = "ready".to_string();
@@ -1022,6 +1156,7 @@ impl SwarmRuntime {
                     }),
                 );
                 self.emit_quiescence(parent_id);
+                self.flush_quiescence_wakes_if_ready(parent_id).await;
             }
             self.notify_change();
             return (
@@ -1163,13 +1298,18 @@ impl SwarmRuntime {
                     branch: child.branch_name.clone(),
                     worktree_path: child.worktree_path.clone(),
                     kind: wake_kind,
-                    summary: truncate_label(&summary_text, 1200),
+                    summary: truncate_label(&summary_text, MAX_CHILD_WAKE_SUMMARY_CHARS),
                     add,
                     del,
                     elapsed: Some(elapsed.clone()),
                 };
                 self.enqueue_parent_wake(parent_id, ev).await;
+            } else {
+                set_child_immediate_wake(&child.id, false);
+                self.flush_quiescence_wakes_if_ready(parent_id).await;
             }
+        } else {
+            set_child_immediate_wake(&child.id, false);
         }
 
         self.notify_change();
@@ -1528,6 +1668,7 @@ impl SwarmRuntime {
         if child_id.is_empty() {
             bail!("child_thread_id 不能为空。");
         }
+        set_child_immediate_wake(child_id, false);
 
         let _ = self.acp.cancel_thread_sessions(child_id).await;
         if let Some(ref mesh) = self.mesh_runtime {
@@ -1589,15 +1730,170 @@ impl SwarmRuntime {
                 }),
             );
             self.emit_quiescence(parent_id);
+            self.flush_quiescence_wakes_if_ready(parent_id).await;
         }
         self.notify_change();
 
         Ok(child)
     }
 
+    /// Retry a failed/interrupted/cancelled delegated child thread in-place, reusing its exact
+    /// worktree/branch/repo/todo context, protected by a hard 3-attempt circuit breaker.
+    pub async fn retry_delegated_child(
+        &self,
+        child_thread_id: &str,
+        prompt_override: Option<String>,
+    ) -> Result<ProjectRun> {
+        let child_id = child_thread_id.trim().to_string();
+        if child_id.is_empty() {
+            bail!("child_thread_id 不能为空。");
+        }
+        let _retry_guard = RetryInFlightGuard::try_acquire(&child_id)?;
+
+        let mut child = self
+            .store
+            .get_thread(&child_id)?
+            .ok_or_else(|| anyhow!("未找到子任务线程 '{child_id}'。"))?;
+
+        if child.thread_source.as_deref() != Some("subagent") {
+            bail!("会话 '{child_id}' 不是受委派的子任务线程，无法执行原址重试。");
+        }
+
+        if let Some(tid) = child
+            .linked_todo_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(Some(detail)) = self.store.bot_todo_get_detail(tid, None) {
+                if detail.todo.status == "cancelled"
+                    || detail.todo.closed_by.as_deref() == Some("user")
+                {
+                    bail!(
+                        "USER_CANCELLED_LOCKED: 关联事项 #{} 已由用户关闭或取消（status={}），禁止原址重试该子任务。",
+                        detail.todo.seq,
+                        detail.todo.status
+                    );
+                }
+            }
+        }
+
+        let current_status = child
+            .delegated_status
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if matches!(current_status.as_str(), "running" | "waiting_reply") {
+            bail!("子任务 @{} 当前仍处于 {current_status} 状态，无需原址重试。", child.slug);
+        }
+
+        let prior_retries = count_in_place_retries(&child);
+        if prior_retries >= MAX_IN_PLACE_RETRY_ATTEMPTS {
+            child.tests_label = format!("重试已熔断 ({prior_retries}/{MAX_IN_PLACE_RETRY_ATTEMPTS})");
+            let _ = self.store.save_thread(&child);
+            bail!(
+                "RETRY_CIRCUIT_OPEN: 子任务 @{} 已连续原址重试 {} 次仍未成功，已触发熔断停止自动重试。",
+                child.slug,
+                MAX_IN_PLACE_RETRY_ATTEMPTS
+            );
+        }
+
+        if let Some(ref wt) = child.worktree_path {
+            if child.branch_name.is_some() && !Path::new(wt).is_dir() {
+                bail!(
+                    "WORKTREE_MISSING: 子任务 @{} 原 Worktree 目录不存在（{}），无法原址重试。",
+                    child.slug,
+                    wt
+                );
+            }
+        }
+
+        let attempt = prior_retries + 1;
+        let original_goal = child
+            .stream
+            .iter()
+            .find_map(|item| match item {
+                StreamItem::User { text, .. } => {
+                    let clean = text.trim();
+                    if !clean.is_empty() && !clean.starts_with("[原址重试 #") {
+                        Some(clean.to_string())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("继续完成子任务 @{} 的未完目标。", child.slug));
+
+        let extra_instruction = clean_opt(prompt_override);
+        let retry_prompt = if let Some(extra) = extra_instruction {
+            format!(
+                "[原址重试 #{attempt}/{MAX_IN_PLACE_RETRY_ATTEMPTS}]\n请沿当前工作区/Worktree 断点继续完成任务并补充处理以下说明：\n{extra}"
+            )
+        } else {
+            format!(
+                "[原址重试 #{attempt}/{MAX_IN_PLACE_RETRY_ATTEMPTS}]\n上一次执行中断或失败，请检查当前工作区已有进度并从断点继续完成原任务：\n{original_goal}"
+            )
+        };
+
+        child.delegated_status = Some("running".to_string());
+        child.pending_question = None;
+        child.project_state = "running".to_string();
+        child.ambient = "emerald".to_string();
+        child.tests_label = format!("重试中 ({attempt}/{MAX_IN_PLACE_RETRY_ATTEMPTS})");
+        child.stream.push(StreamItem::User {
+            id: format!("u-retry-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+            time: chrono::Local::now().format("%H:%M").to_string(),
+            text: retry_prompt.clone(),
+            mention: None,
+            attachments: Vec::new(),
+        });
+        self.store.save_thread(&child)?;
+        self.acp.clear_thread_cancelled(&child_id).await;
+
+        let add = child.files.iter().map(|f| f.add).sum::<i64>();
+        let del = child.files.iter().map(|f| f.del).sum::<i64>();
+        if let Some(ref parent_id) = child.parent_thread_id {
+            let rname = self.resolve_repo_display_name(&child.repo);
+            let card = build_delegation_card(
+                &child,
+                rname,
+                None,
+                "running",
+                format!("原址重试 ({attempt}/{MAX_IN_PLACE_RETRY_ATTEMPTS})…"),
+                None,
+                add,
+                del,
+            );
+            self.upsert_parent_delegation_card(parent_id, &card);
+            self.events.emit_json(
+                "orchestration:child_update",
+                json!({
+                    "parentThreadId": parent_id,
+                    "childThread": child,
+                    "card": card,
+                }),
+            );
+            self.emit_quiescence(parent_id);
+        }
+        self.notify_change();
+
+        let wake_parent = !self.no_wake_children.read().await.contains(&child_id);
+        let runtime_bg = self.clone();
+        let cid_bg = child_id.clone();
+        tokio::spawn(async move {
+            runtime_bg
+                .run_delegated_child_turn(cid_bg, retry_prompt, wake_parent, Vec::new())
+                .await;
+        });
+
+        Ok(child)
+    }
+
     /// Create an independent top-level `handoff` thread (`parent_thread_id: None`,
-    /// `thread_source: Some("handoff")`), optionally in its own git worktree, emit
-    /// `"orchestration:handoff_created"`, and kick off its initial ACP turn in the background
+    /// `thread_source: Some("handoff")`), supporting optional cross-Bot (`target_bot`),
+    /// cross-repo (`repo`), linked Todo (`todo_id`), and Fail-Closed git worktree isolation,
     /// with ZERO callback wake to the source thread.
     pub async fn handoff_thread(&self, req: HandoffThreadRequest) -> Result<ProjectRun> {
         self.handoff_thread_with_taint(req, false).await
@@ -1618,12 +1914,71 @@ impl SwarmRuntime {
             .store
             .get_thread(&source_id)?
             .ok_or_else(|| anyhow!("未找到源会话 '{source_id}'。"))?;
+        let registered_repos = self.store.list_repos().unwrap_or_default();
+        let shared_bots = self.store.list_shared_bots().unwrap_or_default();
+
+        // Optional cross-Bot resolution
+        let target_bot = clean_opt(req.target_bot).map(|raw_target| {
+            let norm = raw_target.trim().trim_start_matches('@').to_ascii_lowercase();
+            shared_bots
+                .iter()
+                .find(|b| {
+                    b.id == raw_target
+                        || b.handle
+                            .trim()
+                            .trim_start_matches('@')
+                            .to_ascii_lowercase()
+                            == norm
+                })
+                .cloned()
+                .ok_or_else(|| anyhow!("未找到目标专职 Bot '{raw_target}'。"))
+        }).transpose()?;
+
+        // Optional cross-repo resolution
+        let requested_repo = clean_opt(req.repo);
+        let (target_repo_id, repo_path) = if let Some(ref raw_repo) = requested_repo {
+            if let Some(matched) = find_registered_repo(&registered_repos, raw_repo) {
+                (matched.id.clone(), safe_repo_path(&matched.path))
+            } else {
+                bail!("未找到已登记的目标仓库 '{raw_repo}'。");
+            }
+        } else {
+            let path = self
+                .resolve_thread_repo_path(&source_id, None)
+                .or_else(|| source.worktree_path.as_deref().and_then(safe_repo_path));
+            (source.repo.clone(), path)
+        };
+
+        let resolved_todo = clean_opt(req.todo_id)
+            .and_then(|tref| self.store.bot_todo_get_detail(&tref, None).ok().flatten())
+            .map(|d| (d.todo.id, d.todo.seq, d.todo.repo_id, d.todo.firewall_tainted));
+
         let source_tainted = self.store.is_thread_firewall_tainted(&source_id)?;
-        let source_repo_firewalled = self.store.list_repos()?.iter().any(|r| {
-            r.firewall && (r.id == source.repo || r.name.eq_ignore_ascii_case(&source.repo))
+        let is_fw_repo = |repo_key: &str| {
+            registered_repos
+                .iter()
+                .any(|r| r.firewall && (r.id == repo_key || r.name.eq_ignore_ascii_case(repo_key)))
+        };
+        let source_repo_firewalled = is_fw_repo(&source.repo);
+        let target_repo_firewalled = is_fw_repo(&target_repo_id);
+        let todo_firewalled = resolved_todo.as_ref().is_some_and(|(_, _, r, tainted)| {
+            *tainted || r.as_deref().is_some_and(is_fw_repo)
         });
-        let handoff_firewall_tainted =
-            force_firewall_tainted || source_tainted || source_repo_firewalled;
+        let handoff_firewall_tainted = force_firewall_tainted
+            || source_tainted
+            || source_repo_firewalled
+            || target_repo_firewalled
+            || todo_firewalled;
+
+        if let Some(ref bot) = target_bot {
+            if handoff_firewall_tainted && self.is_remote_host_node(Some(bot.host_node_id.as_str()))
+            {
+                bail!(
+                    "FIREWALL_BLOCKED: 当前会话/仓库受记忆防火墙保护，禁止移交给远端 Bot '{}'。",
+                    bot.handle
+                );
+            }
+        }
 
         let short_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
         let handoff_id = format!("ho-{short_id}");
@@ -1641,9 +1996,18 @@ impl SwarmRuntime {
             slug_base
         };
 
-        let engine = self.resolve_ready_engine(req.engine, Some(&source)).await;
-        let model = clean_opt(req.model);
-        let effort = clean_opt(req.effort);
+        let target_bot_engine = target_bot
+            .as_ref()
+            .map(|b| b.engine.trim())
+            .filter(|s| !s.is_empty())
+            .map(EngineId::from_str_lossy);
+        let engine = self
+            .resolve_ready_engine(req.engine.or(target_bot_engine), Some(&source))
+            .await;
+        let model = clean_opt(req.model)
+            .or_else(|| target_bot.as_ref().and_then(|b| clean_opt(b.model_id.clone())));
+        let effort = clean_opt(req.effort)
+            .or_else(|| target_bot.as_ref().and_then(|b| clean_opt(b.effort.clone())));
         let summary = clean_opt(req.summary);
 
         let want_worktree = req
@@ -1652,9 +2016,6 @@ impl SwarmRuntime {
             .map(|s| s.trim().eq_ignore_ascii_case("worktree"))
             .unwrap_or(false);
 
-        let repo_path = self
-            .resolve_thread_repo_path(&source_id, None)
-            .or_else(|| source.worktree_path.as_deref().and_then(safe_repo_path));
         let is_git_repo = repo_path
             .as_deref()
             .map(|p| Path::new(p).join(".git").exists())
@@ -1673,17 +2034,27 @@ impl SwarmRuntime {
                         branch_name = Some(wt.branch);
                         worktree_path = Some(wt.path);
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            handoff = %handoff_id,
-                            "Could not create git worktree for handoff thread (using shared cwd): {err}"
-                        );
-                        worktree_path = Some(base_repo.clone());
+                    Err(first_err) => {
+                        let retry_branch =
+                            format!("{wt_branch}-{}", &uuid::Uuid::new_v4().to_string()[..4]);
+                        match crate::workspace::git::create_worktree(base_repo, &retry_branch, None)
+                        {
+                            Ok(wt) => {
+                                branch_name = Some(wt.branch);
+                                worktree_path = Some(wt.path);
+                            }
+                            Err(second_err) => {
+                                bail!(
+                                    "WORKTREE_CREATE_FAILED: 无法为交接会话 '{slug}' 创建隔离 Git Worktree（已拒绝降级回主目录）。首次失败：{first_err}；重试失败：{second_err}"
+                                );
+                            }
+                        }
                     }
                 }
             }
         }
 
+        let target_bot_handle = target_bot.as_ref().map(|b| b.handle.clone());
         let handoff_prompt = if let Some(ref sum) = summary {
             format!(
                 "[会话交接 · 来自 {}]\n\n上下文摘要：\n{}\n\n交接目标：\n{}",
@@ -1697,7 +2068,7 @@ impl SwarmRuntime {
             id: format!("u-{}", uuid::Uuid::new_v4()),
             time: chrono::Local::now().format("%H:%M").to_string(),
             text: handoff_prompt.clone(),
-            mention: None,
+            mention: target_bot_handle.clone(),
             attachments: Vec::new(),
         };
 
@@ -1705,7 +2076,7 @@ impl SwarmRuntime {
             id: handoff_id.clone(),
             slug,
             title_source: None,
-            repo: source.repo.clone(),
+            repo: target_repo_id,
             project_state: "running".to_string(),
             ambient: "emerald".to_string(),
             selected_worker_id: String::new(),
@@ -1718,14 +2089,14 @@ impl SwarmRuntime {
             acp_engine: Some(engine),
             parent_thread_id: None,
             thread_source: Some("handoff".to_string()),
-            delegated_role: None,
+            delegated_role: target_bot.as_ref().map(|b| b.name.clone()),
             delegated_status: None,
             delegated_engine: None,
             delegated_model: model.clone(),
             delegated_effort: effort.clone(),
-            delegated_agent_handle: None,
-            linked_todo_id: None,
-            linked_todo_seq: None,
+            delegated_agent_handle: target_bot_handle.clone(),
+            linked_todo_id: resolved_todo.as_ref().map(|(id, _, _, _)| id.clone()),
+            linked_todo_seq: resolved_todo.as_ref().map(|(_, seq, _, _)| *seq),
             pending_question: None,
             tests_label: "交接中".to_string(),
             tests_log: String::new(),
@@ -1759,24 +2130,32 @@ impl SwarmRuntime {
         // Launch the handoff thread's first turn in the background — ZERO wake back to source!
         let runtime_bg = self.clone();
         let handoff_id_bg = handoff_id.clone();
+        let agent_handle_bg = target_bot_handle;
         tokio::spawn(async move {
             let started = Instant::now();
-            let res = runtime_bg
-                .acp
-                .send_prompt(AcpPromptRequest {
-                    thread_id: handoff_id_bg.clone(),
-                    engine,
-                    text: handoff_prompt,
-                    mention: None,
-                    cwd: worktree_path,
-                    agent_handle: None,
-                    custom_agent_id: None,
-                    attachments: Vec::new(),
-                    model_override: model,
-                    effort_override: effort,
-                    skip_orchestration_hint: false,
-                })
-                .await;
+            let prompt_req = AcpPromptRequest {
+                thread_id: handoff_id_bg.clone(),
+                engine,
+                text: handoff_prompt,
+                mention: agent_handle_bg.clone(),
+                cwd: worktree_path,
+                agent_handle: agent_handle_bg,
+                custom_agent_id: None,
+                attachments: Vec::new(),
+                model_override: model,
+                effort_override: effort,
+                skip_orchestration_hint: false,
+            };
+            let remote_bot = runtime_bg
+                .mesh_runtime
+                .as_ref()
+                .and_then(|mesh| mesh.resolve_remote_bot_for_prompt(&prompt_req));
+            let res = if let (Some(mesh), Some(bot)) = (runtime_bg.mesh_runtime.as_ref(), remote_bot)
+            {
+                mesh.send_remote_bot_prompt(prompt_req, bot).await
+            } else {
+                runtime_bg.acp.send_prompt(prompt_req).await
+            };
 
             let elapsed = format!("{}s", started.elapsed().as_secs().max(1));
             if let Ok(Some(mut updated)) = runtime_bg.store.get_thread(&handoff_id_bg) {
@@ -1812,17 +2191,16 @@ impl SwarmRuntime {
         Ok(handoff)
     }
 
-    /// Enqueue a child completion/failure/question event and schedule the per-parent debounced
-    /// reactive wake drainer (guaranteed single drainer per parent).
-    async fn enqueue_parent_wake(&self, parent_thread_id: &str, event: ChildWakeEvent) {
-        {
-            let mut guard = self.pending_wakes.write().await;
-            guard
-                .entry(parent_thread_id.to_string())
-                .or_default()
-                .push(event);
-        }
+    fn count_active_children(&self, parent_thread_id: &str) -> usize {
+        self.store
+            .list_child_threads(parent_thread_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| is_active_child_status(c.delegated_status.as_deref()))
+            .count()
+    }
 
+    async fn spawn_parent_wake_drainer_if_needed(&self, parent_thread_id: &str) {
         let should_spawn = {
             let mut drainers = self.active_wake_drainers.lock().await;
             drainers.insert(parent_thread_id.to_string())
@@ -1837,6 +2215,46 @@ impl SwarmRuntime {
         }
     }
 
+    /// If buffered child completions were waiting for Quiescence and all sibling subtasks
+    /// have now settled (e.g. via cancellation or non-waking child completion), trigger one
+    /// consolidated wake so buffered completions are never stranded.
+    async fn flush_quiescence_wakes_if_ready(&self, parent_thread_id: &str) {
+        if self.acp.is_thread_cancelled(parent_thread_id).await {
+            return;
+        }
+        let has_buffered = self
+            .pending_wakes
+            .read()
+            .await
+            .get(parent_thread_id)
+            .is_some_and(|v| !v.is_empty());
+        if has_buffered && self.count_active_children(parent_thread_id) == 0 {
+            self.spawn_parent_wake_drainer_if_needed(parent_thread_id)
+                .await;
+        }
+    }
+
+    /// Enqueue a child completion/failure/question event with Quiescence coalesced waking:
+    /// - `ask_parent` (`ChildWakeKind::Question`) and `wake_policy: "immediate"` children wake immediately.
+    /// - Ordinary parallel async subtasks buffer silently while sibling subtasks are still active,
+    ///   and trigger ONE consolidated parent wake when `remaining_active == 0`.
+    async fn enqueue_parent_wake(&self, parent_thread_id: &str, event: ChildWakeEvent) {
+        let urgent_wake = matches!(event.kind, ChildWakeKind::Question { .. })
+            || is_child_immediate_wake(&event.child_thread_id);
+        {
+            let mut guard = self.pending_wakes.write().await;
+            guard
+                .entry(parent_thread_id.to_string())
+                .or_default()
+                .push(event);
+        }
+
+        if urgent_wake || self.count_active_children(parent_thread_id) == 0 {
+            self.spawn_parent_wake_drainer_if_needed(parent_thread_id)
+                .await;
+        }
+    }
+
     async fn drain_parent_wakes_loop(&self, parent_thread_id: String) {
         loop {
             // Brief debounce to coalesce simultaneous child completions into one parent wake turn
@@ -1847,6 +2265,30 @@ impl SwarmRuntime {
                 let mut drainers = self.active_wake_drainers.lock().await;
                 drainers.remove(&parent_thread_id);
                 return;
+            }
+
+            // Quiescence check serialized under `active_wake_drainers` lock so a settling sibling
+            // cannot finish between `count_active_children` and `drainers.remove` (no Lost Wakeup).
+            {
+                let mut drainers = self.active_wake_drainers.lock().await;
+                let active_remaining = self.count_active_children(&parent_thread_id);
+                if active_remaining > 0 {
+                    let has_urgent = self
+                        .pending_wakes
+                        .read()
+                        .await
+                        .get(&parent_thread_id)
+                        .is_some_and(|list| {
+                            list.iter().any(|ev| {
+                                matches!(ev.kind, ChildWakeKind::Question { .. })
+                                    || is_child_immediate_wake(&ev.child_thread_id)
+                            })
+                        });
+                    if !has_urgent {
+                        drainers.remove(&parent_thread_id);
+                        return;
+                    }
+                }
             }
 
             // When the authoritative ThreadQueueCoordinator is attached, skip blind busy polling:
@@ -1874,6 +2316,11 @@ impl SwarmRuntime {
                 let mut wakes = self.pending_wakes.write().await;
                 wakes.remove(&parent_thread_id).unwrap_or_default()
             };
+            for ev in &batch {
+                if !matches!(ev.kind, ChildWakeKind::Question { .. }) {
+                    set_child_immediate_wake(&ev.child_thread_id, false);
+                }
+            }
 
             if batch.is_empty() {
                 let mut drainers = self.active_wake_drainers.lock().await;
@@ -2314,6 +2761,19 @@ pub(crate) fn format_delegation_todo_activity_body(
     )
 }
 
+impl super::McpHub {
+    /// Exposes in-place child subtask retry through `McpHub` without modifying `mcp_hub/mod.rs`.
+    pub async fn retry_delegated_child(
+        &self,
+        child_thread_id: &str,
+        prompt_override: Option<String>,
+    ) -> Result<ProjectRun> {
+        self.swarm
+            .retry_delegated_child(child_thread_id, prompt_override)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod todo_activity_summary_tests {
     use super::*;
@@ -2399,5 +2859,98 @@ mod todo_activity_summary_tests {
             compact,
             "排查与修复结论 · 根因定位 · **结论**：修复了 Sidebar 高度约束 · 通过全量单测"
         );
+    }
+
+    #[test]
+    fn test_recover_stale_running_subagents_marks_only_running_as_interrupted() {
+        use crate::traits::StoreApi;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = crate::store::Store::open_in_dir(tmp.path().to_path_buf()).unwrap();
+
+        let mut running_child = store
+            .create_thread(crate::types::CreateThreadRequest {
+                id: Some("sub-stale-run".into()),
+                slug: "stale-worker".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running_child.thread_source = Some("subagent".into());
+        running_child.delegated_status = Some("running".into());
+        running_child.project_state = "running".into();
+        store.save_thread(&running_child).unwrap();
+
+        let mut done_child = store
+            .create_thread(crate::types::CreateThreadRequest {
+                id: Some("sub-done-keep".into()),
+                slug: "done-worker".into(),
+                repo: "global-space".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        done_child.thread_source = Some("subagent".into());
+        done_child.delegated_status = Some("done".into());
+        done_child.project_state = "ready".into();
+        store.save_thread(&done_child).unwrap();
+
+        let recovered = recover_stale_running_subagents(tmp.path()).unwrap();
+        assert_eq!(recovered, 1);
+
+        let after_running = store.get_thread("sub-stale-run").unwrap().unwrap();
+        assert_eq!(after_running.delegated_status.as_deref(), Some("interrupted"));
+        assert_eq!(after_running.project_state, "ready");
+
+        let after_done = store.get_thread("sub-done-keep").unwrap().unwrap();
+        assert_eq!(after_done.delegated_status.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn test_quiescence_immediate_wake_flag_and_coalesced_wake_format() {
+        let child_id = format!("sub-imm-{}", uuid::Uuid::new_v4());
+        {
+            let mut guard = immediate_wake_children().write().unwrap();
+            guard.insert(child_id.clone());
+        }
+        assert!(immediate_wake_children().read().unwrap().contains(&child_id));
+        {
+            let mut guard = immediate_wake_children().write().unwrap();
+            guard.remove(&child_id);
+        }
+        assert!(!immediate_wake_children().read().unwrap().contains(&child_id));
+
+        let msg = compose_parent_wake_prompt(
+            &[
+                ChildWakeEvent {
+                    child_thread_id: "sub-a".into(),
+                    slug: "backend-worker".into(),
+                    role: "后端开发".into(),
+                    engine: EngineId::Agy,
+                    branch: Some("keel/sub-a".into()),
+                    worktree_path: None,
+                    kind: ChildWakeKind::Done,
+                    summary: "完成 API 改造与单测".into(),
+                    add: 120,
+                    del: 15,
+                    elapsed: Some("42s".into()),
+                },
+                ChildWakeEvent {
+                    child_thread_id: "sub-b".into(),
+                    slug: "frontend-worker".into(),
+                    role: "前端开发".into(),
+                    engine: EngineId::Claude,
+                    branch: Some("keel/sub-b".into()),
+                    worktree_path: None,
+                    kind: ChildWakeKind::Done,
+                    summary: "完成 UI 联调".into(),
+                    add: 80,
+                    del: 10,
+                    elapsed: Some("55s".into()),
+                },
+            ],
+            &[],
+        );
+        assert!(msg.contains("@backend-worker"));
+        assert!(msg.contains("@frontend-worker"));
+        assert!(msg.contains("所有子任务均已收敛完成"));
     }
 }

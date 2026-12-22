@@ -2,15 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bot,
-  BotMessageSquare,
-  CloudDownload,
   Plug,
   RotateCw,
   Search,
   ShieldCheck,
   Sliders,
   Trash,
-  Waypoints,
+  UserCog,
   X,
 } from 'lucide-react';
 import { m } from 'motion/react';
@@ -38,223 +36,34 @@ import type {
 import { SlidingIndicator } from './motion/SlidingIndicator';
 import { UsageAnalyticsCard } from './UsageAnalyticsCard';
 import { AccountSection } from './settings/AccountSection';
-import { AppearanceSection } from './settings/AppearanceSection';
-import { BotSettingsSection } from './settings/BotSettingsSection';
 import { DiagnosticsSection } from './settings/DiagnosticsSection';
-import type { ManagedExternalMcpServer } from './settings/ExternalMcpImportSection';
-import { matchesSearchQuery } from './settings/extSettings';
+import {
+  ExternalMcpImportSection,
+  type ManagedExternalMcpServer,
+} from './settings/ExternalMcpImportSection';
 import { GeneralSection } from './settings/GeneralSection';
-import { GitWorktreeSection } from './settings/GitWorktreeSection';
-import { McpHubSection } from './settings/McpHubSection';
-import { MemoryFirewallSection } from './settings/MemoryFirewallSection';
-import { MeshSettingsSection } from './settings/MeshSettingsSection';
-import { NotificationsSection } from './settings/NotificationsSection';
-import { OrchestrationSection } from './settings/OrchestrationSection';
+import { MemoryAndOrchestrationSection } from './settings/MemoryAndOrchestrationSection';
 import {
   PermissionRulesSection,
   type PermissionRuleMatchKind,
   type PermissionRuleRecord as UiPermissionRuleRecord,
 } from './settings/PermissionRulesSection';
 import { ProvidersSection } from './settings/ProvidersSection';
-import { RemoteSecuritySection } from './settings/RemoteSecuritySection';
-import { RemoteSyncSection } from './settings/RemoteSyncSection';
 import { SecuritySandboxSection } from './settings/SecuritySandboxSection';
-import { SettingsDisclosure } from './settings/SettingsDisclosure';
-import { StorageCleanupSection } from './settings/StorageCleanupSection';
+import {
+  SETTINGS_NAV_ITEMS,
+  normalizeSettingsTab,
+  resolveDeepLinkSection,
+  type CanonicalSettingsTab,
+  type DeepLinkSection,
+  type SettingsTab,
+} from './settings/settingsRoutes';
 import { SystemPermissionsSection } from './settings/SystemPermissionsSection';
 import { UpdateSection } from './settings/UpdateSection';
 import '../styles/self-debug.css';
 import '../styles/settings-orca.css';
 
-export type CanonicalSettingsTab =
-  | 'general'
-  | 'engines'
-  | 'assistants'
-  | 'tools'
-  | 'security'
-  | 'mesh'
-  | 'updates';
-
-/** Backwards-compatible union preserving every tab id referenced across the app. */
-export type SettingsTab =
-  | CanonicalSettingsTab
-  | 'account'
-  | 'appearance'
-  | 'notifications'
-  | 'usage'
-  | 'git'
-  | 'keel'
-  | 'mascot'
-  | 'bots'
-  | 'bot'
-  | 'providers'
-  | 'orchestration'
-  | 'memory'
-  | 'mcp'
-  | 'permissions'
-  | 'security-sandbox'
-  | 'mobile'
-  | 'remote'
-  | 'remote-security'
-  | 'storage'
-  | 'system-permissions'
-  | 'diagnostics';
-
-type SettingsGroupId = 'core' | 'capabilities' | 'system';
-
-type DeepLinkSection =
-  | 'notifications'
-  | 'usage'
-  | 'memory'
-  | 'orchestration'
-  | 'system-permissions'
-  | 'remote-security'
-  | 'mobile'
-  | 'git'
-  | 'storage'
-  | 'diagnostics'
-  | null;
-
-interface SettingsNavItem {
-  id: CanonicalSettingsTab;
-  group: SettingsGroupId;
-  label: string;
-  keywords: string;
-}
-
-const SETTINGS_GROUPS: ReadonlyArray<{ id: SettingsGroupId; label: string }> = [
-  { id: 'core', label: '常用' },
-  { id: 'capabilities', label: '能力与安全' },
-  { id: 'system', label: '多端与系统' },
-];
-
-const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [
-  // Group 1: 常用 (3 items)
-  {
-    id: 'general',
-    group: 'core',
-    label: '通用与外观',
-    keywords:
-      'general appearance theme notifications power usage analytics token cost 外观 通用 主题 geist linear vesper flexoki 浅色 深色 light dark 紧凑 密度 density 字体 ime 中文 输入法 enter 防误触 工作区 终端 shell zsh bash 配置文件 路径 通知 提醒 审批 后台 dock 休眠 keep awake 电源 推送 bark webhook 用量 统计 费用 缓存',
-  },
-  {
-    id: 'engines',
-    group: 'core',
-    label: 'AI 引擎',
-    keywords:
-      'ai providers agents engines 供应商 智能体 引擎 antigravity agy claude codex opencode goose gemini deepseek login 登录 默认 模型 权限 命令 环境变量 api key base url 代理',
-  },
-  {
-    id: 'assistants',
-    group: 'core',
-    label: 'Bot',
-    keywords:
-      'bot bots 主管 supervisor 共享 bot 定时 巡检 常驻 私有记忆 memory.md 隔离 策略 后台',
-  },
-
-  // Group 2: 能力与安全 (2 items)
-  {
-    id: 'tools',
-    group: 'capabilities',
-    label: 'MCP 与记忆',
-    keywords:
-      'mcp hub server 协同 总线 端口 port endpoint bridge 外部 导入 import probe 探测 gemini claude stdio http context7 github playwright keel_mesh memory firewall l1 l2 l3 记忆 防火墙 对话记忆 跨项目 隔离 脱敏 密钥 仓库 repo orchestration subagent 编排 多任务 并行 子线程 并发 concurrency worktree 委派 reviewer',
-  },
-  {
-    id: 'security',
-    group: 'capabilities',
-    label: '权限与安全',
-    keywords:
-      'permissions rules allow deny 权限 规则 白名单 黑名单 总是允许 命令前缀 command_prefix tool_name path_glob domain sandbox security audit seatbelt bwrap bubblewrap 沙箱 安全 审计 高危 销毁 脱敏 风险 试算 命令 日志 full_access 护栏 system permissions network proxy 系统权限 磁盘 屏幕录制 辅助功能 代理 remote security viewport port tunnel allowRemoteExec DesktopView DesktopControl 远程 访问 看屏 键鼠 控制 loopback ssrf 127.0.0.1 急停 supernode',
-  },
-
-  // Group 3: 多端与系统 (2 items)
-  {
-    id: 'mesh',
-    group: 'system',
-    label: '账号、多端与 Git',
-    keywords:
-      'account 账号 同步 google oauth 登录 注册 会话 session 保险库 vault mesh privacy connect 网格 隐私 节点 node mesh_id 直连 中继 局域网 lan_only auto direct_or_private_relay iroh-relay sg-oracle clash fake-ip tun mobile iphone remote sync p2p 设备 配对 二维码 qr 扫码 票据 吊销 常驻主机 多主机 git worktree branch 工作树 分支 main master develop 脏工作树 reset --hard shadow wip prune storage cleanup disk budget ssd 存储 缓存 清理 磁盘 预算 warm cache bare mirror',
-  },
-  {
-    id: 'updates',
-    group: 'system',
-    label: '更新与诊断',
-    keywords:
-      'updates about release version auto gitea sha256 prerelease 更新 版本 关于 更新源 diagnostics debug sandbox devtools pid acp pty log rust 开发者 诊断 调试 自举 沙箱 运行日志 内核日志',
-  },
-];
-
-function normalizeTab(tab?: SettingsTab | null, hasExpandedEngine?: boolean): CanonicalSettingsTab {
-  if (hasExpandedEngine) return 'engines';
-  switch (tab) {
-    case 'general':
-    case 'appearance':
-    case 'notifications':
-    case 'usage':
-      return 'general';
-    case 'providers':
-    case 'engines':
-      return 'engines';
-    case 'assistants':
-    case 'keel':
-    case 'mascot':
-    case 'bots':
-    case 'bot':
-      return 'assistants';
-    case 'tools':
-    case 'mcp':
-    case 'memory':
-    case 'orchestration':
-      return 'tools';
-    case 'security':
-    case 'permissions':
-    case 'security-sandbox':
-    case 'system-permissions':
-    case 'remote-security':
-      return 'security';
-    case 'account':
-    case 'mesh':
-    case 'mobile':
-    case 'remote':
-    case 'git':
-    case 'storage':
-      return 'mesh';
-    case 'updates':
-    case 'diagnostics':
-      return 'updates';
-    default:
-      return 'general';
-  }
-}
-
-function resolveDeepLinkSection(tab?: SettingsTab | null): DeepLinkSection {
-  switch (tab) {
-    case 'notifications':
-      return 'notifications';
-    case 'usage':
-      return 'usage';
-    case 'memory':
-      return 'memory';
-    case 'orchestration':
-      return 'orchestration';
-    case 'system-permissions':
-      return 'system-permissions';
-    case 'remote-security':
-      return 'remote-security';
-    case 'mobile':
-    case 'remote':
-      return 'mobile';
-    case 'git':
-      return 'git';
-    case 'storage':
-      return 'storage';
-    case 'diagnostics':
-      return 'diagnostics';
-    default:
-      return null;
-  }
-}
+export type { CanonicalSettingsTab, SettingsTab };
 
 export interface SettingsViewProps {
   settings: AppSettings;
@@ -271,6 +80,7 @@ export interface SettingsViewProps {
   onRefreshEngines: () => Promise<void>;
   onReopenOnboarding?: () => void;
   onOpenSelfModPanel?: () => void;
+  /* Legacy optional props retained for zero-conflict backwards compatibility with App.tsx */
   activeHostId?: string | null;
   remoteHosts?: RemoteHostStatus[];
   switchingHost?: boolean;
@@ -297,12 +107,10 @@ export interface SettingsViewProps {
   onToggleDesktopNotifications?: (enabled: boolean) => void | Promise<void>;
   keepAwakeWhileRunning?: boolean;
   onToggleKeepAwake?: (enabled: boolean) => void | Promise<void>;
-  /* Bot dedicated settings props (optional with standalone fallbacks) */
   bots?: SharedBotRecord[];
   onUpsertBot?: (req: UpsertSharedBotRequest) => Promise<SharedBotRecord>;
   onOpenBots?: () => void;
   onSelectBot?: (botId: string) => void;
-  /* Account, Google OAuth & Zero-Knowledge Mesh Vault props */
   account?: AccountStateSnapshot | null;
   accountBusy?: boolean;
   onAccountUpdated?: (next: AccountStateSnapshot) => void;
@@ -349,11 +157,6 @@ export function SettingsView({
   onRefreshEngines,
   onReopenOnboarding,
   onOpenSelfModPanel,
-  activeHostId = null,
-  remoteHosts = [],
-  switchingHost = false,
-  onSwitchHost,
-  onRefreshRemoteHosts,
   currentAppVersion = null,
   updateInfo = null,
   checkingUpdate = false,
@@ -375,10 +178,6 @@ export function SettingsView({
   onToggleDesktopNotifications,
   keepAwakeWhileRunning,
   onToggleKeepAwake,
-  bots,
-  onUpsertBot,
-  onOpenBots,
-  onSelectBot,
   account = null,
   accountBusy = false,
   onAccountUpdated,
@@ -387,31 +186,29 @@ export function SettingsView({
   onCancelGoogleLogin,
   onLogoutAccount,
   onOpenMesh,
-  meshStatus: externalMeshStatus,
-  onRefreshMeshStatus,
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<CanonicalSettingsTab>(() =>
-    normalizeTab(initialTab, Boolean(initialExpandedEngine)),
+    normalizeSettingsTab(initialTab, Boolean(initialExpandedEngine)),
   );
   const [deepLinkSection, setDeepLinkSection] = useState<DeepLinkSection>(() =>
     resolveDeepLinkSection(initialTab),
   );
   const [navFilter, setNavFilter] = useState('');
-  const [localMeshSummary, setLocalMeshSummary] = useState<MeshStatusSnapshot | null>(null);
-  const hasExternalMesh = externalMeshStatus !== undefined;
-  const meshSummary = hasExternalMesh ? externalMeshStatus : localMeshSummary;
 
   // Developer Diagnostics state
   const [diagnostics, setDiagnostics] = useState<RuntimeDiagnostics | null>(null);
   const [loadingDiag, setLoadingDiag] = useState(false);
   const [launchingSelfDebug, setLaunchingSelfDebug] = useState(false);
-  const [launchBanner, setLaunchBanner] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(null);
+  const [launchBanner, setLaunchBanner] = useState<{ text: string; tone: 'ok' | 'warn' } | null>(
+    null,
+  );
 
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const isMacPlatform =
-    typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
+    typeof navigator !== 'undefined' &&
+    /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
   const resolvedModKey = modKey ?? (isMacPlatform ? '⌘' : 'Ctrl');
   const devtoolsShortcut = isMacPlatform ? '⌘⌥I' : 'Ctrl+Shift+I';
 
@@ -435,7 +232,7 @@ export function SettingsView({
   );
 
   useEffect(() => {
-    const target = normalizeTab(initialTab, Boolean(initialExpandedEngine));
+    const target = normalizeSettingsTab(initialTab, Boolean(initialExpandedEngine));
     const section = resolveDeepLinkSection(initialTab);
     setActiveTab(target);
     setDeepLinkSection(section);
@@ -468,13 +265,7 @@ export function SettingsView({
 
   useEffect(() => {
     void refreshDiagnostics(true);
-    if (!hasExternalMesh) {
-      void ipc
-        .meshGetStatus()
-        .then((snap) => setLocalMeshSummary(snap))
-        .catch(() => {});
-    }
-  }, [refreshDiagnostics, hasExternalMesh]);
+  }, [refreshDiagnostics]);
 
   // ⌘F / Ctrl+F focuses Settings search; Escape clears search or closes Settings
   useEffect(() => {
@@ -487,7 +278,10 @@ export function SettingsView({
       }
       if (e.key !== 'Escape') return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
         if (target === searchInputRef.current && navFilter) {
           e.preventDefault();
           setNavFilter('');
@@ -566,11 +360,6 @@ export function SettingsView({
     [engines],
   );
 
-  const customBotCount = useMemo(
-    () => (bots ?? []).length,
-    [bots],
-  );
-
   const effectiveMcpHub: McpHubInfo =
     diagnostics?.mcpHub && (diagnostics.mcpHub.running || diagnostics.mcpHub.tools.length > 0)
       ? diagnostics.mcpHub
@@ -578,57 +367,18 @@ export function SettingsView({
 
   const activeMeta = SETTINGS_NAV_ITEMS.find((it) => it.id === activeTab) ?? SETTINGS_NAV_ITEMS[0];
 
-  // Search-driven auto-expansion for folded disclosures
-  const notifySearchMatch = matchesSearchQuery(
-    navFilter,
-    'notifications power 通知 提醒 审批 后台 dock 休眠 sleep keep awake 电源 推送 bark webhook',
-  );
-  const usageSearchMatch = matchesSearchQuery(navFilter, 'usage analytics token cost 用量 统计 费用 缓存 cache');
-  const orchSearchMatch = matchesSearchQuery(
-    navFilter,
-    'orchestration subagent 编排 多任务 并行 子线程 并发 concurrency worktree 委派 reviewer',
-  );
-  const sysPermSearchMatch = matchesSearchQuery(
-    navFilter,
-    'system permissions network proxy 系统权限 磁盘 屏幕录制 辅助功能 代理 onboarding',
-  );
-  const remoteSecSearchMatch = matchesSearchQuery(
-    navFilter,
-    'remote security viewport port tunnel allowRemoteExec DesktopView DesktopControl 远程 看屏 键鼠 控制 loopback ssrf 127.0.0.1 急停 supernode',
-  );
-  const mobileSearchMatch = matchesSearchQuery(
-    navFilter,
-    'mobile iphone remote sync p2p 设备 配对 二维码 qr 扫码 票据 吊销 常驻主机 多主机',
-  );
-  const gitSearchMatch = matchesSearchQuery(
-    navFilter,
-    'git worktree branch 工作树 分支 main master develop 脏工作树 reset --hard shadow wip prune',
-  );
-  const storageSearchMatch = matchesSearchQuery(
-    navFilter,
-    'storage cleanup disk budget ssd 存储 缓存 清理 磁盘 预算 warm cache bare mirror .env',
-  );
-  const diagSearchMatch = matchesSearchQuery(
-    navFilter,
-    'diagnostics debug sandbox devtools pid acp pty log rust 开发者 诊断 调试 自举 沙箱 运行日志 内核日志',
-  );
-
   const renderNavIcon = (id: CanonicalSettingsTab) => {
     switch (id) {
       case 'general':
         return <Sliders size={15} strokeWidth={1.6} />;
       case 'engines':
         return <Bot size={15} strokeWidth={1.6} />;
-      case 'assistants':
-        return <BotMessageSquare size={15} strokeWidth={1.6} />;
       case 'tools':
         return <Plug size={15} strokeWidth={1.6} />;
       case 'security':
         return <ShieldCheck size={15} strokeWidth={1.6} />;
-      case 'mesh':
-        return <Waypoints size={15} strokeWidth={1.6} />;
-      case 'updates':
-        return <CloudDownload size={15} strokeWidth={1.6} />;
+      case 'system':
+        return <UserCog size={15} strokeWidth={1.6} />;
     }
   };
 
@@ -636,26 +386,28 @@ export function SettingsView({
     if (id === 'engines' && installedEngineCount > 0) {
       return <span className="ks-nav-meta">{installedEngineCount}</span>;
     }
-    if (id === 'assistants') {
-      if (customBotCount > 0) return <span className="ks-nav-meta">{customBotCount}</span>;
-      return null;
-    }
     if (id === 'tools') {
       return (
         <span
           className={`ks-nav-dot ${effectiveMcpHub.running ? 'ok' : 'warn'}`}
-          title={effectiveMcpHub.running ? 'MCP 服务运行中' : 'MCP 服务未启动'}
+          title={effectiveMcpHub.running ? 'MCP Hub 运行中' : 'MCP Hub 未启动'}
           aria-hidden="true"
         />
       );
     }
-    if (id === 'mesh') {
-      if (meshSummary?.initialized) {
+    if (id === 'system') {
+      if (readyUpdate || updateInfo?.hasUpdate) {
+        const badgeVer = (readyUpdate?.version || updateInfo?.latestVersion || '').replace(/^v/i, '');
         return (
-          <span className={`ks-nav-meta ${meshSummary.onlineCount > 0 ? 'ok' : ''}`}>
-            {meshSummary.onlineCount}/{meshSummary.totalCount}
-          </span>
+          <span
+            className="ks-nav-dot ok"
+            title={readyUpdate ? `已下载 v${badgeVer}，等待重启更新` : `发现新版本 v${badgeVer}`}
+            aria-hidden="true"
+          />
         );
+      }
+      if (diagnostics?.instanceLabel) {
+        return <span className="ks-nav-meta warn">调试</span>;
       }
       if (account?.authenticated) {
         return (
@@ -666,19 +418,6 @@ export function SettingsView({
           />
         );
       }
-    }
-    if (id === 'updates' && (readyUpdate || updateInfo?.hasUpdate)) {
-      const badgeVer = (readyUpdate?.version || updateInfo?.latestVersion || '').replace(/^v/i, '');
-      return (
-        <span
-          className="ks-nav-dot ok"
-          title={readyUpdate ? `已下载 v${badgeVer}，等待重启更新` : `发现新版本 v${badgeVer}`}
-          aria-hidden="true"
-        />
-      );
-    }
-    if (id === 'updates' && diagnostics?.instanceLabel) {
-      return <span className="ks-nav-meta warn">调试</span>;
     }
     return null;
   };
@@ -706,9 +445,166 @@ export function SettingsView({
   const activeRepoCleanId = activeRepoId && activeRepoId !== '__global__' ? activeRepoId : null;
   const activeRepoName = repos.find((r) => r.id === activeRepoId)?.name ?? null;
 
+  // Stable memoized props & IPC adapter callbacks to avoid child effect storms on search/toast renders
+  const availableRepoItems = useMemo(
+    () => repos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
+    [repos],
+  );
+
+  const handleListMcpServers = useCallback(async () => {
+    const list = await ipc.listExternalMcpServers();
+    return list.map(mapExternalMcpServer);
+  }, []);
+
+  const handleImportExternalMcp = useCallback(async () => {
+    const res = await ipc.importExternalMcpConfigs();
+    const allServers = await ipc.listExternalMcpServers();
+    return {
+      importedCount: res.imported.length,
+      skippedCount: res.skipped,
+      sources: res.sourcesScanned,
+      servers: allServers.map(mapExternalMcpServer),
+      warnings: res.warnings,
+    };
+  }, []);
+
+  const handleUpsertMcpServer = useCallback(
+    async (payload: {
+      name: string;
+      transport: 'stdio' | 'http';
+      command?: string;
+      args?: string[];
+      url?: string;
+      enabled: boolean;
+    }) => {
+      const saved = await ipc.upsertExternalMcpServer({
+        name: payload.name,
+        transport: payload.transport,
+        command: payload.command ?? '',
+        args: payload.args ?? [],
+        url: payload.url ?? '',
+        headers: {},
+        env: {},
+        enabled: payload.enabled,
+        botId: null,
+      });
+      return mapExternalMcpServer(saved);
+    },
+    [],
+  );
+
+  const handleProbeMcpServer = useCallback(async (id: string) => {
+    const res = await ipc.probeExternalMcpServer(id);
+    return {
+      id: res.id,
+      ok: res.ok,
+      tools: res.tools,
+      latencyMs: res.latencyMs,
+      error: res.error,
+      probedAt: new Date().toISOString(),
+    };
+  }, []);
+
+  const handleToggleMcpServer = useCallback(async (id: string, enabled: boolean) => {
+    const all = await ipc.listExternalMcpServers();
+    const target = all.find((s) => s.id === id);
+    if (!target) return;
+    await ipc.upsertExternalMcpServer({
+      id: target.id,
+      name: target.name,
+      transport: target.transport,
+      command: target.command,
+      args: target.args,
+      url: target.url,
+      headers: target.headers,
+      env: target.env,
+      enabled,
+      botId: target.botId,
+    });
+  }, []);
+
+  const handleDeleteMcpServer = useCallback(async (id: string) => {
+    await ipc.deleteExternalMcpServer(id);
+  }, []);
+
+  const handleProbeSandbox = useCallback(() => ipc.securityProbeSandbox(), []);
+  const handleGetSandboxPolicy = useCallback(
+    (rid: string) => ipc.securityGetSandboxPolicy(rid),
+    [],
+  );
+  const handleUpsertSandboxPolicy = useCallback(
+    (payload: Parameters<typeof ipc.securityUpsertSandboxPolicy>[0]) =>
+      ipc.securityUpsertSandboxPolicy(payload),
+    [],
+  );
+  const handleListAuditLog = useCallback(
+    (query?: {
+      threadId?: string | null;
+      repoId?: string | null;
+      riskLevel?: string | null;
+      limit?: number;
+    }) =>
+      ipc.securityListAuditLog(
+        query?.threadId ?? null,
+        query?.repoId ?? null,
+        query?.riskLevel ?? null,
+        query?.limit ?? 200,
+      ),
+    [],
+  );
+  const handleClearAuditLog = useCallback(
+    (beforeIso?: string | null) => ipc.securityClearAuditLog(beforeIso ?? null),
+    [],
+  );
+
+  const handleListPermissionRules = useCallback(async (rid?: string | null) => {
+    const list = await ipc.listPermissionRules(rid);
+    return list.map(
+      (r): UiPermissionRuleRecord => ({
+        id: r.id,
+        scope: r.scope === 'repo' ? 'repo' : 'global',
+        repoId: r.repoId ?? null,
+        action: r.action === 'deny' ? 'deny' : 'allow',
+        matchKind: normalizeMatchKind(r.matchKind),
+        pattern: r.pattern,
+        note: r.note || undefined,
+        createdAt: r.createdAt,
+      }),
+    );
+  }, []);
+
+  const handleUpsertPermissionRule = useCallback(
+    async (rule: Parameters<typeof ipc.upsertPermissionRule>[0]) => {
+      const saved = await ipc.upsertPermissionRule({
+        id: rule.id,
+        scope: rule.scope,
+        repoId: rule.repoId ?? null,
+        action: rule.action,
+        matchKind: rule.matchKind,
+        pattern: rule.pattern,
+        note: rule.note,
+      });
+      return {
+        id: saved.id,
+        scope: saved.scope === 'repo' ? 'repo' : 'global',
+        repoId: saved.repoId ?? null,
+        action: saved.action === 'deny' ? 'deny' : 'allow',
+        matchKind: normalizeMatchKind(saved.matchKind),
+        pattern: saved.pattern,
+        note: saved.note || undefined,
+        createdAt: saved.createdAt,
+      } as UiPermissionRuleRecord;
+    },
+    [],
+  );
+
+  const handleDeletePermissionRule = useCallback(async (id: string) => {
+    await ipc.deletePermissionRule(id);
+  }, []);
+
   return (
     <section className="main-panel ks-shell" aria-label="设置">
-      {/* Left Grouped Navigation Rail (7 crisp tabs across 3 groups) */}
+      {/* Left Flat 5-Tab Navigation Rail (zero group headers) */}
       <nav className="ks-rail" aria-label="设置导航">
         <button type="button" className="ks-back-btn" onClick={onBackToChat}>
           <ArrowLeft size={14} strokeWidth={1.6} />
@@ -742,7 +638,7 @@ export function SettingsView({
           )}
         </div>
 
-        <div className="ks-rail-scroll" role="tablist" aria-label="设置分区">
+        <div className="ks-rail-scroll ks-rail-flat" role="tablist" aria-label="设置分区">
           {filteredItems.length === 0 ? (
             <div className="settings-nav-empty">
               <span>未找到匹配设置项</span>
@@ -751,48 +647,35 @@ export function SettingsView({
               </button>
             </div>
           ) : (
-            SETTINGS_GROUPS.map((grp) => {
-              const groupItems = filteredItems.filter((it) => it.group === grp.id);
-              if (groupItems.length === 0) return null;
+            filteredItems.map((item, flatIdx) => {
+              const selected = activeTab === item.id;
               return (
-                <div className="ks-nav-group" key={grp.id}>
-                  <div className="ks-nav-group-label">{grp.label}</div>
-                  {groupItems.map((item) => {
-                    const selected = activeTab === item.id;
-                    const flatIdx = filteredItems.findIndex((x) => x.id === item.id);
-                    return (
-                      <button
-                        key={item.id}
-                        id={`settings-tab-${item.id}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        aria-controls={`settings-tabpanel-${item.id}`}
-                        tabIndex={selected ? 0 : -1}
-                        className={`ks-nav-item ${selected ? 'active' : ''}`}
-                        onClick={() => selectTab(item.id)}
-                        onKeyDown={(e) => handleNavKeyDown(e, flatIdx)}
-                      >
-                        {selected && (
-                          <SlidingIndicator
-                            layoutId="settings-nav-active"
-                            className="ks-nav-pill"
-                          />
-                        )}
-                        <span className="ks-nav-icon">{renderNavIcon(item.id)}</span>
-                        <span className="ks-nav-label">{item.label}</span>
-                        {renderNavMeta(item.id)}
-                      </button>
-                    );
-                  })}
-                </div>
+                <button
+                  key={item.id}
+                  id={`settings-tab-${item.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={`settings-tabpanel-${item.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  className={`ks-nav-item ${selected ? 'active' : ''}`}
+                  onClick={() => selectTab(item.id)}
+                  onKeyDown={(e) => handleNavKeyDown(e, flatIdx)}
+                >
+                  {selected && (
+                    <SlidingIndicator layoutId="settings-nav-active" className="ks-nav-pill" />
+                  )}
+                  <span className="ks-nav-icon">{renderNavIcon(item.id)}</span>
+                  <span className="ks-nav-label">{item.label}</span>
+                  {renderNavMeta(item.id)}
+                </button>
               );
             })
           )}
         </div>
 
         <div className="ks-rail-foot">
-          <span className="mono">Keel v{diagnostics?.version ?? '0.4.25'}</span>
+          <span className="mono">Keel v{diagnostics?.version ?? currentAppVersion ?? '0.4.26'}</span>
           <span>{diagnostics?.instanceLabel ? diagnostics.instanceLabel : '主实例'}</span>
         </div>
       </nav>
@@ -802,7 +685,9 @@ export function SettingsView({
         <header className="ks-topbar">
           <div className="ks-breadcrumb">
             <span className="ks-breadcrumb-root">设置</span>
-            <span className="ks-breadcrumb-sep" aria-hidden="true">/</span>
+            <span className="ks-breadcrumb-sep" aria-hidden="true">
+              /
+            </span>
             <span className="ks-breadcrumb-cur">{activeMeta.label}</span>
           </div>
           <div className="ks-topbar-right">
@@ -831,7 +716,6 @@ export function SettingsView({
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0, transition: THREAD_TRANSITION }}
           >
-            {/* Cross-category search match jumper */}
             {navFilter.trim() && filteredItems.length > 0 && (
               <div className="ks-search-banner" role="status">
                 <span>
@@ -852,56 +736,20 @@ export function SettingsView({
               </div>
             )}
 
-            {/* ── 1. General & Appearance ── */}
+            {/* ── 1. General (Appearance, Editor, Shell, Queue, Notifications, Keep Awake + Advanced) ── */}
             {activeTab === 'general' && (
-              <div className="ks-stack">
-                <AppearanceSection
-                  settings={settings}
-                  searchQuery={navFilter}
-                  onUpdateSettings={onUpdateSettings}
-                  onNotify={onNotify}
-                />
-
-                <GeneralSection
-                  settings={settings}
-                  diagnostics={diagnostics}
-                  searchQuery={navFilter}
-                  onUpdateSettings={onUpdateSettings}
-                  onNotify={onNotify}
-                />
-
-                <SettingsDisclosure
-                  id="ks-anchor-notifications"
-                  title="系统通知、防休眠与手机推送"
-                  subtitle="后台任务提醒、Keep Awake 电源保持与 Bark / Webhook 盲推"
-                  forceOpen={deepLinkSection === 'notifications' || notifySearchMatch}
-                  highlighted={notifySearchMatch}
-                >
-                  <NotificationsSection
-                    settings={settings}
-                    searchQuery={navFilter}
-                    onUpdateSettings={onUpdateSettings}
-                    desktopNotificationsEnabled={desktopNotificationsEnabled}
-                    onToggleDesktopNotifications={onToggleDesktopNotifications}
-                    keepAwakeWhileRunning={keepAwakeWhileRunning}
-                    onToggleKeepAwake={onToggleKeepAwake}
-                    onNotify={onNotify}
-                  />
-                </SettingsDisclosure>
-
-                <SettingsDisclosure
-                  id="ks-anchor-usage"
-                  title="Token 用量与费用统计"
-                  subtitle="按线程、引擎与缓存命中统计本地会话消耗"
-                  forceOpen={deepLinkSection === 'usage' || usageSearchMatch}
-                  highlighted={usageSearchMatch}
-                >
-                  <UsageAnalyticsCard
-                    projects={projects}
-                    activeThreadId={activeThreadId}
-                  />
-                </SettingsDisclosure>
-              </div>
+              <GeneralSection
+                settings={settings}
+                diagnostics={diagnostics}
+                searchQuery={navFilter}
+                forceOpenAdvanced={deepLinkSection === 'general-advanced'}
+                onUpdateSettings={onUpdateSettings}
+                desktopNotificationsEnabled={desktopNotificationsEnabled}
+                onToggleDesktopNotifications={onToggleDesktopNotifications}
+                keepAwakeWhileRunning={keepAwakeWhileRunning}
+                onToggleKeepAwake={onToggleKeepAwake}
+                onNotify={onNotify}
+              />
             )}
 
             {/* ── 2. AI Engines ── */}
@@ -919,199 +767,69 @@ export function SettingsView({
               />
             )}
 
-            {/* ── 3. Bots ── */}
-            {activeTab === 'assistants' && (
-              <BotSettingsSection
-                bots={bots}
-                searchQuery={navFilter}
-                desktopNotificationsEnabled={desktopNotificationsEnabled}
-                onToggleDesktopNotifications={onToggleDesktopNotifications}
-                keepAwakeWhileRunning={keepAwakeWhileRunning}
-                onToggleKeepAwake={onToggleKeepAwake}
-                onUpsertBot={onUpsertBot}
-                onOpenBots={onOpenBots}
-                onSelectBot={onSelectBot}
-                onOpenNotificationsSettings={() => selectTab('general', 'notifications')}
-                onNotify={onNotify}
-              />
-            )}
-
-            {/* ── 4. MCP, Memory & Orchestration ── */}
+            {/* ── 3. Tools & Memory (Unified External MCP + L1/L2/L3 + Collaboration) ── */}
             {activeTab === 'tools' && (
               <div className="ks-stack">
-                <McpHubSection
+                <ExternalMcpImportSection
                   mcpHub={effectiveMcpHub}
                   searchQuery={navFilter}
-                  onListMcpServers={async () => {
-                    const list = await ipc.listExternalMcpServers();
-                    return list.map(mapExternalMcpServer);
-                  }}
-                  onImportExternalMcp={async () => {
-                    const res = await ipc.importExternalMcpConfigs();
-                    const allServers = await ipc.listExternalMcpServers();
-                    return {
-                      importedCount: res.imported.length,
-                      skippedCount: res.skipped,
-                      sources: res.sourcesScanned,
-                      servers: allServers.map(mapExternalMcpServer),
-                      warnings: res.warnings,
-                    };
-                  }}
-                  onProbeMcpServer={async (id) => {
-                    const res = await ipc.probeExternalMcpServer(id);
-                    return {
-                      id: res.id,
-                      ok: res.ok,
-                      tools: res.tools,
-                      latencyMs: res.latencyMs,
-                      error: res.error,
-                      probedAt: new Date().toISOString(),
-                    };
-                  }}
-                  onToggleMcpServer={async (id, enabled) => {
-                    const all = await ipc.listExternalMcpServers();
-                    const target = all.find((s) => s.id === id);
-                    if (!target) return;
-                    await ipc.upsertExternalMcpServer({
-                      id: target.id,
-                      name: target.name,
-                      transport: target.transport,
-                      command: target.command,
-                      args: target.args,
-                      url: target.url,
-                      headers: target.headers,
-                      env: target.env,
-                      enabled,
-                      botId: target.botId,
-                    });
-                  }}
-                  onDeleteMcpServer={async (id) => {
-                    await ipc.deleteExternalMcpServer(id);
-                  }}
+                  onListMcpServers={handleListMcpServers}
+                  onImportExternalMcp={handleImportExternalMcp}
+                  onUpsertMcpServer={handleUpsertMcpServer}
+                  onProbeMcpServer={handleProbeMcpServer}
+                  onToggleMcpServer={handleToggleMcpServer}
+                  onDeleteMcpServer={handleDeleteMcpServer}
                   onNotify={onNotify}
                 />
 
-                <div id="ks-anchor-memory">
-                  <MemoryFirewallSection
-                    searchQuery={navFilter}
-                    defaultExpandTiers={deepLinkSection === 'memory'}
-                    onOpenBotSettings={() => selectTab('assistants')}
-                    onNotify={onNotify}
-                  />
-                </div>
-
-                <SettingsDisclosure
-                  id="ks-anchor-orchestration"
-                  title="多智能体编排与子线程高级策略"
-                  subtitle="并发子线程上限、默认 Worktree 隔离与主动委派规则"
-                  forceOpen={deepLinkSection === 'orchestration' || orchSearchMatch}
-                  highlighted={orchSearchMatch}
-                >
-                  <OrchestrationSection searchQuery={navFilter} onNotify={onNotify} />
-                </SettingsDisclosure>
+                <MemoryAndOrchestrationSection
+                  searchQuery={navFilter}
+                  forceOpenAdvanced={deepLinkSection === 'orchestration'}
+                  onNotify={onNotify}
+                />
               </div>
             )}
 
-            {/* ── 5. Permissions, Sandbox & System Security ── */}
+            {/* ── 4. Permissions & Sandbox ── */}
             {activeTab === 'security' && (
-              <div className="ks-stack">
-                <SecuritySandboxSection
-                  repoId={activeRepoCleanId}
-                  repoName={activeRepoName}
-                  availableRepos={repos.map((r) => ({ id: r.id, name: r.name, path: r.path }))}
-                  searchQuery={navFilter}
-                  onProbeSandbox={() => ipc.securityProbeSandbox()}
-                  onGetSandboxPolicy={(rid) => ipc.securityGetSandboxPolicy(rid)}
-                  onUpsertSandboxPolicy={(payload) => ipc.securityUpsertSandboxPolicy(payload)}
-                  onClassifyCommand={(cmd, tool) => ipc.securityClassifyCommand(cmd, tool)}
-                  onListAuditLog={(query) =>
-                    ipc.securityListAuditLog(
-                      query?.threadId ?? null,
-                      query?.repoId ?? null,
-                      query?.riskLevel ?? null,
-                      query?.limit ?? 200,
-                    )
-                  }
-                  onClearAuditLog={(beforeIso) => ipc.securityClearAuditLog(beforeIso ?? null)}
-                  onNotify={onNotify}
-                  betweenPolicyAndDiagnostics={
-                    <PermissionRulesSection
-                      repoId={activeRepoCleanId}
-                      repoName={activeRepoName}
-                      availableRepos={repos.map((r) => ({ id: r.id, name: r.name }))}
-                      searchQuery={navFilter}
-                      onListRules={async (rid) => {
-                        const list = await ipc.listPermissionRules(rid);
-                        return list.map(
-                          (r): UiPermissionRuleRecord => ({
-                            id: r.id,
-                            scope: r.scope === 'repo' ? 'repo' : 'global',
-                            repoId: r.repoId ?? null,
-                            action: r.action === 'deny' ? 'deny' : 'allow',
-                            matchKind: normalizeMatchKind(r.matchKind),
-                            pattern: r.pattern,
-                            note: r.note || undefined,
-                            createdAt: r.createdAt,
-                          }),
-                        );
-                      }}
-                      onUpsertRule={async (rule) => {
-                        const saved = await ipc.upsertPermissionRule({
-                          id: rule.id,
-                          scope: rule.scope,
-                          repoId: rule.repoId ?? null,
-                          action: rule.action,
-                          matchKind: rule.matchKind,
-                          pattern: rule.pattern,
-                          note: rule.note,
-                        });
-                        return {
-                          id: saved.id,
-                          scope: saved.scope === 'repo' ? 'repo' : 'global',
-                          repoId: saved.repoId ?? null,
-                          action: saved.action === 'deny' ? 'deny' : 'allow',
-                          matchKind: normalizeMatchKind(saved.matchKind),
-                          pattern: saved.pattern,
-                          note: saved.note || undefined,
-                          createdAt: saved.createdAt,
-                        };
-                      }}
-                      onDeleteRule={async (id) => {
-                        await ipc.deletePermissionRule(id);
-                      }}
-                      onNotify={onNotify}
-                    />
-                  }
-                />
-
-                <SettingsDisclosure
-                  id="ks-anchor-system-permissions"
-                  title="系统权限与本机网络代理"
-                  subtitle="macOS 磁盘/屏幕/辅助功能授权状态与系统代理继承"
-                  forceOpen={deepLinkSection === 'system-permissions' || sysPermSearchMatch}
-                  highlighted={sysPermSearchMatch}
-                >
+              <SecuritySandboxSection
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+                repoId={activeRepoCleanId}
+                repoName={activeRepoName}
+                availableRepos={availableRepoItems}
+                searchQuery={navFilter}
+                forceOpenAdvanced={deepLinkSection === 'security-advanced'}
+                onProbeSandbox={handleProbeSandbox}
+                onGetSandboxPolicy={handleGetSandboxPolicy}
+                onUpsertSandboxPolicy={handleUpsertSandboxPolicy}
+                onListAuditLog={handleListAuditLog}
+                onClearAuditLog={handleClearAuditLog}
+                onNotify={onNotify}
+                permissionRulesNode={
+                  <PermissionRulesSection
+                    repoId={activeRepoCleanId}
+                    repoName={activeRepoName}
+                    availableRepos={availableRepoItems}
+                    searchQuery={navFilter}
+                    onListRules={handleListPermissionRules}
+                    onUpsertRule={handleUpsertPermissionRule}
+                    onDeleteRule={handleDeletePermissionRule}
+                    onNotify={onNotify}
+                  />
+                }
+                systemPermissionsNode={
                   <SystemPermissionsSection
                     searchQuery={navFilter}
                     onReopenOnboarding={onReopenOnboarding}
                     onNotify={onNotify}
                   />
-                </SettingsDisclosure>
-
-                <SettingsDisclosure
-                  id="ks-anchor-remote-security"
-                  title="远端视口与端口隧道安全"
-                  subtitle="DesktopView/Control 授权边界、127.0.0.1 回环锁定与 SuperNode 上限"
-                  forceOpen={deepLinkSection === 'remote-security' || remoteSecSearchMatch}
-                  highlighted={remoteSecSearchMatch}
-                >
-                  <RemoteSecuritySection searchQuery={navFilter} onNotify={onNotify} />
-                </SettingsDisclosure>
-              </div>
+                }
+              />
             )}
 
-            {/* ── 6. Account, Multi-device Mesh, Git & Storage ── */}
-            {activeTab === 'mesh' && (
+            {/* ── 5. Account & System (Account, Git Base Branch, Updates + Advanced Diagnostics/Usage) ── */}
+            {activeTab === 'system' && (
               <div className="ks-stack">
                 <AccountSection
                   account={account}
@@ -1126,63 +844,13 @@ export function SettingsView({
                   onNotify={onNotify}
                 />
 
-                <MeshSettingsSection
-                  searchQuery={navFilter}
-                  meshStatus={externalMeshStatus}
-                  onRefreshMeshStatus={onRefreshMeshStatus}
-                  onNotify={onNotify}
-                />
-
-                <SettingsDisclosure
-                  id="ks-anchor-mobile"
-                  title="移动端扫码配对与常驻主机"
-                  subtitle="配对远端常驻主机、管理信任设备与开启 iPhone P2P 扫码共享"
-                  badge={
-                    remoteHosts.length > 0 ? (
-                      <span className="ks-count-pill ok">{remoteHosts.length} 台主机</span>
-                    ) : undefined
-                  }
-                  forceOpen={deepLinkSection === 'mobile' || mobileSearchMatch}
-                  highlighted={mobileSearchMatch}
-                >
-                  <RemoteSyncSection
-                    activeHostId={activeHostId}
-                    remoteHosts={remoteHosts}
-                    switchingHost={switchingHost}
-                    onSwitchHost={onSwitchHost ?? (async () => {})}
-                    onRefreshRemoteHosts={onRefreshRemoteHosts ?? (async () => {})}
-                    onNotify={onNotify}
-                  />
-                </SettingsDisclosure>
-
-                <SettingsDisclosure
-                  id="ks-anchor-git"
-                  title="Git 与工作树高级策略"
-                  subtitle="默认基准分支、Worktree 目录策略、脏工作树保护与过期自动回收"
-                  forceOpen={deepLinkSection === 'git' || gitSearchMatch}
-                  highlighted={gitSearchMatch}
-                >
-                  <GitWorktreeSection searchQuery={navFilter} onNotify={onNotify} />
-                </SettingsDisclosure>
-
-                <SettingsDisclosure
-                  id="ks-anchor-storage"
-                  title="工作区清理与 SSD 磁盘预算"
-                  subtitle="磁盘底线熔断、Warm Cache 过期回收与 Shadow WIP 密钥拦截"
-                  forceOpen={deepLinkSection === 'storage' || storageSearchMatch}
-                  highlighted={storageSearchMatch}
-                >
-                  <StorageCleanupSection searchQuery={navFilter} onNotify={onNotify} />
-                </SettingsDisclosure>
-              </div>
-            )}
-
-            {/* ── 7. Updates & Developer Diagnostics ── */}
-            {activeTab === 'updates' && (
-              <div className="ks-stack">
                 <UpdateSection
                   settings={settings}
                   diagnostics={diagnostics}
+                  searchQuery={navFilter}
+                  forceOpenAdvanced={
+                    deepLinkSection === 'diagnostics' || deepLinkSection === 'usage'
+                  }
                   currentAppVersion={currentAppVersion}
                   updateInfo={updateInfo}
                   checkingUpdate={checkingUpdate}
@@ -1196,18 +864,13 @@ export function SettingsView({
                   onInstallUpdate={onInstallUpdate ?? (async () => null)}
                   onPromptRestartUpdate={onPromptRestartUpdate}
                   onOpenWhatsNew={onOpenWhatsNew}
-                />
-
-                <SettingsDisclosure
-                  id="ks-anchor-diagnostics"
-                  title="开发者诊断与内核运行日志"
-                  subtitle="沙箱自举实例、WebView DevTools、ACP/PTY 会话状态与 Rust 内核日志"
-                  badge={
+                  onNotify={onNotify}
+                  advancedBadge={
                     diagnostics?.instanceLabel ? (
                       <span className="ks-count-pill warn">{diagnostics.instanceLabel}</span>
                     ) : undefined
                   }
-                  actions={
+                  advancedActions={
                     <>
                       <button
                         type="button"
@@ -1233,22 +896,26 @@ export function SettingsView({
                       </button>
                     </>
                   }
-                  forceOpen={deepLinkSection === 'diagnostics' || diagSearchMatch}
-                  highlighted={diagSearchMatch}
-                >
-                  <DiagnosticsSection
-                    settings={settings}
-                    mcpHub={effectiveMcpHub}
-                    diagnostics={diagnostics}
-                    launchingSelfDebug={launchingSelfDebug}
-                    launchBanner={launchBanner}
-                    devtoolsShortcut={devtoolsShortcut}
-                    onLaunchSelfDebug={handleLaunchSelfDebug}
-                    onToggleDevtools={handleToggleDevtools}
-                    onOpenSelfModPanel={onOpenSelfModPanel}
-                    onNotify={onNotify}
-                  />
-                </SettingsDisclosure>
+                  diagnosticsNode={
+                    <DiagnosticsSection
+                      settings={settings}
+                      mcpHub={effectiveMcpHub}
+                      diagnostics={diagnostics}
+                      launchingSelfDebug={launchingSelfDebug}
+                      launchBanner={launchBanner}
+                      devtoolsShortcut={devtoolsShortcut}
+                      onLaunchSelfDebug={handleLaunchSelfDebug}
+                      onToggleDevtools={handleToggleDevtools}
+                      onOpenSelfModPanel={onOpenSelfModPanel}
+                      onNotify={onNotify}
+                    />
+                  }
+                  usageNode={
+                    <div id="ks-anchor-usage">
+                      <UsageAnalyticsCard projects={projects} activeThreadId={activeThreadId} />
+                    </div>
+                  }
+                />
               </div>
             )}
           </m.div>

@@ -112,7 +112,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
 
         CREATE TABLE IF NOT EXISTS memories (
             id TEXT PRIMARY KEY,
-            agent_id TEXT REFERENCES global_agents(id) ON DELETE SET NULL,
+            agent_id TEXT,
             tier TEXT NOT NULL CHECK (tier IN ('L1', 'L2', 'L3')),
             scope TEXT NOT NULL,
             text TEXT NOT NULL,
@@ -758,6 +758,147 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "active_turn_firewall_tainted",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+
+    // Orca Bot v2 authoritative config, IANA timezone & 3-failure circuit breaker columns
+    ensure_column(
+        conn,
+        "shared_bots",
+        "config_json",
+        "TEXT NOT NULL DEFAULT '{}'",
+    )?;
+    ensure_column(
+        conn,
+        "shared_bots",
+        "timezone",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "shared_bots",
+        "consecutive_failures",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    // Bot Todo deliverable unread inbox, optimistic version lock, close-guard metadata & open-todo dedup_key
+    ensure_column(
+        conn,
+        "bot_todos",
+        "deliverable_unread",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(conn, "bot_todos", "deliverable_json", "TEXT")?;
+    ensure_column(
+        conn,
+        "bot_todos",
+        "version",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    ensure_column(conn, "bot_todos", "dedup_key", "TEXT")?;
+    ensure_column(conn, "bot_todos", "waiting_note", "TEXT")?;
+    ensure_column(conn, "bot_todos", "closed_by", "TEXT")?;
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_todos_open_dedup \
+         ON bot_todos(bot_id, dedup_key) \
+         WHERE dedup_key IS NOT NULL AND status NOT IN ('done', 'cancelled')",
+        [],
+    )?;
+
+    // Ensure `bot_runs` table & `precheck_exit_code` column exist on Store open
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS bot_runs (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT NOT NULL,
+            bot_name TEXT NOT NULL,
+            trigger_kind TEXT NOT NULL,
+            engine TEXT NOT NULL,
+            host_node_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            output_summary TEXT NOT NULL DEFAULT '',
+            thread_id TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            duration_ms INTEGER,
+            precheck_exit_code INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_bot_runs_bot_started
+            ON bot_runs(bot_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_bot_runs_started
+            ON bot_runs(started_at DESC);
+        "#,
+    )?;
+    ensure_column(conn, "bot_runs", "precheck_exit_code", "INTEGER")?;
+
+    // Lossless migration: drop legacy `REFERENCES global_agents(id)` FK on `memories.agent_id`
+    // so pure `SharedBot` private memories (`agent_id = shared_bots.id`) persist without falling to NULL.
+    let memories_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if memories_sql
+        .as_deref()
+        .is_some_and(|s| s.to_ascii_lowercase().contains("references global_agents"))
+    {
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let mig_res = conn.execute_batch(
+            r#"
+            BEGIN IMMEDIATE;
+            CREATE TABLE memories_migrated (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT,
+                tier TEXT NOT NULL CHECK (tier IN ('L1', 'L2', 'L3')),
+                scope TEXT NOT NULL,
+                text TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                tags_text TEXT NOT NULL DEFAULT '',
+                source_repo TEXT,
+                target_repo TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO memories_migrated
+                (rowid, id, agent_id, tier, scope, text, tags_json, tags_text, source_repo, target_repo, enabled, created_at, updated_at)
+            SELECT rowid, id, agent_id, tier, scope, text, tags_json, tags_text, source_repo, target_repo, enabled, created_at, updated_at
+            FROM memories;
+            DROP TRIGGER IF EXISTS memories_ai;
+            DROP TRIGGER IF EXISTS memories_ad;
+            DROP TRIGGER IF EXISTS memories_au;
+            DROP TABLE memories;
+            ALTER TABLE memories_migrated RENAME TO memories;
+            CREATE INDEX IF NOT EXISTS idx_memories_agent_id ON memories(agent_id);
+            CREATE INDEX IF NOT EXISTS idx_memories_tier ON memories(tier);
+            CREATE INDEX IF NOT EXISTS idx_memories_enabled ON memories(enabled);
+            CREATE INDEX IF NOT EXISTS idx_memories_repos ON memories(source_repo, target_repo);
+            CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+                INSERT INTO memories_fts(rowid, scope, text, tags_text, source_repo, target_repo)
+                VALUES (new.rowid, new.scope, new.text, new.tags_text, COALESCE(new.source_repo, ''), COALESCE(new.target_repo, ''));
+            END;
+            CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+                DELETE FROM memories_fts WHERE rowid = old.rowid;
+            END;
+            CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+                DELETE FROM memories_fts WHERE rowid = old.rowid;
+                INSERT INTO memories_fts(rowid, scope, text, tags_text, source_repo, target_repo)
+                VALUES (new.rowid, new.scope, new.text, new.tags_text, COALESCE(new.source_repo, ''), COALESCE(new.target_repo, ''));
+            END;
+            DELETE FROM memories_fts;
+            INSERT INTO memories_fts(rowid, scope, text, tags_text, source_repo, target_repo)
+            SELECT rowid, scope, text, tags_text, COALESCE(source_repo, ''), COALESCE(target_repo, '')
+            FROM memories;
+            COMMIT;
+            "#,
+        );
+        if mig_res.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        mig_res?;
+    }
 
     Ok(())
 }

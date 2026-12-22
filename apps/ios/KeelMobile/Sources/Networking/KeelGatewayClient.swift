@@ -79,7 +79,7 @@ actor KeelGatewayClient {
         config.waitsForConnectivity = false
         config.httpAdditionalHeaders = [
             "Accept": "application/json",
-            "User-Agent": "KeelMobile/0.4.25 (iOS)",
+            "User-Agent": "KeelMobile/0.4.26 (iOS)",
         ]
         self.session = URLSession(configuration: config)
         self.encoder = JSONEncoder()

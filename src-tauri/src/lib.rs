@@ -426,6 +426,8 @@ pub fn run() {
             bot_scheduler::bot_scheduler_status,
             bot_scheduler::list_bot_runs,
             bot_scheduler::execute_shared_bot_live,
+            bot_scheduler::read_bot_disk_profile,
+            bot_scheduler::save_bot_disk_profile,
             // Native OS Notifications, Dock Badge & Keep-Awake Power Assertion
             tray_notify::desktop_send_notification,
             tray_notify::desktop_set_keep_awake,
@@ -474,6 +476,9 @@ pub fn run() {
             commands::bot_todos::create_bot_todo,
             commands::bot_todos::update_bot_todo,
             commands::bot_todos::add_bot_todo_comment,
+            commands::bot_todos::mark_bot_todo_deliverable_read,
+            commands::bot_todos::wake_bot_todo,
+            commands::bot_todos::retry_delegated_child,
             commands::bot_todos::delete_bot_todo,
             // Wave 3: Native System Tray, Workspace Watcher, Lifecycle Hooks & Code Search
             tray_menu::tray_update_summary,

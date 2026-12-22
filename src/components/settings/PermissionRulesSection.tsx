@@ -321,9 +321,6 @@ export function PermissionRulesSection({
               <span className="ks-count-pill ok">{allowCount} 条允许</span>
               <span className="ks-count-pill prm-count-danger">{denyCount} 条拒绝</span>
             </div>
-            <p className="ks-section-sub">
-              按命令前缀、工具名、路径通配或域名持久化自动放行与拦截策略，跨会话永久生效
-            </p>
           </div>
 
           <div className="ks-row-control">
@@ -364,7 +361,7 @@ export function PermissionRulesSection({
           <div className="prm-preset-strip">
             <div className="prm-preset-copy">
               <span className="ks-row-label">常用安全开发预设</span>
-              <span className="ks-row-desc">一键放行高频只读与测试构建命令，减少重复审批打断</span>
+              <span className="ks-row-desc">一键放行高频只读与测试命令，减少重复审批。</span>
             </div>
             <div className="prm-preset-chips">
               {PRESET_SAFE_DEV_RULES.map((preset) => {

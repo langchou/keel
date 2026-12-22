@@ -658,6 +658,9 @@ export interface HandoffThreadRequest {
   effort?: string;
   isolation?: 'shared' | 'worktree';
   branchName?: string;
+  targetBot?: string;
+  repo?: string;
+  todoId?: string;
 }
 
 export interface OrchestrationChildUpdateEvent {
@@ -2117,13 +2120,28 @@ export interface BotRunRecord {
   triggerKind: 'manual' | 'cron' | string;
   engine: string;
   hostNodeId: string;
-  status: 'running' | 'ok' | 'error' | string;
+  status: 'running' | 'ok' | 'silent_ok' | 'skipped_precheck' | 'circuit_open' | 'error' | string;
   prompt: string;
   outputSummary: string;
   threadId: string | null;
   startedAt: string;
   finishedAt: string | null;
   durationMs: number | null;
+  precheckExitCode?: number | null;
+}
+
+export interface BotDiskProfile {
+  botId: string;
+  slug: string;
+  soulPath: string;
+  memoryPath: string;
+  soulMd: string;
+  memoryMd: string;
+  soulExists: boolean;
+  memoryExists: boolean;
+  timezone: string;
+  consecutiveFailures: number;
+  configJson: string;
 }
 
 export interface BotSchedulerStatus {
@@ -3054,6 +3072,26 @@ export interface BotTodoActivity {
   createdAt: string;
 }
 
+export interface BotTodoDeliverableLink {
+  kind: 'spec' | 'file' | 'diff' | 'commit' | 'release' | 'url' | 'chat_anchor' | string;
+  label: string;
+  target: string;
+  childThreadId?: string | null;
+}
+
+export interface BotTodoDeliverablePayload {
+  summaryMarkdown: string;
+  links: BotTodoDeliverableLink[];
+  anchorStreamItemId?: string | null;
+  deliveredByBotId?: string | null;
+  deliveredAt: string;
+}
+
+export interface MarkBotTodoDeliverableReadResponse {
+  updatedCount: number;
+  updatedTodos: BotTodoRecord[];
+}
+
 export interface BotTodoRecord {
   id: string;
   seq: number;
@@ -3077,6 +3115,12 @@ export interface BotTodoRecord {
   updatedAt: string;
   closedAt?: string | null;
   activityCount?: number;
+  deliverableUnread?: boolean;
+  deliverable?: BotTodoDeliverablePayload | null;
+  version?: number;
+  dedupKey?: string | null;
+  waitingNote?: string | null;
+  closedBy?: string | null;
 }
 
 export interface BotTodoDetail {

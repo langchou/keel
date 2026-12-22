@@ -12,13 +12,11 @@ import {
   LoaderCircle,
   Plus,
   RotateCw,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
   Trash,
   Zap,
 } from 'lucide-react';
+import { useImeGuard } from '../../lib/ime';
 import { ipc } from '../../lib/ipc';
 import type {
   AcpLoginResult,
@@ -28,16 +26,12 @@ import type {
   CustomAcpAgent,
   EngineId,
   EngineInfo,
-  PermissionMode,
 } from '../../types/ipc';
 import { CollapseRegion } from '../motion/CollapseRegion';
 import { ENGINE_META, ENGINE_ORDER, EngineLogo } from '../VendorLogo';
-import {
-  matchesSearchQuery,
-  useExtSettings,
-  type EffortPreference,
-  type EnginePermissionOverride,
-} from './extSettings';
+import { matchesSearchQuery } from './extSettings';
+import { ADVANCED_SEARCH_HAYSTACKS } from './settingsRoutes';
+import { SettingsDisclosure } from './SettingsDisclosure';
 
 export interface ProvidersSectionProps {
   settings: AppSettings;
@@ -61,23 +55,6 @@ interface EngineDraft {
   extraArgsText: string;
   envEntries: EnvEntry[];
 }
-
-const PERMISSION_OPTIONS: ReadonlyArray<{
-  id: PermissionMode;
-  label: string;
-  shortDesc: string;
-}> = [
-  { id: 'supervised', label: '每次询问', shortDesc: '每次写入文件或执行命令前请求确认' },
-  { id: 'auto_edits', label: '仅高危询问', shortDesc: '自动批准常规编辑，仅高危操作二次确认' },
-  { id: 'full_access', label: '完全访问', shortDesc: '自动批准全部常规工具操作' },
-];
-
-const EFFORT_OPTIONS: ReadonlyArray<{ id: EffortPreference; label: string }> = [
-  { id: 'auto', label: '自动' },
-  { id: 'low', label: '低' },
-  { id: 'medium', label: '中' },
-  { id: 'high', label: '高' },
-];
 
 function parseArgsText(raw: string): string[] {
   const trimmed = raw.trim();
@@ -104,20 +81,6 @@ function isSecretKey(key: string): boolean {
   return /(key|token|secret|password|auth)/i.test(key);
 }
 
-function renderPermissionShield(mode: PermissionMode) {
-  if (mode === 'full_access') {
-    return <ShieldAlert size={14} strokeWidth={1.7} className="ks-shield-full" />;
-  }
-  if (mode === 'auto_edits') {
-    return <ShieldCheck size={14} strokeWidth={1.7} className="ks-shield-auto" />;
-  }
-  return <Shield size={14} strokeWidth={1.7} className="ks-shield-supervised" />;
-}
-
-function getPermissionLabel(mode: PermissionMode): string {
-  return PERMISSION_OPTIONS.find((p) => p.id === mode)?.label ?? '仅高危询问';
-}
-
 export function ProvidersSection({
   settings,
   engines,
@@ -129,19 +92,15 @@ export function ProvidersSection({
   onReopenOnboarding,
   onNotify,
 }: ProvidersSectionProps) {
-  const [ext, updateExt] = useExtSettings();
   const [expandedEngine, setExpandedEngine] = useState<string | null>(initialExpandedEngine ?? null);
   const [uninstalledOpen, setUninstalledOpen] = useState(false);
 
-  // Sleek popover dropdowns for Default Engine & Global Permission
+  // Default Engine popover
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
-  const [permMenuOpen, setPermMenuOpen] = useState(false);
   const engineMenuRef = useRef<HTMLDivElement | null>(null);
-  const permMenuRef = useRef<HTMLDivElement | null>(null);
 
   const engineById = useMemo(() => new Map(engines.map((e) => [e.id, e])), [engines]);
 
-  // Dynamically combine ENGINE_ORDER and any extra engines discovered by backend (future-proof for 18+ engines)
   const allEngineIds = useMemo(() => {
     const seen = new Set<string>();
     const list: EngineId[] = [];
@@ -160,28 +119,31 @@ export function ProvidersSection({
     return list;
   }, [engines]);
 
-  const getEngineMeta = (eid: EngineId) => {
-    const known = ENGINE_META[eid];
-    const info = engineById.get(eid);
-    if (known) {
+  const getEngineMeta = useCallback(
+    (eid: EngineId) => {
+      const known = ENGINE_META[eid];
+      const info = engineById.get(eid);
+      if (known) {
+        return {
+          id: eid,
+          name: info?.name || known.name,
+          cmd: info?.defaultArgs?.length
+            ? `${info.binary} ${info.defaultArgs.join(' ')}`
+            : info?.binary || known.cmd,
+          defaultBinary: info?.binary || known.defaultBinary,
+        };
+      }
       return {
         id: eid,
-        name: info?.name || known.name,
+        name: info?.name || eid,
         cmd: info?.defaultArgs?.length
           ? `${info.binary} ${info.defaultArgs.join(' ')}`
-          : info?.binary || known.cmd,
-        defaultBinary: info?.binary || known.defaultBinary,
+          : info?.binary || String(eid).toLowerCase(),
+        defaultBinary: info?.binary || String(eid).toLowerCase(),
       };
-    }
-    return {
-      id: eid,
-      name: info?.name || eid,
-      cmd: info?.defaultArgs?.length
-        ? `${info.binary} ${info.defaultArgs.join(' ')}`
-        : info?.binary || String(eid).toLowerCase(),
-      defaultBinary: info?.binary || String(eid).toLowerCase(),
-    };
-  };
+    },
+    [engineById],
+  );
 
   const [drafts, setDrafts] = useState<Record<string, EngineDraft>>(() => {
     const map: Record<string, EngineDraft> = {};
@@ -246,10 +208,11 @@ export function ProvidersSection({
         setLoggingInKey(null);
       }
     },
-    [onNotify, refreshAgyDaemon],
+    [getEngineMeta, onNotify, refreshAgyDaemon],
   );
 
   // Custom local ACP agent creator
+  const customIme = useImeGuard();
   const [addingCustom, setAddingCustom] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [customName, setCustomName] = useState('');
@@ -262,14 +225,10 @@ export function ProvidersSection({
       if (engineMenuRef.current && !engineMenuRef.current.contains(e.target as Node)) {
         setEngineMenuOpen(false);
       }
-      if (permMenuRef.current && !permMenuRef.current.contains(e.target as Node)) {
-        setPermMenuOpen(false);
-      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setEngineMenuOpen(false);
-        setPermMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -312,7 +271,6 @@ export function ProvidersSection({
     return { installedEngines: installed, uninstalledEngines: uninstalled };
   }, [allEngineIds, engineById, settings.acpOverrides]);
 
-  // Auto-open uninstalled drawer when no installed engines exist or search matches an uninstalled engine
   useEffect(() => {
     if (installedEngines.length === 0 && uninstalledEngines.length > 0) {
       setUninstalledOpen(true);
@@ -325,10 +283,7 @@ export function ProvidersSection({
       return matchesSearchQuery(searchQuery, eid, meta.name, meta.cmd, info?.description, info?.installHint);
     });
     if (hitUninstalled) setUninstalledOpen(true);
-  }, [searchQuery, installedEngines.length, uninstalledEngines, engineById]);
-
-  const currentPermMode: PermissionMode =
-    settings.permissionMode ?? (settings.autoInternalAlign ? 'auto_edits' : 'supervised');
+  }, [searchQuery, installedEngines.length, uninstalledEngines, engineById, getEngineMeta]);
 
   const customAgents = settings.customAcpAgents ?? [];
 
@@ -405,20 +360,6 @@ export function ProvidersSection({
       ...prev,
       [eid]: { binaryPath: '', extraArgsText: '', envEntries: [] },
     }));
-    updateExt((prev) => {
-      const nextPerm = { ...prev.enginePermissions };
-      const nextModel = { ...prev.enginePreferredModel };
-      const nextEffort = { ...prev.enginePreferredEffort };
-      delete nextPerm[eid];
-      delete nextModel[eid];
-      delete nextEffort[eid];
-      return {
-        ...prev,
-        enginePermissions: nextPerm,
-        enginePreferredModel: nextModel,
-        enginePreferredEffort: nextEffort,
-      };
-    });
     const meta = getEngineMeta(eid);
     await onUpdateSettings(
       { ...settings, acpOverrides: nextOverrides },
@@ -487,6 +428,7 @@ export function ProvidersSection({
 
   const handleAddCustomAgent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (customIme.isComposingOrRecent()) return;
     const name = customName.trim();
     const command = customCmd.trim();
     if (!name || !command) return;
@@ -510,7 +452,7 @@ export function ProvidersSection({
         ...settings,
         customAcpAgents: [...(settings.customAcpAgents ?? []), created],
       },
-      `已添加自定义 ACP 智能体「${name}」`,
+      `已添加自定义 ACP 引擎「${name}」`,
     );
     setCustomName('');
     setCustomCmd('');
@@ -580,14 +522,8 @@ export function ProvidersSection({
     const enabled = info?.enabled ?? (settings.acpOverrides?.[eid]?.enabled ?? true);
     const isExpanded = expandedEngine === eid;
     const ov = settings.acpOverrides?.[eid];
-    const enginePerm: EnginePermissionOverride = ext.enginePermissions[eid] ?? 'inherit';
-    const engineModel = ext.enginePreferredModel[eid] ?? '';
-    const engineEffort: EffortPreference = ext.enginePreferredEffort[eid] ?? 'auto';
     const hasCustomConfig = Boolean(
-      (ov && (ov.binaryPath || ov.extraArgs.length > 0 || Object.keys(ov.env ?? {}).length > 0)) ||
-        enginePerm !== 'inherit' ||
-        engineModel.trim() !== '' ||
-        engineEffort !== 'auto',
+      ov && (ov.binaryPath || ov.extraArgs.length > 0 || Object.keys(ov.env ?? {}).length > 0),
     );
     const draft = getDraft(eid);
     const isTesting = testingKey === eid;
@@ -703,58 +639,21 @@ export function ProvidersSection({
 
         <CollapseRegion open={isExpanded}>
           <div className="ks-engine-panel">
-            {/* Per-engine permission override */}
-            <div className="ks-inline-row">
-              <span className="ks-inline-label">权限</span>
-              <div className="ks-select-wrap">
-                <select
-                  className="ks-native-select"
-                  aria-label={`${meta.name} 权限策略`}
-                  value={enginePerm}
-                  onChange={(e) => {
-                    const nextVal = e.target.value as EnginePermissionOverride;
-                    updateExt((prev) => ({
-                      ...prev,
-                      enginePermissions: { ...prev.enginePermissions, [eid]: nextVal },
-                    }));
-                    onNotify?.(
-                      nextVal === 'inherit'
-                        ? `${meta.name} 已设为与全局权限一致`
-                        : `${meta.name} 权限已设为「${getPermissionLabel(nextVal)}」`,
-                      'emerald',
-                    );
-                  }}
-                >
-                  <option value="inherit">与全局一致 · {getPermissionLabel(currentPermMode)}</option>
-                  <option value="supervised">每次询问</option>
-                  <option value="auto_edits">仅高危询问</option>
-                  <option value="full_access">完全访问</option>
-                </select>
-                <span className="ks-native-select-chev" aria-hidden="true">
-                  <ChevronDown size={13} strokeWidth={1.6} />
-                </span>
-              </div>
-            </div>
-
-            {/* Custom executable command / path */}
-            <label className="ks-field-block">
-              <span className="ks-field-label">命令</span>
-              <input
-                type="text"
-                className="ks-input mono"
-                value={draft.binaryPath}
-                onChange={(e) => patchDraft(eid, (p) => ({ ...p, binaryPath: e.target.value }))}
-                placeholder={info?.resolvedPath || meta.defaultBinary}
-              />
-              <span className="ks-field-help">
-                如可执行文件不在系统 PATH 中，可在此填写本机绝对路径；如使用中转代理，可在下方添加 BASE_URL / API_KEY 环境变量。
-              </span>
-            </label>
-
-            {/* Launch Args & Preferred Model */}
+            {/* Custom executable command / path & Extra args */}
             <div className="ks-field-grid-2">
               <label className="ks-field-block">
-                <span className="ks-field-label">启动参数（空格分隔）</span>
+                <span className="ks-field-label">自定义可执行路径</span>
+                <input
+                  type="text"
+                  className="ks-input mono"
+                  value={draft.binaryPath}
+                  onChange={(e) => patchDraft(eid, (p) => ({ ...p, binaryPath: e.target.value }))}
+                  placeholder={info?.resolvedPath || meta.defaultBinary}
+                />
+              </label>
+
+              <label className="ks-field-block">
+                <span className="ks-field-label">额外启动参数（空格分隔）</span>
                 <input
                   type="text"
                   className="ks-input mono"
@@ -763,46 +662,6 @@ export function ProvidersSection({
                   placeholder={info?.defaultArgs.join(' ') || 'acp --stdio'}
                 />
               </label>
-
-              <label className="ks-field-block">
-                <span className="ks-field-label">默认模型偏好（可选）</span>
-                <input
-                  type="text"
-                  className="ks-input mono"
-                  value={engineModel}
-                  onChange={(e) =>
-                    updateExt((prev) => ({
-                      ...prev,
-                      enginePreferredModel: { ...prev.enginePreferredModel, [eid]: e.target.value },
-                    }))
-                  }
-                  placeholder="留空跟随会话默认模型"
-                />
-              </label>
-            </div>
-
-            {/* Default Thinking Effort */}
-            <div className="ks-inline-row">
-              <span className="ks-inline-label">默认思考强度</span>
-              <div className="ks-segmented" role="radiogroup" aria-label={`${meta.name} 默认思考强度`}>
-                {EFFORT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={engineEffort === opt.id}
-                    className={`ks-seg-btn ${engineEffort === opt.id ? 'active' : ''}`}
-                    onClick={() =>
-                      updateExt((prev) => ({
-                        ...prev,
-                        enginePreferredEffort: { ...prev.enginePreferredEffort, [eid]: opt.id },
-                      }))
-                    }
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
             </div>
 
             {/* Environment Variables */}
@@ -927,11 +786,6 @@ export function ProvidersSection({
                     {agyDaemon.activeSessions > 0 ? ` · ${agyDaemon.activeSessions} 个活跃会话` : ''}
                     {agyDaemon.isolated ? ' · 隔离模式' : ''}
                   </span>
-                  {(agyDaemon.appDataDir || agyDaemon.geminiDir) && (
-                    <span className="ks-field-help mono">
-                      数据目录：{agyDaemon.appDataDir || agyDaemon.geminiDir}
-                    </span>
-                  )}
                 </div>
                 <button
                   type="button"
@@ -978,7 +832,7 @@ export function ProvidersSection({
                 </button>
               ) : (
                 <span className="ks-field-help">
-                  {info?.resolvedPath ? `已解析路径：${info.resolvedPath}` : '未覆盖，使用自动探测'}
+                  {info?.resolvedPath ? `已解析路径：${info.resolvedPath}` : '自动探测路径'}
                 </span>
               )}
               <div className="ks-engine-panel-foot-right">
@@ -995,7 +849,7 @@ export function ProvidersSection({
                     ) : (
                       <KeyRound size={13} strokeWidth={1.6} />
                     )}
-                    <span>{isLoggingIn ? '启动登录…' : '一键登录'}</span>
+                    <span>{isLoggingIn ? '登录中…' : '一键登录'}</span>
                   </button>
                 )}
                 <button
@@ -1030,42 +884,45 @@ export function ProvidersSection({
   const defaultEngineMeta = getEngineMeta(settings.defaultEngine);
   const defaultsCardMatch = matchesSearchQuery(
     searchQuery,
-    '默认 智能体 权限 permission default agent supervised auto_edits full_access 完全访问 每次询问 仅高危询问',
+    '默认 智能体 引擎 供应商 default agent engine onboarding 引导',
   );
   const installedCardMatch = matchesSearchQuery(
     searchQuery,
     '已安装 installed 引擎 acp 探测 probe 命令 command',
     ...installedEngines.map((e) => getEngineMeta(e).name),
   );
+  const customSearchMatch = matchesSearchQuery(
+    searchQuery,
+    ADVANCED_SEARCH_HAYSTACKS.enginesCustom,
+    ...customAgents.map((a) => `${a.name} ${a.command}`),
+  );
 
   return (
     <div className="ks-stack">
-      {/* 1. Default Agent & Global Permission */}
+      {/* 1. Default AI Engine (1 first-screen control; global permission moved to Tab 4) */}
       <section className="ks-section">
         <div className="ks-section-head">
           <div className="ks-section-head-copy">
-            <h3 className="ks-section-title">默认供应商与权限</h3>
-            <p className="ks-section-sub">新建对话时默认使用的 AI 供应商与操作审批方式</p>
+            <h3 className="ks-section-title">默认 AI 引擎</h3>
           </div>
           {onReopenOnboarding && (
             <button
               type="button"
               className="btn ghost xs"
               onClick={onReopenOnboarding}
-              title="重新打开权限与供应商引导向导"
+              title="重新打开首次引导向导"
             >
               <Zap size={12.5} strokeWidth={1.6} />
-              <span>启动引导</span>
+              <span>重新运行首次引导</span>
             </button>
           )}
         </div>
 
         <div className={`ks-card ${defaultsCardMatch ? 'search-match' : ''}`}>
-          {/* Default Agent Selector */}
           <div className="ks-row">
             <div className="ks-row-copy">
-              <span className="ks-row-label">默认 AI 供应商</span>
-              <span className="ks-row-desc">新建对话时默认选中的供应商（随时可在输入框切换）</span>
+              <span className="ks-row-label">默认引擎</span>
+              <span className="ks-row-desc">新建对话默认选用的引擎，模型与强度可在输入框切换。</span>
             </div>
             <div className="ks-select-wrap" ref={engineMenuRef}>
               <button
@@ -1073,10 +930,7 @@ export function ProvidersSection({
                 className="ks-select-trigger"
                 aria-haspopup="listbox"
                 aria-expanded={engineMenuOpen}
-                onClick={() => {
-                  setPermMenuOpen(false);
-                  setEngineMenuOpen((v) => !v);
-                }}
+                onClick={() => setEngineMenuOpen((v) => !v)}
               >
                 <span className="ks-select-trigger-left">
                   <EngineLogo engine={settings.defaultEngine} size={15} />
@@ -1086,7 +940,7 @@ export function ProvidersSection({
               </button>
 
               {engineMenuOpen && (
-                <div className="ks-select-menu" role="listbox" aria-label="选择默认智能体">
+                <div className="ks-select-menu" role="listbox" aria-label="选择默认 AI 引擎">
                   {allEngineIds.map((eid) => {
                     const meta = getEngineMeta(eid);
                     const info = engineById.get(eid);
@@ -1102,7 +956,7 @@ export function ProvidersSection({
                           setEngineMenuOpen(false);
                           void onUpdateSettings(
                             { ...settings, defaultEngine: eid },
-                            `默认智能体已设为 ${meta.name}`,
+                            `默认 AI 引擎已设为 ${meta.name}`,
                           );
                         }}
                       >
@@ -1126,77 +980,15 @@ export function ProvidersSection({
               )}
             </div>
           </div>
-
-          {/* Global Permission Policy Selector */}
-          <div className="ks-row align-start">
-            <div className="ks-row-copy">
-              <span className="ks-row-label">权限</span>
-              <span className="ks-row-desc">
-                每个智能体无需询问即可执行的操作。你可以在下方为单个智能体单独覆盖权限策略。
-              </span>
-            </div>
-            <div className="ks-select-wrap" ref={permMenuRef}>
-              <button
-                type="button"
-                className="ks-select-trigger"
-                aria-haspopup="listbox"
-                aria-expanded={permMenuOpen}
-                onClick={() => {
-                  setEngineMenuOpen(false);
-                  setPermMenuOpen((v) => !v);
-                }}
-              >
-                <span className="ks-select-trigger-left">
-                  {renderPermissionShield(currentPermMode)}
-                  <span>{getPermissionLabel(currentPermMode)}</span>
-                </span>
-                <ChevronDown size={13} strokeWidth={1.6} color="var(--ink-muted)" />
-              </button>
-
-              {permMenuOpen && (
-                <div className="ks-select-menu" role="listbox" aria-label="选择全局权限策略">
-                  {PERMISSION_OPTIONS.map((opt) => {
-                    const active = currentPermMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="option"
-                        aria-selected={active}
-                        className={`ks-select-option ${active ? 'active' : ''}`}
-                        onClick={() => {
-                          setPermMenuOpen(false);
-                          void onUpdateSettings(
-                            {
-                              ...settings,
-                              permissionMode: opt.id,
-                              autoInternalAlign: opt.id !== 'supervised',
-                            },
-                            `全局权限已设为「${opt.label}」`,
-                          );
-                        }}
-                      >
-                        <span className="ks-select-option-main">
-                          {renderPermissionShield(opt.id)}
-                          <span>{opt.label}</span>
-                        </span>
-                        {active && <Check size={13} strokeWidth={1.8} />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       </section>
 
-      {/* 2. Installed Engines Accordion Card */}
+      {/* 2. Installed Engines Accordion Card (1 first-screen control list) */}
       <section className="ks-section">
         <div className="ks-section-head">
           <div className="ks-section-head-copy">
             <div className="ks-section-title-row">
-              <h3 className="ks-section-title">已安装</h3>
+              <h3 className="ks-section-title">已安装引擎</h3>
               <span className="ks-count-pill">{installedEngines.length} 已检测</span>
             </div>
           </div>
@@ -1214,9 +1006,7 @@ export function ProvidersSection({
         <div className={`ks-card ${installedCardMatch ? 'search-match' : ''}`}>
           {installedEngines.length === 0 ? (
             <div className="ks-row">
-              <span className="ks-row-desc">
-                暂未检测到已安装的 AI 供应商。可在下方「更多供应商」查看安装命令或手动指定路径。
-              </span>
+              <span className="ks-row-desc">暂未检测到已安装引擎，可展开下方查看安装方式。</span>
             </div>
           ) : (
             installedEngines.map((eid) => renderEngineAccordionRow(eid, true))
@@ -1224,7 +1014,7 @@ export function ProvidersSection({
         </div>
       </section>
 
-      {/* 3. More Available Engines (Collapsible) */}
+      {/* 3. Uninstalled Engines (Collapsed by default) */}
       {uninstalledEngines.length > 0 && (
         <section className="ks-section">
           <div className="ks-card">
@@ -1240,10 +1030,10 @@ export function ProvidersSection({
                   strokeWidth={1.6}
                   className={`ks-collapse-chev ${uninstalledOpen ? 'open' : ''}`}
                 />
-                <span className="ks-section-title">更多供应商</span>
-                <span className="ks-count-pill">{uninstalledEngines.length} 未安装</span>
+                <span className="ks-section-title">未安装引擎</span>
+                <span className="ks-count-pill">{uninstalledEngines.length} 项</span>
               </span>
-              <span className="ks-row-desc">查看安装方式或手动指定路径</span>
+              <span className="ks-row-desc">查看安装命令或手动指定路径</span>
             </button>
 
             <CollapseRegion open={uninstalledOpen}>
@@ -1254,30 +1044,30 @@ export function ProvidersSection({
         </section>
       )}
 
-      {/* 4. Custom Local Providers */}
-      <section className="ks-section">
-        <div className="ks-section-head">
-          <div className="ks-section-head-copy">
-            <div className="ks-section-title-row">
-              <h3 className="ks-section-title">自定义供应商</h3>
-              {customAgents.length > 0 && <span className="ks-count-pill">{customAgents.length} 项</span>}
-            </div>
-            <p className="ks-section-sub">添加其他本机 AI CLI 工具或自建代理命令</p>
-          </div>
+      {/* 4. Bottom Disclosure: Custom ACP Engines */}
+      <SettingsDisclosure
+        id="ks-anchor-engines-custom"
+        title="高级：自定义 ACP 引擎"
+        subtitle="接入其他本机 AI CLI 工具或自建代理命令"
+        badge={customAgents.length > 0 ? <span className="ks-count-pill">{customAgents.length} 项</span> : undefined}
+        actions={
           <button
             type="button"
-            className="btn secondary sm"
+            className="btn secondary xs"
             onClick={() => setAddingCustom((v) => !v)}
           >
-            <Plus size={13} strokeWidth={1.6} />
-            <span>{addingCustom ? '取消' : '添加供应商'}</span>
+            <Plus size={12} strokeWidth={1.6} />
+            <span>{addingCustom ? '取消' : '添加引擎'}</span>
           </button>
-        </div>
-
+        }
+        defaultOpen={customAgents.length > 0}
+        forceOpen={addingCustom || customSearchMatch}
+        highlighted={customSearchMatch}
+      >
         <div className="ks-card">
           {customAgents.length === 0 && !addingCustom ? (
             <div className="ks-row">
-              <span className="ks-row-desc">暂无自定义供应商。点击右上角「添加供应商」即可接入其他工具或代理。</span>
+              <span className="ks-row-desc">暂无自定义 ACP 引擎，点击右上角「添加引擎」接入。</span>
             </div>
           ) : (
             customAgents.map((ca) => {
@@ -1373,6 +1163,8 @@ export function ProvidersSection({
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
                     placeholder="例如 DeepSeek Harness / Kimi ACP"
+                    {...customIme.compositionProps}
+                    onKeyDown={customIme.handleImeKeyDown}
                   />
                 </label>
                 <label className="ks-field-block">
@@ -1383,6 +1175,8 @@ export function ProvidersSection({
                     value={customCmd}
                     onChange={(e) => setCustomCmd(e.target.value)}
                     placeholder="例如 dsh 或 /usr/local/bin/my-acp"
+                    {...customIme.compositionProps}
+                    onKeyDown={customIme.handleImeKeyDown}
                   />
                 </label>
               </div>
@@ -1393,6 +1187,8 @@ export function ProvidersSection({
                   value={customArgsText}
                   onChange={(e) => setCustomArgsText(e.target.value)}
                   placeholder="例如 --profile acp"
+                  {...customIme.compositionProps}
+                  onKeyDown={customIme.handleImeKeyDown}
                 />
               </label>
               <div className="ks-engine-panel-foot">
@@ -1414,7 +1210,7 @@ export function ProvidersSection({
                   </button>
                   <button type="submit" className="btn primary sm">
                     <Check size={13} strokeWidth={1.7} />
-                    <span>添加智能体</span>
+                    <span>添加引擎</span>
                   </button>
                 </div>
               </div>
@@ -1454,7 +1250,7 @@ export function ProvidersSection({
             </form>
           </CollapseRegion>
         </div>
-      </section>
+      </SettingsDisclosure>
     </div>
   );
 }
