@@ -1,6 +1,6 @@
 [package]
 name = "keel"
-version = "0.4.26"
+version = "0.4.27"
 description = "Keel — Lightweight Cross-Platform Personal ADE"
 authors = ["langchou"]
 license-file = "../LICENSE"

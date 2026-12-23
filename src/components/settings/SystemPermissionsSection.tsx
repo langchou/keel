@@ -31,7 +31,7 @@ export function SystemPermissionsSection({
         )}
       </div>
 
-      <div className={`ks-card ${permMatch ? 'search-match' : ''}`} style={{ padding: 12 }}>
+      <div className={`ks-card ks-card-embedded ${permMatch ? 'search-match' : ''}`}>
         <SystemPermissionsCard compact onNotify={onNotify} />
       </div>
     </section>

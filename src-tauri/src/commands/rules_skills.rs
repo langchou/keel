@@ -271,8 +271,8 @@ fn classify_workspace_rel(parts: &[String]) -> Option<(&'static str, String)> {
                 None
             }
         }
-        [dot_agents, skills, skill_dir, file]
-            if dot_agents == ".agents"
+        [dot_dir, skills, skill_dir, file]
+            if (dot_dir == ".agents" || dot_dir == ".claude")
                 && skills == "skills"
                 && !skill_dir.is_empty()
                 && !skill_dir.starts_with('.')
@@ -314,7 +314,7 @@ fn classify_global_rel(parts: &[String]) -> Option<(&'static str, String)> {
             }
         }
         [dir, skills, skill_dir, file]
-            if (dir == ".gemini" || dir == ".agents")
+            if (dir == ".gemini" || dir == ".agents" || dir == ".claude")
                 && skills == "skills"
                 && !skill_dir.is_empty()
                 && !skill_dir.starts_with('.')
@@ -685,6 +685,15 @@ pub fn list_rules_and_skills_in(
                     &mut seen_skill_paths,
                     &mut skills,
                 );
+
+                let ws_claude_skills_dir = canonical_repo.join(".claude").join("skills");
+                scan_skills_dir(
+                    &ws_claude_skills_dir,
+                    "workspace",
+                    ".claude/skills",
+                    &mut seen_skill_paths,
+                    &mut skills,
+                );
             }
         }
     }
@@ -741,6 +750,7 @@ pub fn list_rules_and_skills_in(
                 "~/.gemini/config/skills",
             ),
             (home.join(".agents").join("skills"), "~/.agents/skills"),
+            (home.join(".claude").join("skills"), "~/.claude/skills"),
         ];
         for (dir, label) in global_skill_roots {
             scan_skills_dir(&dir, "global", label, &mut seen_skill_paths, &mut skills);

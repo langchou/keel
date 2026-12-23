@@ -1,8 +1,9 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleCheck,
   FileDiff,
   GitPullRequest,
@@ -11,15 +12,6 @@ import {
   isLeakedSystemWakeUserText,
   sanitizeAssistantDisplayText,
 } from '../lib/assistantSanitize';
-import {
-  formatCacheTooltip,
-  formatCompactTokens,
-  formatDurationMs,
-  formatMetricsBreakdownTooltip,
-  formatTps,
-  formatTtft,
-  hasVisibleTurnMetrics,
-} from '../lib/telemetry';
 import type {
   DiffFile,
   EngineId,
@@ -32,12 +24,122 @@ import type {
 } from '../types/ipc';
 import { ArtifactCard, DiffBar } from './ArtifactPreview';
 import { DelegationCard } from './DelegationCard';
-import { ThoughtDisclosure, ToolCallRows } from './LiveStreamView';
+import { EntityMonogram } from './EntityMonogram';
+import {
+  ThoughtDisclosure,
+  ToolCallRows,
+  WorkGroupDisclosure,
+  shouldCollapseTurnToWorkGroup,
+} from './LiveStreamView';
 import { MarkdownContent } from './MarkdownContent';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { MessageAttachmentsRow, renderUserTextWithImageRefs } from './PromptAttachments';
 import { TurnActionBar } from './TurnActionBar';
 import { ENGINE_META, EngineLogo, KeelBrandMark } from './VendorLogo';
+import {
+  STREAM_ROW_FLAG_NEXT_SAME_USER,
+  STREAM_ROW_FLAG_OMIT_AGENT_HEAD,
+  STREAM_ROW_FLAG_PREV_SAME_USER,
+  useStreamRowMeta,
+} from './VirtualizedStreamList';
+
+export const USER_BUBBLE_COLLAPSE_MAX_HEIGHT = 280;
+export const USER_BUBBLE_COLLAPSE_MAX_LINES = 12;
+
+export function isUserTextLineCollapsible(text: string): boolean {
+  if (!text) return false;
+  let newlines = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      newlines += 1;
+      if (newlines >= USER_BUBBLE_COLLAPSE_MAX_LINES) return true;
+    }
+  }
+  return false;
+}
+
+const UserBubbleBody = React.memo(function UserBubbleBody({
+  text,
+  mention,
+  attachments,
+  onPreviewImage,
+}: {
+  text: string;
+  mention?: string;
+  attachments?: PromptAttachment[];
+  onPreviewImage: (att: PromptAttachment) => void;
+}) {
+  const textWrapRef = useRef<HTMLDivElement | null>(null);
+  const lineCollapsible = useMemo(() => isUserTextLineCollapsible(text), [text]);
+  const [heightCollapsible, setHeightCollapsible] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  useLayoutEffect(() => {
+    if (lineCollapsible) return undefined;
+    // Short single-line prompts (< 40 chars, no line breaks) cannot physically exceed 280px height;
+    // skip ResizeObserver registration to keep long-thread observer count minimal.
+    if (text.length < 40 && !text.includes('\n')) {
+      setHeightCollapsible((prev) => (prev ? false : prev));
+      return undefined;
+    }
+    const el = textWrapRef.current;
+    if (!el) return undefined;
+
+    const measure = () => {
+      // `scrollHeight` reports full unclipped height even when `max-height: 280px; overflow: hidden;` is active.
+      const overflow = el.scrollHeight > USER_BUBBLE_COLLAPSE_MAX_HEIGHT;
+      setHeightCollapsible((prev) => (prev === overflow ? prev : overflow));
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [text, lineCollapsible]);
+
+  const isCollapsible = lineCollapsible || heightCollapsible;
+  const isCollapsed = isCollapsible && !expanded;
+
+  return (
+    <>
+      <div
+        ref={textWrapRef}
+        className={`msg-user-text-wrap${isCollapsed ? ' is-collapsed' : ''}`}
+      >
+        <div className="msg-user-text">
+          {mention && <span className="mention-ink">{mention} </span>}
+          {renderUserTextWithImageRefs(text, attachments, onPreviewImage)}
+        </div>
+      </div>
+      {isCollapsible && (
+        <button
+          type="button"
+          className="msg-user-expand-btn"
+          aria-expanded={expanded}
+          onClick={() => {
+            if (window.getSelection()?.toString()) return;
+            setExpanded((prev) => !prev);
+          }}
+        >
+          {expanded ? (
+            <>
+              <ChevronUp size={12} strokeWidth={1.75} />
+              <span>收起</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown size={12} strokeWidth={1.75} />
+              <span>展开全文</span>
+            </>
+          )}
+        </button>
+      )}
+    </>
+  );
+});
 
 export interface StreamItemRowActions {
   onOpenFile: (localPath: string) => void;
@@ -112,8 +214,20 @@ export const StreamItemRow = React.memo(function StreamItemRow({
   actionsRef,
 }: StreamItemRowProps) {
   const enterCls = isRecent ? ' msg-enter' : '';
+  const rowMetaFlags = useStreamRowMeta();
+  const prevSameUser = Boolean(rowMetaFlags & STREAM_ROW_FLAG_PREV_SAME_USER);
+  const nextSameUser = Boolean(rowMetaFlags & STREAM_ROW_FLAG_NEXT_SAME_USER);
+  const omitAgentHead = Boolean(rowMetaFlags & STREAM_ROW_FLAG_OMIT_AGENT_HEAD);
   const handleOpenFile = useCallback(
     (localPath: string) => actionsRef.current?.onOpenFile(localPath),
+    [actionsRef],
+  );
+  const handleSelectDiffFile = useCallback(
+    (fileIdx: number) => actionsRef.current?.onSelectDiffFile(fileIdx),
+    [actionsRef],
+  );
+  const handlePreviewImage = useCallback(
+    (att: PromptAttachment) => actionsRef.current?.onPreviewImage(att),
     [actionsRef],
   );
   const handleOpenUrl = useCallback(
@@ -150,9 +264,17 @@ export const StreamItemRow = React.memo(function StreamItemRow({
     if (item.text.trimStart().startsWith('[系统唤醒 · ') || isLeakedSystemWakeUserText(item.text)) {
       return null;
     }
+    const userGroupCls = [
+      'msg-user',
+      enterCls.trim(),
+      prevSameUser ? 'has-prev-user' : '',
+      nextSameUser ? 'has-next-user' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     return (
       <div
-        className={`msg-user${enterCls}`}
+        className={userGroupCls}
         data-turn-id={item.id}
         data-msg-index={msgIdx}
       >
@@ -160,16 +282,16 @@ export const StreamItemRow = React.memo(function StreamItemRow({
           <MessageAttachmentsRow
             attachments={item.attachments}
             repoPath={repoPath}
-            onOpenFile={(p) => actionsRef.current?.onOpenFile(p)}
-            onPreviewImage={(att) => actionsRef.current?.onPreviewImage(att)}
+            onOpenFile={handleOpenFile}
+            onPreviewImage={handlePreviewImage}
           />
           {(item.mention || item.text) && (
-            <div className="msg-user-text">
-              {item.mention && <span className="mention-ink">{item.mention} </span>}
-              {renderUserTextWithImageRefs(item.text, item.attachments, (att) =>
-                actionsRef.current?.onPreviewImage(att),
-              )}
-            </div>
+            <UserBubbleBody
+              text={item.text}
+              mention={item.mention}
+              attachments={item.attachments}
+              onPreviewImage={handlePreviewImage}
+            />
           )}
         </div>
         <TurnActionBar
@@ -216,24 +338,64 @@ export const StreamItemRow = React.memo(function StreamItemRow({
       return null;
     }
 
+    const toolCount = item.toolCalls?.length ?? 0;
+    const useWorkGroup = shouldCollapseTurnToWorkGroup({
+      hasDisplayText,
+      hasThought,
+      toolCount,
+    });
+    const engineDisplayName = ENGINE_META[item.engine]?.name ?? item.engine;
+    const authorLabel = item.author ?? engineDisplayName;
+    const useMonogramHead =
+      Boolean(agent) ||
+      (Boolean(item.author) &&
+        item.author !== item.engine &&
+        item.author !== engineDisplayName);
+
     return (
       <div
-        className={`msg-agent${enterCls}`}
+        className={`msg-agent${enterCls}${omitAgentHead ? ' is-head-omitted' : ''}`}
         data-turn-id={item.id}
         data-msg-index={msgIdx}
       >
-        <div className="msg-agent-head">
-          <span className="agent-plate sm">
-            <EngineLogo engine={item.engine} size={14} />
-          </span>
-          <span className="msg-author">
-            {item.author ?? ENGINE_META[item.engine]?.name ?? item.engine}
-          </span>
-          {item.badge && <span className="msg-role">{item.badge}</span>}
-          <span className="msg-time">{item.time}</span>
-        </div>
-        <ThoughtDisclosure thought={item.thought} elapsedSec={item.thoughtSec} />
-        <ToolCallRows calls={item.toolCalls} />
+        {!omitAgentHead && (
+          <div className="msg-agent-head">
+            {useMonogramHead ? (
+              <EntityMonogram
+                seed={agent?.id ?? item.author ?? item.engine}
+                label={authorLabel}
+                size={16}
+              />
+            ) : (
+              <EngineLogo engine={item.engine} size={14} />
+            )}
+            <span className="msg-author">{authorLabel}</span>
+            {item.badge && <span className="msg-role">{item.badge}</span>}
+            <span className="msg-time">{item.time}</span>
+          </div>
+        )}
+        {useWorkGroup ? (
+          <WorkGroupDisclosure
+            thought={item.thought}
+            thoughtSec={item.thoughtSec}
+            calls={item.toolCalls}
+            projFiles={projFiles}
+            repoPath={repoPath}
+            onSelectDiffFile={handleSelectDiffFile}
+            onOpenFile={handleOpenFile}
+          />
+        ) : (
+          <>
+            <ThoughtDisclosure thought={item.thought} elapsedSec={item.thoughtSec} />
+            <ToolCallRows
+              calls={item.toolCalls}
+              projFiles={projFiles}
+              repoPath={repoPath}
+              onSelectDiffFile={handleSelectDiffFile}
+              onOpenFile={handleOpenFile}
+            />
+          </>
+        )}
         {hasDisplayText && (
           <div className="msg-body">
             <MarkdownContent
@@ -244,68 +406,6 @@ export const StreamItemRow = React.memo(function StreamItemRow({
             />
           </div>
         )}
-        {hasVisibleTurnMetrics(item.metrics) && (() => {
-          const m = item.metrics;
-          const breakdownTip = formatMetricsBreakdownTooltip(m);
-          const cacheTip = formatCacheTooltip(m);
-          const parts: Array<{ key: string; label: string; title?: string }> = [];
-          if (m.ttftMs != null) {
-            parts.push({
-              key: 'ttft',
-              label: `TTFT ${formatTtft(m.ttftMs)}`,
-              title: `首字延迟 ${Math.round(m.ttftMs)}ms`,
-            });
-          }
-          if (m.tps != null && m.tps > 0) {
-            parts.push({
-              key: 'tps',
-              label: formatTps(m.tps),
-              title: `生成速度 ${m.tps.toFixed(1)} tokens/s`,
-            });
-          }
-          if (m.cacheHitRate != null) {
-            parts.push({
-              key: 'cache',
-              label: `缓存 ${Math.round(m.cacheHitRate)}%`,
-              title: cacheTip || undefined,
-            });
-          }
-          if (m.outputTokens != null && m.outputTokens > 0) {
-            parts.push({
-              key: 'out',
-              label: `${formatCompactTokens(m.outputTokens)} tok`,
-              title: breakdownTip || undefined,
-            });
-          }
-          if (m.durationMs != null && m.durationMs > 0) {
-            parts.push({
-              key: 'dur',
-              label: formatDurationMs(m.durationMs),
-              title: breakdownTip || undefined,
-            });
-          }
-          if (!parts.length) return null;
-          return (
-            <div
-              className="turn-metrics-bar"
-              title={breakdownTip || undefined}
-              aria-label="模型耗时与性能指标"
-            >
-              {parts.map((part, idx) => (
-                <React.Fragment key={part.key}>
-                  {idx > 0 && (
-                    <span className="tm-sep" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                  <span className="tm-item" title={part.title}>
-                    {part.label}
-                  </span>
-                </React.Fragment>
-              ))}
-            </div>
-          );
-        })()}
         {hasVisibleMemory && agent && (
           <>
             {memRefs.length > 0 && (
@@ -314,7 +414,10 @@ export const StreamItemRow = React.memo(function StreamItemRow({
                   type="button"
                   className="mem-line"
                   aria-expanded={memOpen}
-                  onClick={() => actionsRef.current?.onToggleMemLine(item.id)}
+                  onClick={() => {
+                    if (window.getSelection()?.toString()) return;
+                    actionsRef.current?.onToggleMemLine(item.id);
+                  }}
                 >
                   <Brain size={14} strokeWidth={1.6} />
                   <span>引用了 {memRefs.length} 条跨项目记忆</span>
@@ -394,6 +497,7 @@ export const StreamItemRow = React.memo(function StreamItemRow({
           role="assistant"
           turnId={item.id}
           text={displayText}
+          metrics={item.metrics}
           disabled={isBusy}
           onRetry={handleRetry}
           onFork={handleFork}
@@ -424,7 +528,10 @@ export const StreamItemRow = React.memo(function StreamItemRow({
           type="button"
           className={`activity-head ${capsuleOpen ? 'open' : ''}`}
           aria-expanded={capsuleOpen}
-          onClick={() => actionsRef.current?.onToggleCapsule(item.id)}
+          onClick={() => {
+            if (window.getSelection()?.toString()) return;
+            actionsRef.current?.onToggleCapsule(item.id);
+          }}
         >
           <span className="logo-stack">
             {stackActors.map((a) => (

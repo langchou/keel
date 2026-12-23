@@ -9,8 +9,8 @@ struct SettingsTabView: View {
     @State private var showAboutSheet = false
 
     private var appVersionText: String {
-        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.26"
-        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "26"
+        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.27"
+        let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "27"
         return "v\(shortVer) (\(buildVer))"
     }
 

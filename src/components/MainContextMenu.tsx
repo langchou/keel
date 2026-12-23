@@ -446,6 +446,12 @@ export function MainContextMenu({
   onCloseRef.current = onClose;
 
   const normalizedEntries = useMemo(() => normalizeMenuEntries(entries), [entries]);
+  const hasAnyIcon = useMemo(
+    () => normalizedEntries.some((entry) => entry.kind === 'action' && Boolean(entry.icon)),
+    [normalizedEntries],
+  );
+  const pointerLockRef = useRef(false);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const enabledIndices = useMemo(() => {
     const list: number[] = [];
@@ -458,6 +464,8 @@ export function MainContextMenu({
   }, [normalizedEntries]);
 
   const [activeIdx, setActiveIdx] = useState<number>(-1);
+  const activeIdxRef = useRef<number>(-1);
+  activeIdxRef.current = activeIdx;
   const [pos, setPos] = useState<{ left: number; top: number; origin: string }>({
     left: x,
     top: y,
@@ -466,12 +474,16 @@ export function MainContextMenu({
 
   // Reset highlighted item whenever menu opens or relocates
   useEffect(() => {
+    pointerLockRef.current = false;
+    itemRefs.current.length = normalizedEntries.length;
     if (!open) {
+      activeIdxRef.current = -1;
       setActiveIdx(-1);
       return;
     }
+    activeIdxRef.current = -1;
     setActiveIdx(-1);
-  }, [open, x, y]);
+  }, [open, x, y, normalizedEntries.length]);
 
   // Measure actual unscaled rendered size and clamp strictly inside the viewport
   useLayoutEffect(() => {
@@ -480,8 +492,8 @@ export function MainContextMenu({
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const node = menuRef.current;
-    const width = node && node.offsetWidth > 0 ? node.offsetWidth : 232;
-    const height = node && node.offsetHeight > 0 ? node.offsetHeight : 260;
+    const width = node && node.offsetWidth > 0 ? node.offsetWidth : 220;
+    const height = node && node.offsetHeight > 0 ? node.offsetHeight : 240;
 
     let left = x + 2;
     let top = y + 2;
@@ -536,49 +548,60 @@ export function MainContextMenu({
 
       if (enabledIndices.length === 0) return;
 
+      const selectByKeyboard = (nextIdx: number) => {
+        pointerLockRef.current = true;
+        activeIdxRef.current = nextIdx;
+        setActiveIdx(nextIdx);
+        const btn = itemRefs.current[nextIdx];
+        if (btn && typeof btn.scrollIntoView === 'function') {
+          btn.scrollIntoView({ block: 'nearest' });
+        }
+      };
+
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
         ev.stopPropagation();
-        setActiveIdx((cur) => {
-          const posInEnabled = enabledIndices.indexOf(cur);
-          if (posInEnabled < 0 || posInEnabled === enabledIndices.length - 1) {
-            return enabledIndices[0];
-          }
-          return enabledIndices[posInEnabled + 1];
-        });
+        const cur = activeIdxRef.current;
+        const posInEnabled = enabledIndices.indexOf(cur);
+        const next =
+          posInEnabled < 0 || posInEnabled === enabledIndices.length - 1
+            ? enabledIndices[0]
+            : enabledIndices[posInEnabled + 1];
+        selectByKeyboard(next);
         return;
       }
 
       if (ev.key === 'ArrowUp') {
         ev.preventDefault();
         ev.stopPropagation();
-        setActiveIdx((cur) => {
-          const posInEnabled = enabledIndices.indexOf(cur);
-          if (posInEnabled <= 0) {
-            return enabledIndices[enabledIndices.length - 1];
-          }
-          return enabledIndices[posInEnabled - 1];
-        });
+        const cur = activeIdxRef.current;
+        const posInEnabled = enabledIndices.indexOf(cur);
+        const next =
+          posInEnabled <= 0
+            ? enabledIndices[enabledIndices.length - 1]
+            : enabledIndices[posInEnabled - 1];
+        selectByKeyboard(next);
         return;
       }
 
       if (ev.key === 'Home') {
         ev.preventDefault();
         ev.stopPropagation();
-        setActiveIdx(enabledIndices[0]);
+        selectByKeyboard(enabledIndices[0]);
         return;
       }
 
       if (ev.key === 'End') {
         ev.preventDefault();
         ev.stopPropagation();
-        setActiveIdx(enabledIndices[enabledIndices.length - 1]);
+        selectByKeyboard(enabledIndices[enabledIndices.length - 1]);
         return;
       }
 
       if (ev.key === 'Enter' || ev.key === ' ') {
-        if (activeIdx >= 0) {
-          const entry = normalizedEntries[activeIdx];
+        const cur = activeIdxRef.current;
+        if (cur >= 0) {
+          const entry = normalizedEntries[cur];
           if (entry && entry.kind === 'action' && !entry.disabled) {
             ev.preventDefault();
             ev.stopPropagation();
@@ -602,7 +625,7 @@ export function MainContextMenu({
       window.removeEventListener('blur', handleBlurOrResize);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [open, activeIdx, enabledIndices, normalizedEntries]);
+  }, [open, enabledIndices, normalizedEntries]);
 
   const offsetY = pos.origin.startsWith('bottom') ? 5 : -5;
 
@@ -632,7 +655,12 @@ export function MainContextMenu({
             e.preventDefault();
             e.stopPropagation();
           }}
-          onMouseLeave={() => setActiveIdx(-1)}
+          onMouseMove={() => {
+            pointerLockRef.current = false;
+          }}
+          onMouseLeave={() => {
+            if (!pointerLockRef.current) setActiveIdx(-1);
+          }}
         >
           {normalizedEntries.map((entry, idx) => {
             if (entry.kind === 'separator') {
@@ -649,14 +677,27 @@ export function MainContextMenu({
             return (
               <button
                 key={entry.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
                 role="menuitem"
                 disabled={entry.disabled}
                 className={`kcm-item${isActive ? ' is-active' : ''}${
                   entry.danger ? ' is-danger' : ''
                 }`}
+                onMouseMove={() => {
+                  pointerLockRef.current = false;
+                  if (!entry.disabled && activeIdxRef.current !== idx) {
+                    activeIdxRef.current = idx;
+                    setActiveIdx(idx);
+                  }
+                }}
                 onMouseEnter={() => {
-                  if (!entry.disabled) setActiveIdx(idx);
+                  if (!pointerLockRef.current && !entry.disabled && activeIdxRef.current !== idx) {
+                    activeIdxRef.current = idx;
+                    setActiveIdx(idx);
+                  }
                 }}
                 onClick={() => {
                   if (entry.disabled) return;
@@ -664,9 +705,11 @@ export function MainContextMenu({
                   void entry.onSelect();
                 }}
               >
-                <span className="kcm-icon" aria-hidden="true">
-                  {entry.icon}
-                </span>
+                {hasAnyIcon && (
+                  <span className="kcm-icon" aria-hidden="true">
+                    {entry.icon}
+                  </span>
+                )}
                 <span className="kcm-label">{entry.label}</span>
                 {entry.shortcut && <span className="kcm-shortcut">{entry.shortcut}</span>}
               </button>

@@ -10,8 +10,10 @@ import {
   Maximize,
   Table,
   Workflow,
+  WrapText,
   X,
 } from 'lucide-react';
+import { ipc } from '../lib/ipc';
 import {
   highlightCodeHtml,
   parseTodoLinkRef,
@@ -2803,7 +2805,251 @@ function renderInlineTokens(
   return out;
 }
 
-function CodeBlockView({
+/**
+ * Split highlight.js HTML output into line-aligned fragments with balanced `<span ...>` tags
+ * using O(N) chunk slicing so every line mounts inside its own stable `<span className="md-code-line">`
+ * without leaking unclosed tags across multi-line comments, template strings, or EOF.
+ */
+export function splitHtmlIntoBalancedLines(html: string): string[] {
+  if (!html) return [];
+  const lines: string[] = [];
+  const openTags: string[] = [];
+  const len = html.length;
+  let current = '';
+  let i = 0;
+
+  while (i < len) {
+    const nextLt = html.indexOf('<', i);
+    const nextNl = html.indexOf('\n', i);
+
+    let nextSpecial = len;
+    if (nextLt >= 0 && nextLt < nextSpecial) nextSpecial = nextLt;
+    if (nextNl >= 0 && nextNl < nextSpecial) nextSpecial = nextNl;
+
+    if (nextSpecial > i) {
+      current += html.slice(i, nextSpecial);
+      i = nextSpecial;
+    }
+    if (i >= len) break;
+
+    if (html[i] === '<') {
+      const closeIdx = html.indexOf('>', i + 1);
+      if (closeIdx < 0) {
+        current += html.slice(i);
+        break;
+      }
+      const tag = html.slice(i, closeIdx + 1);
+      if (/^<\/span\s*>$/i.test(tag)) {
+        if (openTags.length > 0) openTags.pop();
+      } else if (/^<span\b/i.test(tag) && !tag.endsWith('/>')) {
+        openTags.push(tag);
+      }
+      current += tag;
+      i = closeIdx + 1;
+      continue;
+    }
+
+    // Newline: close open tags on this line and reopen on the next line
+    if (openTags.length > 0) {
+      current += '</span>'.repeat(openTags.length);
+    }
+    lines.push(current);
+    current = openTags.length > 0 ? openTags.join('') : '';
+    i += 1;
+  }
+
+  if (openTags.length > 0) {
+    current += '</span>'.repeat(openTags.length);
+  }
+  lines.push(current);
+  return lines;
+}
+
+export interface CodeBlockLineDescriptor {
+  plainText: string;
+  html: string | null;
+  hasNewline: boolean;
+}
+
+const STREAM_HIGHLIGHT_BUCKET_THRESHOLD_CHARS = 4_096;
+const STREAM_HIGHLIGHT_BUCKET_LINES = 8;
+
+/**
+ * Deterministic, strictly monotonic prefix slice for streaming syntax highlighting:
+ * - Splits only on completed lines (never depends on trailing active line characters).
+ * - Above 4KB, preserves EVERY line that fit inside the initial 4KB window (`baseLines`)
+ *   and quantizes additional lines to 8-line buckets so crossing 4KB (including <8 long lines)
+ *   NEVER rolls back previously highlighted lines to plain text.
+ * - Above `STREAM_CODE_HIGHLIGHT_MAX_CHARS`, freezes the highlighted prefix deterministically
+ *   so earlier highlighted lines NEVER roll back and lose user selection.
+ */
+export function resolveStreamingHighlightSource(completedPart: string): string {
+  if (!completedPart) return '';
+  if (completedPart.length <= STREAM_HIGHLIGHT_BUCKET_THRESHOLD_CHARS) {
+    return completedPart;
+  }
+
+  let bounded = completedPart;
+  if (bounded.length > STREAM_CODE_HIGHLIGHT_MAX_CHARS) {
+    const safeCut = bounded.lastIndexOf('\n', STREAM_CODE_HIGHLIGHT_MAX_CHARS);
+    bounded = safeCut >= 0 ? bounded.slice(0, safeCut) : '';
+  }
+  if (!bounded) return '';
+  if (bounded.length <= STREAM_HIGHLIGHT_BUCKET_THRESHOLD_CHARS) {
+    return bounded;
+  }
+
+  // Compute exact number of completed lines that fit within the initial 4KB threshold so
+  // crossing 4KB is strictly monotonic (never rolls back lines that were already highlighted).
+  const baseCut = bounded.lastIndexOf('\n', STREAM_HIGHLIGHT_BUCKET_THRESHOLD_CHARS);
+  let baseLines = 0;
+  if (baseCut >= 0) {
+    baseLines = 1;
+    for (let i = 0; i < baseCut; i += 1) {
+      if (bounded.charCodeAt(i) === 10) baseLines += 1;
+    }
+  }
+
+  let totalBreaks = 0;
+  for (let i = 0; i < bounded.length; i += 1) {
+    if (bounded.charCodeAt(i) === 10) totalBreaks += 1;
+  }
+  const completedCount = totalBreaks + 1;
+  const bucketLines =
+    Math.floor(completedCount / STREAM_HIGHLIGHT_BUCKET_LINES) * STREAM_HIGHLIGHT_BUCKET_LINES;
+  const targetLines = Math.max(baseLines, bucketLines);
+  if (targetLines <= 0) return '';
+  if (targetLines >= completedCount) return bounded;
+
+  let seen = 0;
+  for (let i = 0; i < bounded.length; i += 1) {
+    if (bounded.charCodeAt(i) === 10) {
+      seen += 1;
+      if (seen === targetLines) {
+        return bounded.slice(0, i);
+      }
+    }
+  }
+  return bounded;
+}
+
+/**
+ * Highlight completed code lines into balanced per-line HTML fragments.
+ * Separated from trailing active line assembly so 60/120fps character updates remain O(1).
+ */
+export function highlightCodeToLines(source: string, lang: string): string[] | null {
+  if (!source) return null;
+  const html = highlightCodeHtml(source, lang);
+  return html ? splitHtmlIntoBalancedLines(html) : null;
+}
+
+/**
+ * Assemble per-line descriptors from raw code + precomputed line-level HTML fragments.
+ */
+export function assembleCodeBlockLines(
+  code: string,
+  highlightedLines: readonly string[] | null,
+  streaming: boolean,
+): { lines: CodeBlockLineDescriptor[]; hasHighlight: boolean } {
+  const rawLines = code.split('\n');
+  const lastIdx = rawLines.length - 1;
+  const lines: CodeBlockLineDescriptor[] = rawLines.map((plainText, idx) => {
+    const isTrailingActive = streaming && idx === lastIdx;
+    const html =
+      !isTrailingActive && highlightedLines && idx < highlightedLines.length
+        ? highlightedLines[idx]
+        : null;
+    return {
+      plainText,
+      html,
+      hasNewline: idx < lastIdx,
+    };
+  });
+  return { lines, hasHighlight: Boolean(highlightedLines && highlightedLines.length > 0) };
+}
+
+/**
+ * Convenience helper for tests and settled rendering combining highlight + assembly.
+ */
+export function buildCodeBlockLines(
+  code: string,
+  lang: string,
+  streaming: boolean,
+): { lines: CodeBlockLineDescriptor[]; hasHighlight: boolean } {
+  if (streaming) {
+    const lastNl = code.lastIndexOf('\n');
+    const completedPart = lastNl >= 0 ? code.slice(0, lastNl) : '';
+    const highlightSource = resolveStreamingHighlightSource(completedPart);
+    const completedHtmlLines = highlightCodeToLines(highlightSource, lang);
+    return assembleCodeBlockLines(code, completedHtmlLines, true);
+  }
+  const fullHtmlLines = highlightCodeToLines(code, lang);
+  return assembleCodeBlockLines(code, fullHtmlLines, false);
+}
+
+/**
+ * Merge newly computed line descriptors with a selection-frozen snapshot so any line
+ * already mounted when the user started selecting preserves its exact DOM node kind
+ * (never swapping plain-text <-> innerHTML while selected), while newly appended lines
+ * still stream in cleanly underneath.
+ */
+export function mergeSelectionProtectedLines(
+  lockedLines: readonly CodeBlockLineDescriptor[],
+  nextLines: readonly CodeBlockLineDescriptor[],
+): CodeBlockLineDescriptor[] {
+  return nextLines.map((nextLine, idx) => {
+    const prev = idx < lockedLines.length ? lockedLines[idx] : null;
+    if (!prev) return nextLine;
+    // If the line was plain text when selected, keep plain text (in-place textNode update)
+    // instead of switching to dangerouslySetInnerHTML which would destroy the Range anchor.
+    if (prev.html === null) {
+      return {
+        plainText: nextLine.plainText,
+        html: null,
+        hasNewline: nextLine.hasNewline,
+      };
+    }
+    // If the line was highlighted and its text didn't change, preserve exact previous HTML
+    if (prev.plainText === nextLine.plainText) {
+      return {
+        plainText: prev.plainText,
+        html: prev.html,
+        hasNewline: nextLine.hasNewline,
+      };
+    }
+    return nextLine;
+  });
+}
+
+function isSelectionInsideNode(node: Node | null): boolean {
+  if (!node || typeof window === 'undefined') return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  if (!sel.toString()) return false;
+  return (
+    (sel.anchorNode !== null && node.contains(sel.anchorNode)) ||
+    (sel.focusNode !== null && node.contains(sel.focusNode))
+  );
+}
+
+const CodeLine = React.memo(function CodeLine({
+  html,
+  plainText,
+  hasNewline,
+}: CodeBlockLineDescriptor) {
+  if (html !== null) {
+    return (
+      <span
+        className="md-code-line"
+        // highlight.js escapes all source characters into safe <span class="hljs-*"> tokens
+        dangerouslySetInnerHTML={{ __html: hasNewline ? `${html}\n` : html }}
+      />
+    );
+  }
+  return <span className="md-code-line">{hasNewline ? `${plainText}\n` : plainText}</span>;
+});
+
+export function CodeBlockView({
   lang,
   code,
   streaming = false,
@@ -2813,73 +3059,162 @@ function CodeBlockView({
   streaming?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  // Pure state snapshot of line descriptors captured while user holds a selection inside `<code>`.
+  // Kept strictly outside render-phase DOM/Ref side effects (React StrictMode / Concurrent safe).
+  const [lockedSelectionLines, setLockedSelectionLines] = useState<
+    readonly CodeBlockLineDescriptor[] | null
+  >(null);
 
-  // While streaming, only syntax-highlight completed lines (recomputes once per newline instead
-  // of every 60/120fps frame) and smoothly fade in the active trailing line without blocking paint.
-  const lastNl = streaming ? code.lastIndexOf('\n') : -1;
-  const completedPart = streaming ? (lastNl >= 0 ? code.slice(0, lastNl + 1) : '') : code;
-  const activeLine = streaming ? (lastNl >= 0 ? code.slice(lastNl + 1) : code) : '';
-
-  const highlightedHtml = useMemo(() => {
-    if (!completedPart) return null;
-    if (streaming && completedPart.length > STREAM_CODE_HIGHLIGHT_MAX_CHARS) {
-      return null;
+  const codeRef = useRef<HTMLElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  // Permanently tracks whether this block ever streamed (always renders single <code> root + <CodeLine>).
+  const hasStreamedRef = useRef<boolean>(streaming);
+  useEffect(() => {
+    if (streaming) {
+      hasStreamedRef.current = true;
     }
-    return highlightCodeHtml(completedPart, lang);
-  }, [completedPart, lang, streaming]);
+  }, [streaming]);
+  const isStreamLocked = streaming || hasStreamedRef.current;
 
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
+  // Stage 1: isolate completed lines first so trailing character frames only run O(1) lastIndexOf
+  // and skip the >4KB bucket scan altogether until a newline actually arrives.
+  const completedPart = useMemo(() => {
+    if (!streaming) return code;
+    const lastNl = code.lastIndexOf('\n');
+    return lastNl >= 0 ? code.slice(0, lastNl) : '';
+  }, [code, streaming]);
+
+  // Stage 2: compute monotonic highlight slice strictly on `completedPart` changes
+  const highlightSource = useMemo(
+    () => (streaming ? resolveStreamingHighlightSource(completedPart) : completedPart),
+    [completedPart, streaming],
+  );
+
+  const highlightedLines = useMemo(
+    () => highlightCodeToLines(highlightSource, lang),
+    [highlightSource, lang],
+  );
+
+  const computed = useMemo(
+    () => assembleCodeBlockLines(code, highlightedLines, streaming),
+    [code, highlightedLines, streaming],
+  );
+
+  const activeLines = useMemo(() => {
+    if (!lockedSelectionLines) return computed.lines;
+    return mergeSelectionProtectedLines(lockedSelectionLines, computed.lines);
+  }, [lockedSelectionLines, computed.lines]);
+
+  const activeHasHighlight = useMemo(
+    () => computed.hasHighlight || activeLines.some((l) => l.html !== null),
+    [computed.hasHighlight, activeLines],
+  );
+
+  const latestRenderedLinesRef = useRef<readonly CodeBlockLineDescriptor[]>(activeLines);
+  useEffect(() => {
+    latestRenderedLinesRef.current = activeLines;
+  }, [activeLines]);
+
+  // Attach lightweight selectionchange listener ONLY while streaming or while a selection lock is held
+  // (0 listeners on idle settled code blocks). Re-verifies selection on mount/update so cleared
+  // selections between render and commit immediately unlock and apply final highlighting.
+  const shouldWatchSelection = streaming || lockedSelectionLines !== null;
+  useEffect(() => {
+    if (!shouldWatchSelection || typeof document === 'undefined') return undefined;
+
+    const syncSelectionLock = () => {
+      const selectedInside = isSelectionInsideNode(codeRef.current);
+      if (selectedInside) {
+        setLockedSelectionLines((prev) =>
+          prev && prev.length >= latestRenderedLinesRef.current.length
+            ? prev
+            : latestRenderedLinesRef.current,
+        );
+      } else {
+        setLockedSelectionLines((prev) => (prev !== null ? null : prev));
+      }
+    };
+
+    syncSelectionLock();
+    document.addEventListener('selectionchange', syncSelectionLock);
+    return () => {
+      document.removeEventListener('selectionchange', syncSelectionLock);
+    };
+  }, [shouldWatchSelection, lang]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopy = useCallback(() => {
+    void ipc
+      .writeClipboardText(code)
+      .catch(() => navigator.clipboard?.writeText(code))
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1600);
+      })
+      .catch(() => {});
+  }, [code]);
 
   return (
-    <div className="md-code-block" data-code-lang={lang || ''}>
+    <div
+      className="md-code-block"
+      data-code-lang={lang || ''}
+      data-code-stream-locked={isStreamLocked ? 'true' : 'false'}
+      data-code-wrapped={wrapped ? 'true' : 'false'}
+    >
       <div className="md-code-head">
         <span className="md-code-lang">{lang || 'text'}</span>
-        <button
-          type="button"
-          className="md-code-copy"
-          onClick={handleCopy}
-          aria-label="复制代码"
-        >
-          {copied ? (
-            <>
-              <Check size={12} strokeWidth={1.7} />
-              <span>已复制</span>
-            </>
-          ) : (
-            <>
-              <Copy size={12} strokeWidth={1.6} />
-              <span>复制</span>
-            </>
-          )}
-        </button>
-      </div>
-      <pre className="md-pre">
-        {streaming ? (
-          <code className={highlightedHtml ? 'hljs' : undefined}>
-            {highlightedHtml ? (
-              <span
-                // highlight.js escapes all source characters into safe <span class="hljs-*"> tokens
-                dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-              />
+        <div className="md-code-actions">
+          <button
+            type="button"
+            className={`md-code-icon-btn${wrapped ? ' is-active' : ''}`}
+            onClick={() => setWrapped((prev) => !prev)}
+            aria-pressed={wrapped}
+            aria-label={wrapped ? '关闭自动换行' : '开启自动换行'}
+            title={wrapped ? '关闭自动换行' : '开启自动换行'}
+          >
+            <WrapText size={13} strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            className={`md-code-icon-btn md-code-copy${copied ? ' is-copied' : ''}`}
+            onClick={handleCopy}
+            aria-label={copied ? '已复制代码' : '复制代码'}
+            title={copied ? '已复制' : '复制代码'}
+          >
+            {copied ? (
+              <Check size={13} strokeWidth={1.85} />
             ) : (
-              completedPart
+              <Copy size={13} strokeWidth={1.75} />
             )}
-            {renderStreamingFadeText(activeLine, `code-l${completedPart.length}`)}
-            <span className="stream-cursor" aria-hidden="true" />
-          </code>
-        ) : highlightedHtml ? (
-          <code
-            className="hljs"
-            // highlight.js escapes all source characters into safe <span class="hljs-*"> tokens
-            dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-          />
-        ) : (
-          <code>{code}</code>
-        )}
+          </button>
+        </div>
+      </div>
+      <pre className={`md-pre${wrapped ? ' is-wrapped' : ''}`}>
+        <code ref={codeRef} className={activeHasHighlight ? 'hljs' : undefined}>
+          {activeLines.map((line, idx) => (
+            <CodeLine
+              key={idx}
+              html={line.html}
+              plainText={line.plainText}
+              hasNewline={line.hasNewline}
+            />
+          ))}
+        </code>
       </pre>
     </div>
   );
@@ -3383,8 +3718,6 @@ function renderBlockToken(
   cb: RenderCallbacks,
   showCursor: boolean,
 ): React.ReactNode {
-  const cursor = showCursor ? <span className="stream-cursor" aria-hidden="true" /> : null;
-
   switch (tok.type) {
     case 'code': {
       const codeTok = tok as Tokens.Code;
@@ -3416,11 +3749,11 @@ function renderBlockToken(
 
     case 'heading': {
       const hTok = tok as Tokens.Heading;
-      const content = (
-        <>
-          {renderInlineTokens(hTok.tokens as KeelMarkdownToken[], `${key}h`, cb, showCursor)}
-          {cursor}
-        </>
+      const content = renderInlineTokens(
+        hTok.tokens as KeelMarkdownToken[],
+        `${key}h`,
+        cb,
+        showCursor,
       );
       if (hTok.depth === 1) return <h1 key={key} className="md-h1">{content}</h1>;
       if (hTok.depth === 2) return <h2 key={key} className="md-h2">{content}</h2>;
@@ -3507,7 +3840,6 @@ function renderBlockToken(
       return (
         <p key={key} className="md-p">
           {renderInlineTokens(pTok.tokens as KeelMarkdownToken[], `${key}p`, cb, showCursor)}
-          {cursor}
         </p>
       );
     }
@@ -3519,7 +3851,6 @@ function renderBlockToken(
           {txtTok.tokens && txtTok.tokens.length > 0
             ? renderInlineTokens(txtTok.tokens as KeelMarkdownToken[], `${key}tx`, cb, showCursor)
             : renderPlainTextSegment(txtTok.text, `${key}tx`, showCursor)}
-          {cursor}
         </p>
       );
     }
@@ -3531,7 +3862,6 @@ function renderBlockToken(
       return (
         <p key={key} className="md-p">
           {showCursor ? renderStreamingFadeText(trimmed, `${key}html`) : trimmed}
-          {cursor}
         </p>
       );
     }
@@ -3541,7 +3871,6 @@ function renderBlockToken(
         return (
           <p key={key} className="md-p">
             {showCursor ? renderStreamingFadeText(tok.raw, `${key}raw`) : tok.raw}
-            {cursor}
           </p>
         );
       }
@@ -3562,7 +3891,7 @@ function renderListItemTokens(
 ): React.ReactNode {
   const visible = tokens.filter((t) => t.type !== 'space');
   if (visible.length === 0) {
-    return showCursorOnLast ? <span className="stream-cursor" aria-hidden="true" /> : null;
+    return null;
   }
 
   return visible.map((tok, idx) => {
@@ -3576,21 +3905,11 @@ function renderListItemTokens(
           ? renderInlineTokens(txtTok.tokens as KeelMarkdownToken[], `${key}t`, cb, animateThis)
           : renderPlainTextSegment(txtTok.text, `${key}t`, animateThis);
       if (visible.length === 1) {
-        return (
-          <React.Fragment key={key}>
-            {inner}
-            {animateThis ? (
-              <span className="stream-cursor" aria-hidden="true" />
-            ) : null}
-          </React.Fragment>
-        );
+        return <React.Fragment key={key}>{inner}</React.Fragment>;
       }
       return (
         <div key={key} className="md-li-text">
           {inner}
-          {animateThis ? (
-            <span className="stream-cursor" aria-hidden="true" />
-          ) : null}
         </div>
       );
     }
@@ -3663,17 +3982,15 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   );
 
   if (tokens.length === 0) {
-    return streaming ? (
-      <div className={`md-content ${className ?? ''}`}>
-        <p className="md-p">
-          <span className="stream-cursor" aria-hidden="true" />
-        </p>
-      </div>
-    ) : null;
+    return null;
   }
 
   return (
-    <div className={`md-content ${className ?? ''}`}>
+    <div
+      className={['md-content', streaming ? 'is-streaming' : '', className ?? '']
+        .filter(Boolean)
+        .join(' ')}
+    >
       {tokens.map((token, idx) => (
         <MarkdownBlock
           key={`${idx}-${token.type}`}

@@ -1,165 +1,320 @@
-# Keel
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Keel" width="84" height="84" />
+  <h1>Keel</h1>
+  <p><strong>Local-First Heterogeneous Multi-Engine Personal ADE &amp; Zero-Privilege Device Mesh</strong></p>
 
-Keel 是一个 **Self-Host 优先** 的轻量级个人多智能体开发工作台（Agentic Development Environment, ADE），基于 **Tauri v2 + Rust 微内核 + ACP 协议 + React 19** 构建。
+  <p>
+    <a href="https://github.com/langchou/keel/releases">
+      <img src="https://img.shields.io/github/v/release/langchou/keel?style=flat-square&amp;label=release&amp;color=18181B" alt="Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/platform-macOS%20Apple%20Silicon%20%C2%B7%20Linux%20Server%20%C2%B7%20iOS%20SwiftUI-18181B?style=flat-square" alt="Platform Support" />
+    <a href="./LICENSE">
+      <img src="https://img.shields.io/badge/license-MIT--NC-18181B?style=flat-square" alt="MIT-NC License" />
+    </a>
+    <img src="https://img.shields.io/badge/architecture-Self--Host%20First-18181B?style=flat-square" alt="Self-Host First" />
+  </p>
 
-Keel 将不同厂商的编码智能体统一纳入同一本地工作台，通过主控 Bot 编排、并行 Git Worktree 隔离、非阻塞事项板与自托管个人设备网格（Keel Connect），让开发者专注于目标拆解、关键方案拍板与代码交付，而无需托管任何数据至中心云端。
+  <p>
+    <strong>English</strong> &nbsp;|&nbsp; <a href="./README.zh-CN.md">简体中文</a>
+  </p>
+</div>
 
-- 仓库地址：`https://github.com/langchou/keel`
-- 许可协议：[MIT Non-Commercial License (MIT-NC)](./LICENSE)
+<p align="center">
+  Keel drives 18 official coding agent CLIs inside one local-first desktop workbench (Tauri v2, Rust, React 19, SQLite WAL/FTS5), with parallel Git worktree delegation, a five-layer repository firewall, an optional self-hosted headless Linux <code>keel-server</code>, and a pure SwiftUI iOS companion.
+</p>
+
+<p align="center">
+  <a href="#why-keel">Why Keel</a> &nbsp;&middot;&nbsp;
+  <a href="#architecture-overview">Architecture</a> &nbsp;&middot;&nbsp;
+  <a href="#core-capabilities">Capabilities</a> &nbsp;&middot;&nbsp;
+  <a href="#platform-support-matrix">Platforms</a> &nbsp;&middot;&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;&middot;&nbsp;
+  <a href="#build-from-source">Build from Source</a> &nbsp;&middot;&nbsp;
+  <a href="#security-and-privacy">Security</a>
+</p>
 
 ---
 
-## 核心能力
+## Why Keel
 
-- **多引擎统一接入（ACP / MCP）**：支持 Antigravity (`agy`)、Claude Code、Codex、Gemini CLI、OpenCode、Pi、Goose 等兼容 ACP 协议的编码智能体，按会话或 Bot 独立配置引擎、模型与推理深度。
-- **专职 Bot 与多仓库并行 Worktree 编排**：内置研发主管与专职 Bot 模板，支持跨本地仓库自动创建隔离 `.keel-worktrees/` 分支并行开发、独立代码审查与 Diff 验收。
-- **非阻塞事项板与结构化决策**：在右侧栏集中管理多轮异步子任务、验收标准（AC）与结构化问答卡片，不打断主对话流。
-- **三层本地记忆与仓库防火墙隔离**：基于本地 SQLite + FTS5 管理全局偏好、跨仓关联与项目私有记忆；支持为敏感仓库开启 `firewall: true` 硬隔离，阻止源码与记忆外流至远端节点或跨项目上下文。
-- **Keel Connect 自托管设备网格**：纯 Rust 实现的个人多端网络，支持 `iroh` QUIC 端到端加密直连、SSH 隧道直连（免 UDP）以及可选自部署 Linux `keel-server` 无头 SuperNode（盲密文中继、多端同步信箱与 7x24 常驻远端 Bot）。
-- **原生 iOS 伴侣端**：基于纯 SwiftUI + CryptoKit（`Ed25519` / `X25519` / `ChaCha20-Poly1305`），支持扫码入网、流式会话追踪、事项拍板决策与自托管推送深链。
-- **隔离外部扩展微内核（`keel-extension.json` v1）**：支持本地符号链接热重载与离线包导入，内置声明式权限指纹审批、系统钥匙串密钥托管、受控 HTTP 代理以及 Web Worker + Sandbox iframe 隔离宿主。
+Most agent workspaces force an unnecessary trade-off: lock into one runtime, ship transcripts to a vendor cloud, or juggle fragmented terminal sessions and third-party VPNs across machines. Keel is built around five hard architectural invariants:
+
+| Dimension | Conventional Agent Tools | Keel |
+|---|---|---|
+| **Data Custody** | Cloud-hosted transcripts, remote accounts, or opaque vendor storage | **Local-First & Zero Cloud Custody**: Local SQLite (`~/.keel/keel.db`) and local Git repos are the source of truth. Works offline out of the box with zero Keel-operated cloud custody. |
+| **Engine Freedom** | Single forked agent runtime or brittle reverse-engineered subscription proxies | **18 Heterogeneous ACP Engines**: Runs 18 official CLIs over ACP JSON-RPC (`12` native ACP + `6` ACP adapters), with cross-engine `ContextRehydrationPack` handoff and `agy` dual warm pools. |
+| **Personal Mesh** | Single-machine silos or third-party VPNs requiring root/TUN drivers | **Zero-Privilege Personal Mesh**: Offline 12-word BIP-39 `MeshRootKey`, `iroh` QUIC P2P, and zero-UDP `ssh -L` fallback. Self-hosted `keel-server` is stripped of `Admin` and desktop-control rights. |
+| **Repo Isolation** | Shared global memory and unrestricted remote routing across all folders | **Five-Layer Repository Firewall (`firewall: true`)**: Hard-isolates sensitive repos from remote nodes, remote bots, cross-project memory, and mobile paths, plus `firewall_tainted` extension isolation. |
+| **Multi-Agent Flow** | Blocking modal prompts, noisy child-agent chatter, and bloated MCP schemas | **Built for Real Multi-Agent Workflows**: Non-blocking right-stage Todo board, Unread Deliverable Inbox, Quiescence convergence wakeup, `.keel-worktrees/` parallel isolation, and a `<7,000 B` MCP KV-cache gate. |
 
 ---
 
-## 平台支持矩阵
+## Architecture Overview
 
-| 平台 / 组件 | 架构 | 分发形态 | 当前状态 | 说明 |
+Keel decouples **local execution** from **optional self-hosted relay and mobile presence**. A single workstation runs fully offline; two machines connect directly over QUIC P2P or `ssh -L`; an optional self-hosted Linux `keel-server` adds 24/7 blind mailbox sync, mobile gateway access, and always-on shared bots without ever gaining administrative or desktop-control authority.
+
+```mermaid
+flowchart LR
+    subgraph Desktop["Desktop Microkernel (Tauri v2 · Rust · React 19)"]
+        UI["Workbench UI<br/>Flush 1px Panes · Diff · Inbox"]
+        Core["Rust Microkernel<br/>SQLite WAL/FTS5 · Git Worktree<br/>OS Sandbox (Seatbelt / bwrap)"]
+        MCP["Embedded MCP Hub<br/>Scoped tools/list (under 7 KB)<br/>delegate_task · bot_todo · Memory"]
+        Ext["Extension Host (v1)<br/>Network-Locked Worker · Null-Origin iframe<br/>OS Keyring · SSRF Proxy"]
+        UI <--> Core
+        Core <--> MCP
+        UI <--> Ext
+        Ext <--> Core
+    end
+
+    subgraph Engines["18 Official ACP Engines (stdio JSON-RPC)"]
+        Primary["Primary (6)<br/>Antigravity (Dual Warm Pool) · Claude Code<br/>Codex · OpenCode · Gemini CLI · Goose"]
+        More["Additional (12)<br/>Pi · Cursor · Copilot · Amp · Devin · Cline<br/>Kimi · Qwen · DeepSeek · Kiro · Vibe · Aider"]
+    end
+
+    subgraph Server["Optional Self-Hosted keel-server (Linux, Zero GUI / Zero OpenSSL)"]
+        P2P["SuperNode QUIC Mesh<br/>E2EE Blind Mailbox · Lease Witness<br/>24/7 Shared Bots (Zero Admin)"]
+        Ops["Loopback Ops & Bridge API<br/>127.0.0.1:8790 (Bearer / Mesh PKI)"]
+        GW["Account / Mobile Gateway<br/>127.0.0.1:8791<br/>CertBundle + Ed25519-SHA256"]
+        P2P --- Ops
+        Ops --- GW
+        P2P --- GW
+    end
+
+    subgraph Mobile["Native iOS Companion (under 10 MiB Sideload Gate)"]
+        IOS["Pure SwiftUI + CryptoKit<br/>Ed25519 · X25519 · ChaCha20-Poly1305<br/>Approvals · Live Streams · Sideload"]
+    end
+
+    Core <-->|"ACP stdio + ContextRehydrationPack"| Engines
+    MCP -.->|"Scoped Tools"| Engines
+    Core <-->|"iroh QUIC P2P (keel/ctrl,rpc,tunnel/1)"| P2P
+    Core <-->|"Zero-UDP ssh -L Tunnel"| Ops
+    GW <-->|"HTTPS / WebSocket E2EE<br/>since_seq Replay"| IOS
+```
+
+---
+
+## Core Capabilities
+
+### 1. Multi-Engine Orchestration & KV Cache Discipline
+
+Keel runs official vendor CLIs directly over ACP stdio JSON-RPC with per-thread and per-bot engine, model, and reasoning-effort controls.
+
+| Tier | Engines | Transport |
+|---|---|---|
+| **Primary (6)** | **Antigravity** (`agy acp --stdio`), **OpenCode** (`opencode acp`), **Gemini CLI** (`gemini --experimental-acp`), **Goose** (`goose acp`) | Native ACP |
+| **Primary (6)** | **Claude Code** (`claude-code-acp`), **Codex** (`codex-acp`) | ACP Adapter |
+| **Additional (12)** | **Cursor CLI** (`cursor-agent acp`), **GitHub Copilot** (`copilot --acp`), **Devin CLI** (`devin acp`), **Cline CLI** (`cline --acp`), **Kimi CLI** (`kimi acp`), **Qwen Code** (`qwen --acp`), **DeepSeek Harness** (`dsh acp`), **Kiro CLI** (`kiro-cli acp`) | Native ACP |
+| **Additional (12)** | **Pi** (`pi-acp`, `--thinking` mapping), **Amp** (`amp-acp`), **Mistral Vibe** (`vibe-acp`), **Aider** (`aider-acp`) | ACP Adapter |
+
+- **Dual Warm Daemon Pool (`agy`)**: Splits persistent `agy acp` daemons into `default` and `worktrees` pools (capped at 2 resident daemons) so ephemeral worktree churn never invalidates the main chat's prompt-cache prefix.
+- **Cross-Engine Rehydration (`ContextRehydrationPack`)**: Builds a deterministic 6-section handoff payload (thread identity, rolling summary, resolved decisions/notes, recent turns with `<=1 KiB` clamped tool outputs, Git diff snapshot, and firewall-filtered memory) strictly capped at `<=32 KiB` (`8,000` tokens).
+- **`<7,000 B` MCP KV-Cache Gate**: The embedded MCP Hub dynamically scopes `tools/list` by thread role, holding standard chat sessions under `7,000` bytes to preserve prompt-cache hit rates.
+
+### 2. Specialist Bots, Supervisor Workflows & Deliverable Inbox
+
+- **Disk-Authoritative Identity & Memory**: Bot personas and persistent facts live as plain Markdown files at `~/.keel/bots/<slug>/SOUL.md` and `~/.keel/bots/<slug>/MEMORY.md` (`8 KiB` context read cap), synchronized with SQLite.
+- **Zero-Token Pre-Check & Hardened Scheduling**: Cron bots run a 60 s bounded, env-scrubbed shell `precheck_cmd` before waking a model, suppress noise on `[SILENT_OK]` / `NO_REPLY`, evaluate IANA/POSIX timezones, trip a 3-failure `circuit_open` circuit breaker, and recover stale running sub-agent threads on restart.
+- **Parallel Worktree Delegation & Quiescence Wakeup**: `delegate_task` launches parallel workers in isolated `.keel-worktrees/` branches (`isolation: "worktree"`) or shared workspaces (`isolation: "shared"`, e.g., for read-only inspection), batching settled sub-agents via Quiescence into a single parent wakeup.
+- **Non-Blocking Todo Board, Close Guard & Deliverable Inbox**: Structured decision cards (`ask_user_questions`) stay in the right-stage board without blocking the main stream; a hard close guard rejects closing Todos with active subtasks or pending decisions; bot deliveries collect in an **Unread Deliverable Inbox** with permanently pinned deliverable cards and automatic file/commit/diff link extraction.
+
+### 3. Focused Engineering Workbench & Defense-in-Depth
+
+- **Restrained Craft**: `t3code`-calibrated flush `1px` hairline panes, high-contrast Obsidian dark (`linear`) and neutral Zinc light (`geist`) themes, a 32 px row-height treeless sidebar, static `lucide-react` icons, official `@lobehub/icons-static-svg` engine marks, and geometric `EntityMonogram` avatars with zero decorative animations.
+- **Hunk Diff & Independent AI Self-Review**: Unified and split diff views (`all`, `unstaged`, `staged`, `branch`) with hunk staging/unstaging/discard (`git_stage_hunk`, `git_unstage_hunk`, `git_discard_hunk`), inline line notes, and independent AI self-review (`P0` / `P1` / `P2` findings with jump-to-line and one-click fix dispatch).
+- **OS Sandbox & Shell AST Guard**: Per-repo `Seatbelt` (macOS) and `bubblewrap` / `bwrap` (Linux) sandboxes deny `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.keel/mesh-vault`, and macOS TCC privacy folders (`~/Music`, `~/Pictures`, `~/Movies`, `~/Library/Calendars`, `~/Library/Reminders`, `~/Library/Application Support/AddressBook`). A 4-tier shell tokenizer/risk classifier (`ReadOnly` to `DestructiveOrPrivilege`) hard-blocks destructive commands even in auto-approve modes and redacts secrets from logs and outputs.
+- **Three-Tier Local FTS5 Memory**: Local SQLite WAL + FTS5 stores `L1` personal preferences, `L2` cross-project notes, and `L3` repo-private knowledge with a `6 KiB` first-turn injection budget and `bot_private` isolation.
+
+### 4. Personal Mesh, Self-Hosted `keel-server` & Native iOS Companion
+
+- **Zero-Privilege Userspace Mesh (`keel-mesh`)**: Rooted in an offline 12-word BIP-39 `MeshRootKey` with `Ed25519` device certificates, `X25519` key agreement, and `XChaCha20-Poly1305` E2EE. Connects peers over `iroh` QUIC (`keel/ctrl/1`, `keel/rpc/1`, `keel/tunnel/1`, `keel/media/1`) with automatic zero-UDP `ssh -L` fallback.
+- **Cross-OS Remote Desktop Debugging (`keel/media/1`)**: Streams remote viewports via RFC 9221 QUIC datagrams and IDR keyframes for in-app cross-OS debugging, enforcing per-session consent, `1,500 ms` physical input suppression, and a **50 ms OS lock-screen watchdog** emergency stop.
+- **Headless Linux `keel-server` (Tier-2 SuperNode)**: Pure Rust daemon with zero GUI and zero OpenSSL dependencies. Separates its loopback ops API (`127.0.0.1:8790`, `0600` Bearer token) from the optional Account & Mobile Gateway (`127.0.0.1:8791`).
+- **Native SwiftUI iOS Companion (`apps/ios/KeelMobile`)**: 100% native SwiftUI + Apple CryptoKit (`Ed25519`, `X25519`, `ChaCha20-Poly1305`) for iOS 17+, with zero embedded frameworks/dylibs, zero `.appex` plugins, empty entitlements (`<dict/>`), and an enforced `<10 MiB` unsigned `.ipa` sideload gate (SideStore / AltStore). Supports QR + SAS pairing, `since_seq` replay, live bot streams, one-handed Todo decisions, and `keel://` deep-link blind push notifications.
+
+### 5. Sandboxed External Extensions (`keel-extension.json` v1)
+
+- **Discovery & Approval**: Auto-discovers directories and symlinks in `~/.keel/extensions/`, supports zero-copy local developer directory hot-reload (`local_link`) and verified offline archive imports, and gates installs on declarative capability-fingerprint approval.
+- **Network-Locked Worker + Null-Origin iframe**: Runs background code in a network-locked Web Worker (frozen global and prototype network APIs) and renders panels inside a `sandbox="allow-scripts"` iframe (`default-src 'none'; connect-src 'none'`) authenticated with per-session nonces.
+- **Keyring Custody & Anti-DNS-Rebinding SSRF Proxy**: Secrets stay in the OS native Keyring and are injected exclusively by the Rust host HTTP proxy. A custom pre-dial DNS resolver validates every resolved IP before opening a TCP socket, blocking private/loopback targets and closing DNS-rebinding TOCTOU windows.
+- **Firewall Taint Propagation**: Extension-created Todo cards, active turns, and `delegate_task` sub-threads inherit `firewall_tainted`, blocking untrusted external payloads from writing `L1` / `L2` cross-project memory.
+
+---
+
+## Platform Support Matrix
+
+| Component | Architecture | Distribution | Status | Notes |
 |---|---|---|---|---|
-| **macOS 桌面端** | Apple Silicon (`arm64` / `aarch64`) | `.dmg` 安装镜像、`.app.tar.gz` 更新包 | 已支持 | 深层 ad-hoc 签名，首次打开需按下方 Gatekeeper 指引处理 |
-| **Linux `keel-server`** | `amd64` (`x86_64`) / `arm64` (`aarch64`) | 预编译 `.tar.gz` + 一键安装脚本 | 已支持 | 纯 Rust 无头守护进程，零 GUI / OpenSSL 依赖 |
-| **iOS 伴侣端** | `arm64` | 无签名 `.ipa` + SideStore `source.json` | 已支持 | 适用于 SideStore / AltStore 侧载 |
-| **Windows 桌面端** | `x86_64` | NSIS `.exe` / `.msi` | 实验性 | 构建脚本已就绪，暂未随常规 Release 提供预编译包，可自行源码构建 |
-| **macOS Intel / Linux 桌面端** | `x86_64` | 源码构建 | 未提供预编译包 | 可参考下方源码构建指引自行编译 |
+| **macOS Desktop** | Apple Silicon (`arm64`) | `.dmg`, `.app.tar.gz` | Supported | Deep ad-hoc signed; run one-time `xattr -cr` on first launch |
+| **Linux `keel-server`** | `amd64` / `arm64` | Prebuilt `.tar.gz` + installer script | Supported | Headless Rust daemon; zero GUI and zero OpenSSL dependencies |
+| **iOS Companion** | `arm64` (iOS 17+) | Unsigned `.ipa` + SideStore `source.json` | Supported | Pure SwiftUI + CryptoKit; designed for SideStore / AltStore sideloading |
+| **Windows Desktop** | `x86_64` | NSIS `.exe` / `.msi` | Experimental | Build pipeline ready; no regular prebuilt release yet — build from source |
+| **macOS Intel / Linux Desktop** | `x86_64` | Source build | Community / DIY | No prebuilt desktop artifacts; see [Build from Source](#build-from-source) |
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 1. macOS 桌面端安装与首次启动（Gatekeeper 说明）
+### 1. Install Keel Desktop (macOS Apple Silicon)
 
-从 [GitHub Releases](https://github.com/langchou/keel/releases) 下载对应版本的 `Keel_<version>_aarch64.dmg`（建议先核对同版本 `SHA256SUMS.txt`）：
+Download `Keel_<version>_aarch64.dmg` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/langchou/keel/releases/latest), verify the checksum, and drag `Keel.app` into `/Applications`:
 
 ```bash
 shasum -a 256 --ignore-missing -c SHA256SUMS.txt
 ```
 
-打开 `.dmg` 并将 `Keel.app` 拖入 `/Applications`。
-
-由于当前公开版本使用 **深层 ad-hoc 签名**（未经过 Apple Developer ID 公证），macOS Gatekeeper 在首次启动时可能会提示「应用已损坏，无法打开」或「无法验证开发者」。请在终端执行以下命令清除隔离扩展属性后再打开：
+Public macOS releases are **deep ad-hoc signed** (not Apple Developer ID notarized). Clear the quarantine attribute once before first launch:
 
 ```bash
 xattr -cr /Applications/Keel.app
 open /Applications/Keel.app
 ```
 
-### 2. Linux `keel-server`（SuperNode）一键部署
+### 2. Connect Local Coding Engine CLIs
 
-`keel-server` 是可选的自托管无头节点（运行在你自己的 Linux VPS 上，支持 `amd64` / `arm64`），用于提供盲密文中继、多端同步信箱与常驻远端 Bot。
+Keel probes installed CLIs automatically on startup (configurable under **Settings -> AI Engines**). Install and authenticate whichever engines you use:
 
-1. 在 Keel 桌面端 **Keel Connect** 页面生成一次性入网票据（`keel://enroll?v=2&t=...`）。
-2. 在目标 Linux 服务器执行一键安装与入网命令：
+```bash
+# Antigravity (Native ACP: agy acp --stdio)
+agy login
+
+# Claude Code (ACP adapter)
+npm i -g @zed-industries/claude-code-acp
+
+# Codex (ACP adapter)
+npm i -g @zed-industries/codex-acp
+
+# OpenCode (Native ACP: opencode acp)
+brew install opencode
+
+# Gemini CLI (Native ACP: gemini --experimental-acp)
+npm i -g @google/gemini-cli
+
+# Goose (Native ACP: goose acp)
+brew install block-goose-cli
+```
+
+Native additional engines (`cursor-agent`, `copilot`, `devin`, `cline`, `kimi`, `qwen`, `dsh`, `kiro-cli`) and adapter-based engines (`pi-acp`, `amp-acp`, `vibe-acp`, `aider-acp`) are detected automatically when installed in `PATH` or standard user binary directories.
+
+### 3. Deploy Optional Self-Hosted `keel-server` (Linux `amd64` / `arm64`)
+
+1. Open **Keel Connect** in Keel Desktop and issue a one-time enrollment ticket (`keel://enroll?v=2&t=...`).
+2. Run the one-line installer on your Linux host:
 
 ```bash
 curl -fsSL https://github.com/langchou/keel/releases/latest/download/install-keel-server.sh \
   | KEEL_ENROLL_TICKET='keel://enroll?v=2&t=...' bash
 ```
 
-脚本会自动识别 CPU 架构、从 `github.com/langchou/keel` 拉取预编译包并校验 SHA-256（若无匹配二进制则回退源码编译）、通过标准输入完成入网（避免命令行参数暴露票据），并配置 `systemd` 服务。
+[`scripts/install-keel-server.sh`](./scripts/install-keel-server.sh) queries the static `latest.json` release manifest (zero GitHub API rate-limit usage), verifies the prebuilt archive against `SHA256SUMS.txt` (falling back to a clean source build if no binary matches), reads the ticket via environment/stdin, configures `systemd` (or `--user` daemon mode), and verifies `/healthz`. For a GitHub mirror prefix or self-hosted Gitea release source, pass installer flags via `bash -s --`, for example:
 
-如需使用 Docker Compose 或自定义 `systemd` / `iroh-relay` 配置，可查看 [deploy/sg-oracle/README.md](./deploy/sg-oracle/README.md)（通用 Linux VPS 参考部署模板）或运行 `keel-server print-deploy` 生成模板。
+```bash
+curl -fsSL https://github.com/langchou/keel/releases/latest/download/install-keel-server.sh \
+  | KEEL_ENROLL_TICKET='keel://enroll?v=2&t=...' bash -s -- --github-url https://mirror.example.com
+```
+
+*(Use `--source gitea --gitea-url <URL>` for self-hosted Gitea mirrors.)*
+
+To render Docker Compose, `systemd`, or `iroh-relay` deployment templates for your own domain:
+
+```bash
+keel-server print-deploy --format all --domain relay.example.com
+```
 
 ---
 
-## 从源码构建
+## Build from Source
 
-### 前置环境
+### Prerequisites
 
-- **Node.js** 22+ 与 **pnpm**
-- **Rust** stable 工具链（`cargo` / `rustc`）
-- **Tauri v2** 系统依赖（macOS 需 Xcode Command Line Tools；Linux 桌面端需 WebKitGTK / GTK 开发包）
-- 构建 iOS 无签名包需 macOS + Xcode + `xcodegen`
+- **Node.js 22+** and **pnpm**
+- **Rust stable** (`cargo` / `rustc`)
+- **Tauri v2 system dependencies** (Xcode Command Line Tools on macOS; WebKitGTK / GTK dev libraries on Linux)
+- **macOS + Xcode 16+ + `xcodegen`** (only if building the unsigned iOS `.ipa`)
 
-### 桌面端开发与构建
+### Desktop Workbench (Tauri v2 + React 19)
 
 ```bash
-# 安装前端依赖
 pnpm install
-
-# 前端类型检查与生产打包
 pnpm typecheck
 pnpm build
 
-# 启动本地 Tauri 开发窗口
+# Start local desktop development window
 pnpm tauri dev
 
-# 构建桌面端发布包
+# Build release bundle
 pnpm tauri build
 ```
 
-### Rust 微内核与子 Crate 校验
+### Rust Microkernel, Mesh Crates & Headless `keel-server`
 
 ```bash
-# 检查桌面微内核与可执行目标
+# Check and test desktop microkernel
 cargo check --manifest-path src-tauri/Cargo.toml --bins --lib
-
-# 运行核心单元测试
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-# 构建与测试无头 SuperNode 与底层 Mesh / Sync 库
+# Build headless Linux SuperNode binary
+cargo build --release --manifest-path crates/keel-server/Cargo.toml --bin keel-server
+
+# Run Mesh, Sync, and Server crate test suites
 cargo test --manifest-path crates/keel-mesh/Cargo.toml
 cargo test --manifest-path crates/keel-sync/Cargo.toml
 cargo test --manifest-path crates/keel-server/Cargo.toml
 ```
 
-### 官网与自托管账号门户（可选）
+### Native iOS Companion (Unsigned Sideload `.ipa`)
+
+```bash
+# Generates KeelMobile.xcodeproj via xcodegen, compiles unsigned arm64 Release .ipa,
+# and automatically enforces apps/ios/scripts/verify-sideload-compliance.sh
+./apps/ios/scripts/build-unsigned-ipa.sh
+```
+
+### Self-Hosted Web Portal (Optional)
 
 ```bash
 pnpm --dir apps/web install
 pnpm --dir apps/web build
 ```
 
-### 仓库结构概览
+---
+
+## Repository Layout
 
 ```text
 keel/
-├── src/                      # React 19 + TypeScript 桌面前端工作台
-├── src-tauri/                # Tauri v2 + Rust 本地微内核（ACP、MCP Hub、Worktree、安全与存储）
+├── src/                      # React 19 + TypeScript desktop workbench UI
+├── src-tauri/                # Tauri v2 + Rust microkernel (ACP, MCP Hub, Worktree, Sandbox, SQLite)
 ├── crates/
-│   ├── keel-mesh/            # L3 个人零信任 Mesh 网络与 PKI（纯 Rust）
-│   ├── keel-sync/            # 本地优先会话同步、Shadow WIP、租约与状态重构
-│   ├── keel-server/          # Tier-2 无头 Linux SuperNode（零 GUI / 零 OpenSSL）
-│   └── keel-mobile-ffi/      # 面向移动端的 UniFFI Rust 核心绑定
+│   ├── keel-mesh/            # Pure-Rust zero-privilege personal mesh, PKI & ALPN transport
+│   ├── keel-sync/            # Local-first event sync, leases & ContextRehydrationPack
+│   ├── keel-server/          # Headless Tier-2 Linux SuperNode (zero GUI, zero OpenSSL)
+│   └── keel-mobile-ffi/      # Optional UniFFI Rust bindings (unused by the pure-SwiftUI iOS sideload app)
 ├── apps/
-│   ├── ios/                  # 原生 SwiftUI iOS 伴侣端与无签名侧载构建脚本
-│   └── web/                  # 官网落地页与自托管账号门户前端
-├── deploy/                   # Linux SuperNode（systemd / Docker / Caddy / iroh-relay）部署模板
-├── docs/                     # 架构、协议与工作流设计文档
-└── scripts/                  # 自动化校验、测试与发版辅助脚本
+│   ├── ios/                  # Pure SwiftUI + CryptoKit iOS companion & sideload build scripts
+│   └── web/                  # Project landing page & self-hosted account portal
+├── deploy/                   # Linux SuperNode deployment templates (systemd, Docker, Caddy, iroh-relay)
+├── docs/                     # Architecture, mesh protocol & supervisor workflow specifications
+└── scripts/                  # Server installer, verification & release tooling
 ```
 
 ---
 
-## Self-Host 安全与防火墙模型
+## Security and Privacy
 
-Keel 遵循 **Self-Host 优先与本地真理** 原则：
-
-1. **零中心云端数据托管**：Keel 官方不运营集中式云端存储或中转服务器；你的代码、会话、记忆与凭据默认仅保存在本机。外网访问、多端同步与远端 Bot 均运行在你自主掌控的 `keel-server` 实例上。
-2. **端到端加密与最小权限边界**：
-   - 节点认证基于本地生成的 `MeshRootKey` 与 `Ed25519` 证书链，同步信箱与移动链路载荷采用 `XChaCha20-Poly1305` 端到端加密。
-   - `SuperNode` 永不持有 `MeshRootKey`、`Admin` 或桌面控制权限；工作站默认拒绝来自 `SuperNode` 的入站命令执行与非白名单端口转发。
-   - `keel-server` 内部运维 HTTP API 严格绑定 `127.0.0.1:8790`（仅回环访问），禁止直接暴露至公网。
-3. **仓库防火墙与染色隔离（`firewall: true`）**：
-   - 对标记为防火墙隔离的本地仓库，微内核在底层硬拦截所有远端节点执行、远端 Bot 派发与跨项目记忆写入。
-   - 外部扩展触发的事项与对话轮次启用卡片级与轮次级染色保护（`firewall_tainted`），且委派子线程持久继承，防止外部不受信任信息污染敏感上下文。
-4. **凭据脱敏与高危拦截**：
-   - 密钥托管于操作系统原生钥匙串；审计日志、错误输出与记忆过滤层内置常见 API Key、Token 与私钥头自动脱敏。
-   - 即使在全自动权限模式下，高危破坏性命令仍会触发硬拦截并升级为人工审批。
+| Boundary | Enforcement |
+|---|---|
+| **Telemetry & Custody** | Zero default telemetry and zero official cloud custody; local data stays in `~/.keel/`, optional relay runs solely on your own `keel-server`. |
+| **Repository Firewall** | Five-layer `firewall: true` isolation blocks remote node/bot dispatch, cross-project memory read-write, cross-project rehydration, and mobile host-path exposure; `firewall_tainted` isolates untrusted extension turns and sub-threads. |
+| **SuperNode Privilege Ceiling** | Protocol invariants bar `keel-server` from holding `MeshRootKey`, `Admin`, or desktop-control scopes; ops API binds loopback-only (`127.0.0.1:8790`), separated from the optional Account/Mobile Gateway (`127.0.0.1:8791`). |
+| **Secrets, Commands & Privacy** | Credentials live in the OS native Keyring; logs and outputs redact API keys, tokens, and PEM headers; destructive shell commands are hard-blocked; macOS TCC media/privacy directories are denied across watchers, search, sandboxes, and classifiers. |
 
 ---
 
-## 开源许可（MIT-NC）
+## License
 
-本项目采用 **MIT Non-Commercial License (MIT-NC)** 发布，完整条款见根目录 [LICENSE](./LICENSE)：
+Keel is licensed under the **[MIT Non-Commercial License (MIT-NC)](./LICENSE)**.
 
-- **免费允许**：个人使用、学习研究、学术用途及其他非商业场景下的使用、复制、修改、合并与分发（须保留原始版权声明与非商业许可声明）。
-- **商业用途需单独授权**：任何商业用途（包括但不限于商业产品/服务集成、SaaS 托管、付费分发或盈利性企业生产部署）均须事先获得版权方（`langchou`）的书面商业授权。
+- **Free for Non-Commercial Use**: Personal, educational, academic research, and other non-commercial use, modification, and redistribution are free of charge, provided the original copyright and non-commercial restriction notices are retained.
+- **Commercial Licensing**: Any commercial use—including commercial products, paid services, hosted SaaS platforms, or profit-driven enterprise production deployment—requires a separate prior written commercial license from `langchou` via [github.com/langchou/keel](https://github.com/langchou/keel).
+
+See [`CHANGELOG.md`](./CHANGELOG.md) for full release history.

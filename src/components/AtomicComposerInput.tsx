@@ -15,12 +15,15 @@ import {
   extractSafeClipboardPlainText,
   findNextAtomicChip,
   findPreviousAtomicChip,
+  getAtomicChipCanonicalToken,
+  getAtomicChipCategory,
   getAtomicChipImageIndex,
   getCanonicalOffsetForDomPoint,
   IMG_CHIP_ATTR,
   isAtomicChipNode,
   isFormattingInputType,
   isSentinelBrNode,
+  MENTION_CHIP_ATTR,
   parseComposerSegments,
   renderComposerDom,
   resolveDomPointFromCanonicalOffset,
@@ -30,6 +33,9 @@ import {
   type ComposerSelection,
   type DomSelectionPoints,
   type ImageChipMeta,
+  type MentionChipCategory,
+  type MentionChipMeta,
+  type MentionChipParseOptions,
 } from '../lib/composerDocument';
 import {
   applyImagePlaceholderOps,
@@ -81,6 +87,12 @@ export interface AtomicComposerInputHandle {
 export interface AtomicComposerInputProps {
   value: string;
   attachments?: readonly PromptAttachment[];
+  /** Known lowercase Bot / Swarm worker handles (without `@`) rendered as atomic `@bot` chips. */
+  knownBotHandles?: ReadonlySet<string>;
+  /** Optional rich chip metadata (label, tooltip, token estimate, monogram seed). */
+  mentionMetaByToken?: ReadonlyMap<string, MentionChipMeta>;
+  /** Optional click callback for interactive chips (e.g. click `@file` or `@todo` chip). */
+  onMentionChipClick?: (category: MentionChipCategory, rawToken: string) => void;
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
@@ -197,6 +209,9 @@ export const AtomicComposerInput = forwardRef<
   {
     value,
     attachments = EMPTY_ATTACHMENTS,
+    knownBotHandles,
+    mentionMetaByToken,
+    onMentionChipClick,
     disabled = false,
     placeholder = '',
     ariaLabel = '对话输入框',
@@ -267,6 +282,19 @@ export const AtomicComposerInput = forwardRef<
   const imageMetaByIndexRef = useRef<ReadonlyMap<number, ImageChipMeta>>(imageMetaByIndex);
   imageMetaByIndexRef.current = imageMetaByIndex;
 
+  const mentionParseOpts = useMemo<MentionChipParseOptions>(
+    () => ({
+      enableMentions: true,
+      knownBotHandles,
+      mentionMetaByToken,
+    }),
+    [knownBotHandles, mentionMetaByToken],
+  );
+  const mentionParseOptsRef = useRef<MentionChipParseOptions>(mentionParseOpts);
+  mentionParseOptsRef.current = mentionParseOpts;
+  const onMentionChipClickRef = useRef(onMentionChipClick);
+  onMentionChipClickRef.current = onMentionChipClick;
+
   // Reset IME composition state on unmount (e.g. when AskQuestionsCard docks mid-composition)
   useEffect(() => {
     return () => {
@@ -335,7 +363,7 @@ export const AtomicComposerInput = forwardRef<
     el.classList.toggle('has-selected-chip', Boolean(currentVirtual));
 
     if (!hasAnyChipRef.current) return;
-    const chips = el.querySelectorAll<HTMLElement>(`[${IMG_CHIP_ATTR}]`);
+    const chips = el.querySelectorAll<HTMLElement>(`[${IMG_CHIP_ATTR}], [${MENTION_CHIP_ATTR}]`);
     if (chips.length === 0) {
       hasAnyChipRef.current = false;
       return;
@@ -343,7 +371,9 @@ export const AtomicComposerInput = forwardRef<
 
     if (currentVirtual) {
       for (let i = 0; i < chips.length; i += 1) {
-        chips[i].classList.toggle('is-selected', chips[i] === currentVirtual);
+        const active = chips[i] === currentVirtual;
+        chips[i].classList.toggle('is-selected', active);
+        chips[i].classList.toggle('is-chip-selected', active);
       }
       return;
     }
@@ -369,6 +399,7 @@ export const AtomicComposerInput = forwardRef<
         }
       }
       chip.classList.toggle('is-selected', highlighted);
+      chip.classList.toggle('is-chip-selected', highlighted);
     }
   }, []);
 
@@ -683,6 +714,7 @@ export const AtomicComposerInput = forwardRef<
         nextSelection?.end ?? nextSelection?.start ?? fallbackCaret,
         chipSet,
         'nearest',
+        mentionParseOptsRef.current,
       );
 
       lastSyncedValueRef.current = nextText;
@@ -697,6 +729,7 @@ export const AtomicComposerInput = forwardRef<
           nextText,
           chipSet,
           imageMetaByIndexRef.current,
+          mentionParseOptsRef.current,
         );
         updateChipSelectionVisuals();
         if (!opts?.skipFocus) {
@@ -745,7 +778,14 @@ export const AtomicComposerInput = forwardRef<
         : Math.max(rawStart, Math.min(serialized.length, selectionRef.current.end));
       const chipSet = getEffectiveChipIndices();
       const sel = snap.hasChip
-        ? clampSelectionOutsideChips(serialized, rawStart, rawEnd, chipSet, 'nearest')
+        ? clampSelectionOutsideChips(
+            serialized,
+            rawStart,
+            rawEnd,
+            chipSet,
+            'nearest',
+            mentionParseOptsRef.current,
+          )
         : { start: rawStart, end: rawEnd };
 
       const prevSynced = lastSyncedValueRef.current;
@@ -805,8 +845,7 @@ export const AtomicComposerInput = forwardRef<
     const el = editorRef.current;
     if (!el) return '';
     if (selectedChipElRef.current && el.contains(selectedChipElRef.current)) {
-      const idx = getAtomicChipImageIndex(selectedChipElRef.current);
-      return idx !== null ? formatImagePlaceholder(idx) : '';
+      return getAtomicChipCanonicalToken(selectedChipElRef.current);
     }
     const domPts = getActiveDomSelectionPoints(el);
     if (!domPts || domPts.collapsed) return '';
@@ -826,6 +865,7 @@ export const AtomicComposerInput = forwardRef<
         snap.end,
         replacement,
         chipSet,
+        mentionParseOptsRef.current,
       );
       applyProgrammaticValue(
         nextText,
@@ -840,10 +880,11 @@ export const AtomicComposerInput = forwardRef<
   /**
    * Shared atomic deletion for Backspace / Delete and macOS Cocoa `deleteContentBackward` /
    * `deleteContentForward` (`Ctrl+H`, `Ctrl+D`, Edit -> Delete).
-   * Returns `true` when an atomic chip (or chip-intersecting range) was deleted.
+   * Implements two-step highlight-then-delete for adjacent atomic chips (1st Backspace highlights
+   * `.is-chip-selected`, 2nd Backspace deletes atomically in 1 Undo step).
    */
   const tryDeleteAtomicChip = useCallback(
-    (direction: 'backward' | 'forward'): boolean => {
+    (direction: 'backward' | 'forward', opts?: { immediate?: boolean }): boolean => {
       const el = editorRef.current;
       if (!el) return false;
 
@@ -868,7 +909,7 @@ export const AtomicComposerInput = forwardRef<
       if (!range.collapsed) {
         if (!hasAnyChipRef.current) return false;
         let touchesChip = false;
-        const chips = el.querySelectorAll<HTMLElement>(`[${IMG_CHIP_ATTR}]`);
+        const chips = el.querySelectorAll<HTMLElement>(`[${IMG_CHIP_ATTR}], [${MENTION_CHIP_ATTR}]`);
         for (let i = 0; i < chips.length; i += 1) {
           try {
             if (range.intersectsNode(chips[i])) {
@@ -886,6 +927,8 @@ export const AtomicComposerInput = forwardRef<
           snap.start,
           snap.end,
           getEffectiveChipIndices(),
+          'nearest',
+          mentionParseOptsRef.current,
         );
         const nextText = `${snap.text.slice(0, clamped.start)}${snap.text.slice(clamped.end)}`;
         applyProgrammaticValue(
@@ -903,6 +946,12 @@ export const AtomicComposerInput = forwardRef<
       if (!adjacentChip) return false;
 
       const chipEl = adjacentChip as HTMLElement;
+      // Two-step highlight-then-delete on collapsed Backspace/Delete so users never accidentally delete chips
+      if (!opts?.immediate) {
+        selectChipVirtually(chipEl, { focus: true });
+        return true;
+      }
+
       const parent = chipEl.parentNode;
       const idx = parent ? getChildIndex(parent, chipEl) : -1;
       if (!parent || idx < 0) return false;
@@ -921,7 +970,7 @@ export const AtomicComposerInput = forwardRef<
       );
       return true;
     },
-    [applyProgrammaticValue, getEffectiveChipIndices, readLiveSnapshot],
+    [applyProgrammaticValue, getEffectiveChipIndices, readLiveSnapshot, selectChipVirtually],
   );
 
   // Sync external `value` updates (mount, controlled updates) without ever disrupting active IME
@@ -935,13 +984,13 @@ export const AtomicComposerInput = forwardRef<
       if (
         typeof document !== 'undefined' &&
         document.activeElement !== el &&
-        value.includes('[图片 #')
+        (value.includes('[图片 #') || value.includes('@'))
       ) {
         const chipSet = getEffectiveChipIndices();
-        const expectedChips = parseComposerSegments(value, chipSet).filter(
-          (s) => s.kind === 'imageChip',
+        const expectedChips = parseComposerSegments(value, chipSet, mentionParseOptsRef.current).filter(
+          (s) => s.kind !== 'text',
         ).length;
-        const renderedChips = el.querySelectorAll(`[${IMG_CHIP_ATTR}]`).length;
+        const renderedChips = el.querySelectorAll(`[${IMG_CHIP_ATTR}], [${MENTION_CHIP_ATTR}]`).length;
         if (expectedChips !== renderedChips) {
           domVersionRef.current += 1;
           lastResolvedDomSelRef.current = null;
@@ -950,6 +999,7 @@ export const AtomicComposerInput = forwardRef<
             value,
             chipSet,
             imageMetaByIndexRef.current,
+            mentionParseOptsRef.current,
           );
           updateChipSelectionVisuals();
         }
@@ -964,11 +1014,18 @@ export const AtomicComposerInput = forwardRef<
       selectionRef.current.end,
       chipSet,
       'nearest',
+      mentionParseOptsRef.current,
     );
     selectedChipElRef.current = null;
     domVersionRef.current += 1;
     lastResolvedDomSelRef.current = null;
-    hasAnyChipRef.current = renderComposerDom(el, value, chipSet, imageMetaByIndexRef.current);
+    hasAnyChipRef.current = renderComposerDom(
+      el,
+      value,
+      chipSet,
+      imageMetaByIndexRef.current,
+      mentionParseOptsRef.current,
+    );
     lastSyncedValueRef.current = value;
     selectionRef.current = clampedSel;
     updateChipSelectionVisuals();
@@ -980,6 +1037,7 @@ export const AtomicComposerInput = forwardRef<
     attachedImageIndices,
     getEffectiveChipIndices,
     ime,
+    mentionParseOpts,
     restoreDomSelection,
     updateChipSelectionVisuals,
     value,
@@ -1260,6 +1318,14 @@ export const AtomicComposerInput = forwardRef<
       if (e.button === 0 && !e.shiftKey) {
         // Atomic single-click selection: never allow caret inside the chip
         e.preventDefault();
+        if ((e.metaKey || e.ctrlKey) && onMentionChipClickRef.current) {
+          const cat = getAtomicChipCategory(chip);
+          const tok = getAtomicChipCanonicalToken(chip);
+          if (cat && cat !== 'image' && tok) {
+            onMentionChipClickRef.current(cat, tok);
+            return;
+          }
+        }
         selectChipVirtually(chip, { focus: true });
       }
     },
@@ -1305,7 +1371,7 @@ export const AtomicComposerInput = forwardRef<
             e.preventDefault();
             void ipc.writeClipboardText(selected).catch(() => {});
             if (lowerKey === 'x') {
-              tryDeleteAtomicChip('backward');
+              tryDeleteAtomicChip('backward', { immediate: true });
             }
             return;
           }
@@ -1597,6 +1663,8 @@ export const AtomicComposerInput = forwardRef<
         snap.start,
         snap.end,
         getEffectiveChipIndices(),
+        'nearest',
+        mentionParseOptsRef.current,
       );
       const nextText = `${snap.text.slice(0, clamped.start)}${snap.text.slice(clamped.end)}`;
       applyProgrammaticValue(

@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleAlert,
   CircleStop,
   Clock,
   Copy,
@@ -148,6 +147,67 @@ function ErrorGlyph({ kind }: { kind: AcpTurnErrorKind }) {
   }
 }
 
+export function isCancelledTurnError(error: AcpTurnError | null | undefined): boolean {
+  return error?.kind.type === 'cancelled';
+}
+
+export function getCancelledInlineLabel(error: AcpTurnError): string {
+  return error.partialSaved ? '已停止生成' : '已取消';
+}
+
+export function summarizeTurnErrorMessage(rawMessage: string, maxChars = 180): string {
+  const clean = rawMessage.replace(/\r\n?/g, '\n').trim();
+  if (!clean) return '';
+  const firstTwoLines = clean
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' ');
+  if (firstTwoLines.length <= maxChars) return firstTwoLines;
+  return `${firstTwoLines.slice(0, maxChars - 1)}…`;
+}
+
+export function isTurnErrorMessageTruncated(rawMessage: string, maxChars = 180): boolean {
+  const clean = rawMessage.replace(/\r\n?/g, '\n').trim();
+  if (!clean) return false;
+  const nonEmptyLines = clean
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (nonEmptyLines.length > 2) return true;
+  return nonEmptyLines.join(' ').length > maxChars;
+}
+
+export function extractRawTurnErrorDetail(error: AcpTurnError): string {
+  const parts: string[] = [];
+  const rawStderr = error.rawStderrTail?.trim();
+  if (rawStderr) {
+    parts.push(rawStderr);
+  }
+  if (error.kind.type === 'process_crashed') {
+    const tail = error.kind.stderrTail?.trim();
+    if (tail && !parts.includes(tail)) {
+      parts.push(tail);
+    }
+  } else if (error.kind.type === 'network' || error.kind.type === 'unknown') {
+    const detail = error.kind.detail?.trim();
+    if (detail && detail !== error.message?.trim() && !parts.includes(detail)) {
+      parts.push(detail);
+    }
+  }
+  // Preserve full raw message inside collapsible drawer ONLY when the 1-2 line summary actually truncated it
+  const fullMessage = (error.message ?? '').replace(/\r\n?/g, '\n').trim();
+  if (
+    fullMessage &&
+    isTurnErrorMessageTruncated(fullMessage) &&
+    !parts.includes(fullMessage)
+  ) {
+    parts.unshift(fullMessage);
+  }
+  return parts.join('\n\n');
+}
+
 /* ============================================================================
    TurnErrorBanner Component
    ============================================================================ */
@@ -267,15 +327,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
     });
   }, [fallbackEngines, engine]);
 
-  const stderrContent = useMemo(() => {
-    const raw = error.rawStderrTail?.trim();
-    if (raw) return raw;
-    if (error.kind.type === 'process_crashed') {
-      const tail = error.kind.stderrTail?.trim();
-      if (tail) return tail;
-    }
-    return '';
-  }, [error]);
+  const stderrContent = useMemo(() => extractRawTurnErrorDetail(error), [error]);
 
   const handleCopyStderr = useCallback(() => {
     if (!stderrContent) return;
@@ -304,6 +356,59 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
   const engineName = engine ? (ENGINE_META[engine]?.name ?? engine) : null;
   const showSwitchEngine = Boolean(onRetryWithEngine) && sortedFallbackEngines.length > 0;
   const hasStderr = stderrContent.length > 0;
+  const conciseMessage = useMemo(
+    () => summarizeTurnErrorMessage(error.message ?? ''),
+    [error.message],
+  );
+
+  // Manual stop (`cancelled`) must never pop an alarm TurnErrorBanner card:
+  // render a quiet 20px low-saturation inline micro-badge (`已停止生成` / `已取消`).
+  if (isCancelledTurnError(error)) {
+    const label = getCancelledInlineLabel(error);
+    return (
+      <div
+        className={[
+          'turn-cancelled-inline',
+          error.partialSaved ? 'mode-partial' : 'mode-empty',
+          className ?? '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        data-cancelled-badge="true"
+        data-cancelled-mode={error.partialSaved ? 'partial' : 'empty'}
+        role="status"
+        aria-live="polite"
+      >
+        <span className="turn-cancelled-pill">
+          <CircleStop size={11.5} strokeWidth={1.75} aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+        {onRetry && (
+          <button
+            type="button"
+            className="turn-cancelled-act"
+            disabled={retrying}
+            onClick={() => void onRetry()}
+            title="重新发送此轮"
+          >
+            <RotateCcw size={11} strokeWidth={1.75} />
+            <span>重试</span>
+          </button>
+        )}
+        {onDismiss && (
+          <button
+            type="button"
+            className="turn-cancelled-dismiss"
+            aria-label="关闭已停止提示"
+            title="关闭"
+            onClick={onDismiss}
+          >
+            <X size={11} strokeWidth={1.75} />
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <section
@@ -350,9 +455,9 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
         )}
       </div>
 
-      {/* Body & Contextual Diagnostic Hints */}
+      {/* Body & Contextual Diagnostic Hints (1-2 line summary; raw error collapsed by default) */}
       <div className="teb-body">
-        {error.message && <p className="teb-message">{error.message}</p>}
+        {conciseMessage && <p className="teb-message">{conciseMessage}</p>}
 
         {/* Contextual metadata strip */}
         {error.kind.type === 'rate_limit' && (
@@ -423,41 +528,37 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
           </div>
         )}
 
-        {(error.kind.type === 'network' || error.kind.type === 'unknown') && (
-          <div className="teb-context-row">
-            {error.kind.detail && error.kind.detail !== error.message && (
-              <span className="teb-metric-pill neutral mono">
-                <CircleAlert size={11.5} strokeWidth={1.7} />
-                <span>{error.kind.detail}</span>
-              </span>
-            )}
-            {error.suggestedAction && (
+        {(error.kind.type === 'network' || error.kind.type === 'unknown') &&
+          error.suggestedAction && (
+            <div className="teb-context-row">
               <span className="teb-hint-text">{error.suggestedAction}</span>
-            )}
-          </div>
-        )}
+            </div>
+          )}
 
-        {/* Collapsible stderr diagnostic drawer */}
+        {/* Collapsible raw error / stderr diagnostic drawer (collapsed by default) */}
         {hasStderr && (
           <div className="teb-stderr-wrap">
             <button
               type="button"
               className={`teb-stderr-toggle ${stderrOpen ? 'open' : ''}`}
               aria-expanded={stderrOpen}
-              onClick={() => setStderrOpen((prev) => !prev)}
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+                setStderrOpen((prev) => !prev);
+              }}
             >
               <ChevronRight size={12} strokeWidth={1.7} className="teb-stderr-chev" />
-              <span>{stderrOpen ? '收起 stderr 诊断日志' : '展开 stderr 诊断日志'}</span>
+              <span>{stderrOpen ? '收起原始错误' : '查看原始错误'}</span>
             </button>
             <CollapseRegion open={stderrOpen}>
               <div className="teb-stderr-box">
                 <div className="teb-stderr-bar">
-                  <span className="teb-stderr-label mono">stderr</span>
+                  <span className="teb-stderr-label mono">raw error</span>
                   <button
                     type="button"
                     className="teb-stderr-copy"
                     onClick={handleCopyStderr}
-                    title="复制诊断日志"
+                    title="复制原始错误"
                   >
                     {copiedStderr ? (
                       <>
@@ -592,12 +693,11 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
             </>
           )}
 
-          {/* Crash / Idle Timeout / Network / Unknown / Cancelled primary action */}
+          {/* Crash / Idle Timeout / Network / Unknown primary action */}
           {(error.kind.type === 'process_crashed' ||
             error.kind.type === 'idle_timeout' ||
             error.kind.type === 'network' ||
-            error.kind.type === 'unknown' ||
-            error.kind.type === 'cancelled') &&
+            error.kind.type === 'unknown') &&
             onRetry && (
               <button
                 type="button"
@@ -610,13 +710,7 @@ export const TurnErrorBanner = React.memo(function TurnErrorBanner({
                 ) : (
                   <RotateCcw size={13} strokeWidth={1.7} />
                 )}
-                <span>
-                  {retrying
-                    ? '正在续跑…'
-                    : error.kind.type === 'cancelled'
-                    ? '重新发送'
-                    : '续跑重试'}
-                </span>
+                <span>{retrying ? '正在续跑…' : '续跑重试'}</span>
               </button>
             )}
         </div>

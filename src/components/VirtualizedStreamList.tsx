@@ -1,6 +1,8 @@
 import React, {
+  createContext,
   forwardRef,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -32,10 +34,11 @@ import {
   shouldRemeasureRow,
 } from '../lib/virtualStreamLayout';
 import { CollapseRegion } from './motion/CollapseRegion';
+import { SelectionCiteToolbar } from './SelectionCiteToolbar';
 import '../styles/resilience-perf-orca.css';
 
 /* ============================================================================
-   Constants
+   Constants & External Follow-Lock Store (Zero Top-Level Re-renders on Scroll)
    ============================================================================ */
 
 export const DEFAULT_VIRTUALIZE_THRESHOLD = 40;
@@ -44,6 +47,391 @@ export const DEFAULT_ESTIMATED_ITEM_HEIGHT = 164;
 export const DEFAULT_ROW_GAP = 24;
 export const DEFAULT_NEAR_BOTTOM_THRESHOLD = 96;
 export const DEFAULT_TOOL_LOG_VISIBLE_COUNT = 12;
+export const NEW_TURN_TOP_ANCHOR_OFFSET_PX = 24;
+
+export const SMOOTH_SCROLL_GUARD_MS = 1200;
+
+export interface ExternalFollowLockState {
+  pinned: boolean;
+  /** True while a `VirtualizedStreamList` owns the scroll listener on this container. */
+  hasScrollController: boolean;
+  /** Target scrollTop of an active smooth programmatic scroll (`null` when idle). */
+  smoothTargetTop: number | null;
+  /** True when the active smooth scroll is targeting the bottom (dynamic scrollHeight allowed). */
+  smoothToBottom: boolean;
+  /** Direction of active smooth scroll (`1` downward, `-1` upward, `0` idle). */
+  smoothDirection: -1 | 0 | 1;
+  /** Deadline timestamp after which an unfinished smooth scroll guard expires. */
+  smoothUntilMs: number;
+  /** Last observed scrollTop during programmatic tracking (for detecting counter-scroll). */
+  lastObservedTop: number;
+  /** Last instant (non-smooth) programmatic scrollTop written directly. */
+  lastInstantTop: number;
+  topAnchorKey: string | null;
+  topAnchorTargetTop: number;
+  /** Grace deadline (ms) preventing followSignal from clearing a freshly armed top-anchor before LiveStreamView mounts. */
+  topAnchorGraceUntilMs: number;
+  /** Active height of `.vsl-growth-spacer` in px (`0` when inactive). */
+  growthSpacerPx: number;
+}
+
+const externalFollowLocks = new WeakMap<HTMLElement, ExternalFollowLockState>();
+
+export function getExternalFollowLock(el: HTMLElement | null): ExternalFollowLockState | null {
+  if (!el) return null;
+  let state = externalFollowLocks.get(el);
+  if (!state) {
+    state = {
+      pinned: true,
+      hasScrollController: false,
+      smoothTargetTop: null,
+      smoothToBottom: false,
+      smoothDirection: 0,
+      smoothUntilMs: 0,
+      lastObservedTop: -1,
+      lastInstantTop: -1,
+      topAnchorKey: null,
+      topAnchorTargetTop: 0,
+      topAnchorGraceUntilMs: 0,
+      growthSpacerPx: 0,
+    };
+    externalFollowLocks.set(el, state);
+  }
+  return state;
+}
+
+export function isExternalFollowPinned(el: HTMLElement | null): boolean {
+  const state = getExternalFollowLock(el);
+  return state ? state.pinned : true;
+}
+
+export function setExternalFollowPinned(el: HTMLElement | null, pinned: boolean): void {
+  const state = getExternalFollowLock(el);
+  if (!state) return;
+  state.pinned = pinned;
+  if (!pinned) {
+    state.smoothTargetTop = null;
+    state.smoothToBottom = false;
+    state.smoothDirection = 0;
+    state.smoothUntilMs = 0;
+    state.lastInstantTop = -1;
+    state.topAnchorKey = null;
+    state.topAnchorTargetTop = 0;
+    state.topAnchorGraceUntilMs = 0;
+    if (el && typeof el.scrollTop === 'number') {
+      state.lastObservedTop = Math.max(state.lastObservedTop, el.scrollTop);
+    }
+  }
+}
+
+export function beginSmoothProgrammaticScroll(
+  state: ExternalFollowLockState,
+  currentScrollTop: number,
+  targetTop: number,
+  nowMs = Date.now(),
+  toBottom = false,
+): void {
+  state.pinned = true;
+  state.lastInstantTop = -1;
+  state.lastObservedTop = currentScrollTop;
+  state.smoothToBottom = toBottom;
+  if (Math.abs(targetTop - currentScrollTop) <= 2) {
+    state.smoothTargetTop = null;
+    state.smoothToBottom = false;
+    state.smoothDirection = 0;
+    state.smoothUntilMs = 0;
+    state.lastInstantTop = targetTop;
+    return;
+  }
+  state.smoothTargetTop = targetTop;
+  state.smoothDirection = targetTop > currentScrollTop ? 1 : -1;
+  state.smoothUntilMs = nowMs + SMOOTH_SCROLL_GUARD_MS;
+}
+
+/**
+ * Pure directional evaluator for `scroll` events against the external follow-lock:
+ * - Never mistakes intermediate frames of a downward smooth scroll (`smoothDirection === 1`)
+ *   for user upward counter-scrolling.
+ * - For smooth bottom scrolls (`smoothToBottom`), tolerates dynamic row height growth mid-flight
+ *   so passing the stale pre-measurement `maxTop` never triggers a spurious unstick.
+ * - Immediately unsticks if the user reverses direction (`nextTop < lastObservedTop - 4`)
+ *   or scrolls above an instant-pinned scrollTop.
+ * - Deducts `growthSpacerPx` from scrollHeight when checking bottom proximity.
+ */
+export function evaluateScrollFollowState(params: {
+  lock: ExternalFollowLockState;
+  nextTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  nearBottomThreshold: number;
+  nowMs?: number;
+}): 'keep_pinned' | 'arrived_pinned' | 'unstick' {
+  const { lock, nextTop, scrollHeight, clientHeight, nearBottomThreshold } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const wasPinned = lock.pinned;
+  const prevObservedTop = lock.lastObservedTop;
+  const effectiveScrollHeight = Math.max(0, scrollHeight - lock.growthSpacerPx);
+
+  if (lock.smoothTargetTop !== null) {
+    const distToBottom = effectiveScrollHeight - nextTop - clientHeight;
+    const arrived = lock.smoothToBottom
+      ? distToBottom <= nearBottomThreshold
+      : Math.abs(nextTop - lock.smoothTargetTop) <= 4;
+    if (arrived) {
+      lock.smoothTargetTop = null;
+      lock.smoothToBottom = false;
+      lock.smoothDirection = 0;
+      lock.smoothUntilMs = 0;
+      lock.lastInstantTop = nextTop;
+      lock.lastObservedTop = nextTop;
+      lock.pinned = true;
+      return 'arrived_pinned';
+    }
+    if (nowMs <= lock.smoothUntilMs) {
+      if (lock.smoothDirection === 1) {
+        if (lock.lastObservedTop >= 0 && nextTop < lock.lastObservedTop - 4) {
+          lock.smoothTargetTop = null;
+          lock.smoothToBottom = false;
+          lock.smoothDirection = 0;
+          lock.smoothUntilMs = 0;
+          lock.lastInstantTop = -1;
+          lock.lastObservedTop = nextTop;
+          lock.topAnchorKey = null;
+          lock.topAnchorGraceUntilMs = 0;
+          lock.pinned = false;
+          return 'unstick';
+        }
+        lock.lastObservedTop = Math.max(lock.lastObservedTop, nextTop);
+        return 'keep_pinned';
+      }
+      if (lock.smoothDirection === -1) {
+        lock.lastObservedTop = nextTop;
+        return 'keep_pinned';
+      }
+    }
+    // Smooth scroll expired: clear guard and fall through to standard bottom check
+    lock.smoothTargetTop = null;
+    lock.smoothToBottom = false;
+    lock.smoothDirection = 0;
+    lock.smoothUntilMs = 0;
+  }
+
+  const actualMaxTop = Math.max(0, scrollHeight - clientHeight);
+  const pinnedBaseline = Math.max(lock.lastInstantTop, prevObservedTop);
+  if (lock.pinned && pinnedBaseline >= 0) {
+    const expectedTop = Math.min(pinnedBaseline, actualMaxTop);
+    if (nextTop < expectedTop - 4) {
+      lock.lastInstantTop = -1;
+      lock.lastObservedTop = nextTop;
+      lock.topAnchorKey = null;
+      lock.topAnchorGraceUntilMs = 0;
+      lock.pinned = false;
+      return 'unstick';
+    }
+    if (lock.lastInstantTop > actualMaxTop) {
+      lock.lastInstantTop = nextTop;
+    }
+  }
+
+  lock.lastObservedTop = nextTop;
+
+  if (lock.topAnchorKey && lock.pinned) {
+    return 'keep_pinned';
+  }
+
+  const dist = effectiveScrollHeight - nextTop - clientHeight;
+  if (dist <= nearBottomThreshold) {
+    // Only re-pin when already pinned OR the user actively scrolled downward toward the bottom.
+    // Prevents upward wheel flicks, continuous upward scrollbar drags, or post-unstick spacer
+    // shrink clamps inside `nearBottomThreshold` from snapping back to `pinned = true`.
+    if (wasPinned || (prevObservedTop >= 0 && nextTop > prevObservedTop)) {
+      lock.pinned = true;
+      return 'arrived_pinned';
+    }
+    lock.pinned = false;
+    return 'unstick';
+  }
+  lock.pinned = false;
+  return 'unstick';
+}
+
+export function recordProgrammaticScrollTop(el: HTMLElement | null, top: number): void {
+  const state = getExternalFollowLock(el);
+  if (!state) return;
+  state.smoothTargetTop = null;
+  state.smoothToBottom = false;
+  state.smoothDirection = 0;
+  state.smoothUntilMs = 0;
+  state.lastInstantTop = top;
+  state.lastObservedTop = top;
+}
+
+export function clearExternalGrowthSpacer(el: HTMLElement | null): void {
+  const state = getExternalFollowLock(el);
+  if (state) {
+    state.growthSpacerPx = 0;
+    state.topAnchorKey = null;
+    state.topAnchorTargetTop = 0;
+    state.topAnchorGraceUntilMs = 0;
+    if (!state.smoothToBottom) {
+      state.smoothTargetTop = null;
+      state.smoothDirection = 0;
+      state.smoothUntilMs = 0;
+    }
+  }
+  if (!el) return;
+  const spacer = el.querySelector<HTMLElement>('.vsl-growth-spacer');
+  if (spacer) {
+    spacer.style.height = '0px';
+    spacer.dataset.active = 'false';
+  }
+  if (state && state.pinned) {
+    const clampedTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (state.lastInstantTop > clampedTop) {
+      state.lastInstantTop = el.scrollTop;
+    }
+    if (state.lastObservedTop > clampedTop) {
+      state.lastObservedTop = el.scrollTop;
+    }
+  }
+}
+
+export function hasActiveTopAnchor(el: HTMLElement | null): boolean {
+  const state = getExternalFollowLock(el);
+  return Boolean(state?.topAnchorKey);
+}
+
+/* ============================================================================
+   Row Grouping Context (Zero-Prop-Churn Adjacent Bubble & Agent Head Control)
+   ============================================================================ */
+
+export const STREAM_ROW_FLAG_PREV_SAME_USER = 1 << 0;
+export const STREAM_ROW_FLAG_NEXT_SAME_USER = 1 << 1;
+export const STREAM_ROW_FLAG_OMIT_AGENT_HEAD = 1 << 2;
+export const STREAM_ROW_FLAG_MULTI_SEAT_GROUP = 1 << 3;
+
+const StreamRowMetaContext = createContext<number>(0);
+
+export function useStreamRowMeta(): number {
+  return useContext(StreamRowMetaContext);
+}
+
+/**
+ * Provides the active scroll container ref owned by an enclosing `<VirtualizedStreamList />`.
+ * Descendants like `<LiveStreamView />` check this context synchronously during render/effects
+ * to distinguish main-feed hosting from standalone mounts (e.g. `ChildThreadStagePanel`) without
+ * relying on `useLayoutEffect` ref-attachment ordering in React 19 production builds.
+ */
+const StreamScrollControllerContext = createContext<React.RefObject<HTMLElement | null> | null>(
+  null,
+);
+
+export function useStreamScrollControllerRef(): React.RefObject<HTMLElement | null> | null {
+  return useContext(StreamScrollControllerContext);
+}
+
+/**
+ * Compute compact per-row grouping bitmasks in O(N) so consecutive user bubbles tighten
+ * inner corners (`6px`) & gap (`4px`) and 1v1 single-engine/single-Bot replies omit
+ * redundant `.msg-agent-head` headers while preserving headers on engine switch or group chat.
+ */
+export function computeStreamRowGroupingFlags<T extends { id: string }>(
+  items: readonly T[],
+): number[] {
+  const len = items.length;
+  const flags = new Array<number>(len).fill(0);
+  if (len === 0) return flags;
+
+  // Detect multi-seat group chat: >=2 distinct named authors (e.g. `@chief` + `@prd`)
+  // or consecutive different seats with explicit author/badge metadata.
+  // A plain 1v1 engine switch (no distinct named authors) stays 1v1 so consecutive
+  // replies from the new engine still omit redundant headers.
+  const distinctNamedAuthors = new Set<string>();
+  let consecutiveDifferentNamedSeats = false;
+  let lastNamedSeatKey: string | null = null;
+  let sawUserBetween = true;
+
+  for (let i = 0; i < len; i += 1) {
+    const cur = items[i] as unknown as Partial<StreamItem>;
+    if (!cur || typeof cur.type !== 'string') continue;
+    if (cur.type === 'user') {
+      sawUserBetween = true;
+      continue;
+    }
+    if (cur.type === 'assistant') {
+      const authorNorm = (cur.author ?? '').trim();
+      const badgeNorm = (cur.badge ?? '').trim();
+      if (authorNorm) {
+        distinctNamedAuthors.add(authorNorm);
+      }
+      const hasSeatIdentity = Boolean(authorNorm || badgeNorm);
+      const seatKey = hasSeatIdentity ? `${cur.engine ?? ''}|${authorNorm}|${badgeNorm}` : null;
+      if (
+        !sawUserBetween &&
+        seatKey !== null &&
+        lastNamedSeatKey !== null &&
+        lastNamedSeatKey !== seatKey
+      ) {
+        consecutiveDifferentNamedSeats = true;
+      }
+      lastNamedSeatKey = seatKey;
+      sawUserBetween = false;
+    }
+  }
+
+  const isMultiSeatGroup = consecutiveDifferentNamedSeats || distinctNamedAuthors.size >= 2;
+
+  let prevAssistant: { engine?: string; author?: string; badge?: string } | null = null;
+
+  for (let i = 0; i < len; i += 1) {
+    const cur = items[i] as unknown as Partial<StreamItem>;
+    if (!cur || typeof cur.type !== 'string') continue;
+    let f = isMultiSeatGroup ? STREAM_ROW_FLAG_MULTI_SEAT_GROUP : 0;
+
+    if (cur.type === 'user') {
+      const prev = i > 0 ? (items[i - 1] as unknown as Partial<StreamItem>) : null;
+      const next = i + 1 < len ? (items[i + 1] as unknown as Partial<StreamItem>) : null;
+      if (prev?.type === 'user') {
+        f |= STREAM_ROW_FLAG_PREV_SAME_USER;
+      }
+      if (next?.type === 'user') {
+        f |= STREAM_ROW_FLAG_NEXT_SAME_USER;
+      }
+    } else if (cur.type === 'deliverable') {
+      // Deliverable card renders its own `Keel` header; reset prevAssistant so the next
+      // assistant turn displays its author head instead of visually merging under Keel.
+      prevAssistant = null;
+    } else if (cur.type === 'assistant') {
+      if (!isMultiSeatGroup && prevAssistant !== null) {
+        const sameEngine = (prevAssistant.engine ?? '') === (cur.engine ?? '');
+        const sameAuthor = (prevAssistant.author ?? '') === (cur.author ?? '');
+        const sameBadge = (prevAssistant.badge ?? '') === (cur.badge ?? '');
+        if (sameEngine && sameAuthor && sameBadge) {
+          f |= STREAM_ROW_FLAG_OMIT_AGENT_HEAD;
+        }
+      }
+      prevAssistant = {
+        engine: cur.engine,
+        author: cur.author,
+        badge: cur.badge,
+      };
+    }
+
+    flags[i] = f;
+  }
+
+  return flags;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.reducedMotion === 'true') {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  return false;
+}
 
 /* ============================================================================
    Types & Imperative Handle
@@ -157,6 +545,7 @@ export interface VirtualizedRowProps<T extends { id: string } = StreamItem> {
   virtualized: boolean;
   top?: number;
   measureEpoch?: number;
+  rowMetaFlags?: number;
   onMeasure?: (itemKey: string, index: number, height: number, immediate?: boolean) => void;
 }
 
@@ -168,6 +557,7 @@ function VirtualizedRowInner<T extends { id: string }>({
   virtualized,
   top,
   measureEpoch = 0,
+  rowMetaFlags = 0,
   onMeasure,
 }: VirtualizedRowProps<T>) {
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -238,15 +628,22 @@ function VirtualizedRowInner<T extends { id: string }>({
       }
     : undefined;
 
+  const prevSameUser = Boolean(rowMetaFlags & STREAM_ROW_FLAG_PREV_SAME_USER);
+  const nextSameUser = Boolean(rowMetaFlags & STREAM_ROW_FLAG_NEXT_SAME_USER);
+
   return (
     <div
       ref={rowRef}
       className={`vsl-row ${virtualized ? 'virtualized' : 'plain'}`}
       data-vsl-key={itemKey}
       data-vsl-index={index}
+      data-prev-same-user={prevSameUser ? 'true' : undefined}
+      data-next-same-user={nextSameUser ? 'true' : undefined}
       style={rowStyle}
     >
-      {renderItem(item, index)}
+      <StreamRowMetaContext.Provider value={rowMetaFlags}>
+        {renderItem(item, index)}
+      </StreamRowMetaContext.Provider>
     </div>
   );
 }
@@ -260,6 +657,7 @@ export const VirtualizedRow = React.memo(
     prev.virtualized === next.virtualized &&
     prev.top === next.top &&
     prev.measureEpoch === next.measureEpoch &&
+    prev.rowMetaFlags === next.rowMetaFlags &&
     Boolean(prev.onMeasure) === Boolean(next.onMeasure) &&
     prev.renderItem === next.renderItem,
 ) as <T extends { id: string } = StreamItem>(
@@ -299,6 +697,8 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
 ) {
   const internalScrollRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const footerWrapRef = useRef<HTMLDivElement | null>(null);
+  const growthSpacerRef = useRef<HTMLDivElement | null>(null);
 
   const heightCacheRef = useRef<Map<string, number>>(new Map());
   const pendingMeasureRafRef = useRef<number | null>(null);
@@ -308,6 +708,8 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
   const prevCacheScopeRef = useRef<string | undefined>(cacheScopeKey);
 
   const isNearBottomRef = useRef<boolean>(true);
+  const touchStartYRef = useRef<number | null>(null);
+  const topAnchorGraceTimerRef = useRef<number | null>(null);
   const onNearBottomChangeRef = useRef(onNearBottomChange);
   onNearBottomChangeRef.current = onNearBottomChange;
 
@@ -337,17 +739,60 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
   });
 
   const isVirtualized = items.length > virtualizeThreshold;
+  const isVirtualizedRef = useRef<boolean>(isVirtualized);
+  isVirtualizedRef.current = isVirtualized;
 
-  // Reset cached row heights cleanly when switching conversations (`cacheScopeKey`)
+  const rowGroupingFlags = useMemo(
+    () => computeStreamRowGroupingFlags(items),
+    [items],
+  );
+
+  // Reset cached row heights, growth spacer, and snapshot cleanly when switching conversations
   useLayoutEffect(() => {
     if (prevCacheScopeRef.current === cacheScopeKey) return;
     prevCacheScopeRef.current = cacheScopeKey;
     heightCacheRef.current.clear();
     pendingScrollAdjustRef.current = 0;
     pendingBottomFollowRef.current = false;
+    if (topAnchorGraceTimerRef.current !== null) {
+      window.clearTimeout(topAnchorGraceTimerRef.current);
+      topAnchorGraceTimerRef.current = null;
+    }
+    const scrollEl = scrollContainerRef ? scrollContainerRef.current : internalScrollRef.current;
+    clearExternalGrowthSpacer(scrollEl);
+    if (growthSpacerRef.current) {
+      growthSpacerRef.current.style.height = '0px';
+      growthSpacerRef.current.dataset.active = 'false';
+    }
+    const lock = getExternalFollowLock(scrollEl);
+    if (lock) {
+      lock.pinned = true;
+      lock.smoothTargetTop = null;
+      lock.smoothToBottom = false;
+      lock.smoothDirection = 0;
+      lock.smoothUntilMs = 0;
+      lock.lastObservedTop = -1;
+      lock.lastInstantTop = -1;
+      lock.topAnchorKey = null;
+      lock.topAnchorTargetTop = 0;
+      lock.topAnchorGraceUntilMs = 0;
+      lock.growthSpacerPx = 0;
+    }
+    isNearBottomRef.current = true;
+    prevSnapshotRef.current = {
+      count: items.length,
+      firstKey: items.length > 0 ? (getItemKey ? getItemKey(items[0], 0) : items[0].id) : null,
+      lastKey:
+        items.length > 0
+          ? getItemKey
+            ? getItemKey(items[items.length - 1], items.length - 1)
+            : items[items.length - 1].id
+          : null,
+      scrollHeight: scrollEl?.scrollHeight ?? 0,
+    };
     setMeasureEpoch((e) => e + 1);
     setMeasureVersion((v) => v + 1);
-  }, [cacheScopeKey]);
+  }, [cacheScopeKey, scrollContainerRef, items, getItemKey]);
 
   const resolveKey = useCallback(
     (item: T, idx: number) => (getItemKey ? getItemKey(item, idx) : item.id),
@@ -357,6 +802,31 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
   const getScrollElement = useCallback((): HTMLDivElement | null => {
     return scrollContainerRef ? scrollContainerRef.current : internalScrollRef.current;
   }, [scrollContainerRef]);
+
+  const setGrowthSpacerPx = useCallback(
+    (px: number) => {
+      const safePx = Math.max(0, Math.ceil(px));
+      const spacer = growthSpacerRef.current;
+      if (spacer) {
+        spacer.style.height = `${safePx}px`;
+        spacer.dataset.active = safePx > 0 ? 'true' : 'false';
+      }
+      const lock = getExternalFollowLock(getScrollElement());
+      if (lock) {
+        lock.growthSpacerPx = safePx;
+      }
+    },
+    [getScrollElement],
+  );
+
+  const clearGrowthSpacer = useCallback(() => {
+    if (topAnchorGraceTimerRef.current !== null) {
+      window.clearTimeout(topAnchorGraceTimerRef.current);
+      topAnchorGraceTimerRef.current = null;
+    }
+    setGrowthSpacerPx(0);
+    clearExternalGrowthSpacer(getScrollElement());
+  }, [getScrollElement, setGrowthSpacerPx]);
 
   const computeTrackOffsetTop = useCallback((scrollEl: HTMLDivElement): number => {
     const trackEl = trackRef.current;
@@ -369,18 +839,41 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
   const checkNearBottom = useCallback(
     (scrollEl: HTMLDivElement | null): boolean => {
       if (!scrollEl) return true;
-      const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      const lock = getExternalFollowLock(scrollEl);
+      const spacerPx = lock?.growthSpacerPx ?? growthSpacerRef.current?.offsetHeight ?? 0;
+      const effectiveScrollHeight = Math.max(0, scrollEl.scrollHeight - spacerPx);
+      const dist = effectiveScrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
       return dist <= nearBottomThreshold;
     },
     [nearBottomThreshold],
   );
 
-  const updateNearBottom = useCallback((nextNear: boolean) => {
-    if (isNearBottomRef.current !== nextNear) {
-      isNearBottomRef.current = nextNear;
-      onNearBottomChangeRef.current?.(nextNear);
+  const updateNearBottom = useCallback(
+    (nextNear: boolean) => {
+      const scrollEl = getScrollElement();
+      setExternalFollowPinned(scrollEl, nextNear);
+      if (isNearBottomRef.current !== nextNear) {
+        isNearBottomRef.current = nextNear;
+        onNearBottomChangeRef.current?.(nextNear);
+      }
+    },
+    [getScrollElement],
+  );
+
+  const unstickFollowImmediately = useCallback(() => {
+    const scrollEl = getScrollElement();
+    const preTop = scrollEl?.scrollTop ?? -1;
+    setExternalFollowPinned(scrollEl, false);
+    clearGrowthSpacer();
+    const lock = getExternalFollowLock(scrollEl);
+    if (lock && preTop >= 0) {
+      lock.lastObservedTop = Math.max(lock.lastObservedTop, preTop);
     }
-  }, []);
+    if (isNearBottomRef.current) {
+      isNearBottomRef.current = false;
+      onNearBottomChangeRef.current?.(false);
+    }
+  }, [getScrollElement, clearGrowthSpacer]);
 
   // Build prefix offset table for O(log N) viewport slicing
   const { offsets, totalHeight, keys } = useMemo(() => {
@@ -483,11 +976,15 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
     [autoFollow, estimatedItemHeight, isVirtualized, rowGap],
   );
 
-  // Cancel any pending rAF on unmount
+  // Cancel any pending rAF / grace timer on unmount
   useEffect(() => {
     return () => {
       if (pendingMeasureRafRef.current !== null) {
         window.cancelAnimationFrame(pendingMeasureRafRef.current);
+      }
+      if (topAnchorGraceTimerRef.current !== null) {
+        window.clearTimeout(topAnchorGraceTimerRef.current);
+        topAnchorGraceTimerRef.current = null;
       }
     };
   }, []);
@@ -503,17 +1000,56 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
     if (!scrollEl) return;
     if (delta !== 0 && !isNearBottomRef.current) {
       scrollEl.scrollTop += delta;
-    } else if (followBottom && isNearBottomRef.current) {
+    } else if (followBottom && isNearBottomRef.current && !hasActiveTopAnchor(scrollEl)) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
+      recordProgrammaticScrollTop(scrollEl, scrollEl.scrollTop);
     }
   }, [measureVersion, getScrollElement]);
 
-  // Observe scroll container scroll + resize (including width changes that invalidate wrapped row heights)
+  // Observe scroll container scroll + immediate upward-scroll unstick (0 top-level re-renders!)
+  // Runs in `useEffect` (guaranteed after React 19 `safelyAttachRef` on parent `scrollContainerRef`).
   useEffect(() => {
     const scrollEl = getScrollElement();
     if (!scrollEl) return undefined;
 
+    const controllerLock = getExternalFollowLock(scrollEl);
+    if (controllerLock) {
+      controllerLock.hasScrollController = true;
+    }
+    if (prevSnapshotRef.current.scrollHeight === 0) {
+      prevSnapshotRef.current.scrollHeight = scrollEl.scrollHeight;
+    }
+
     let rafId: number | null = null;
+
+    // Synchronous O(1) lock sync so `LiveStreamView` and `VirtualizedStreamList` share exact
+    // zero-lag pin state even when the user scrolls back to bottom on the final scroll event.
+    const syncFollowLockNow = () => {
+      const lock = getExternalFollowLock(scrollEl);
+      if (!lock) return;
+      const result = evaluateScrollFollowState({
+        lock,
+        nextTop: scrollEl.scrollTop,
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+        nearBottomThreshold,
+      });
+      if (result === 'unstick') {
+        if (lock.growthSpacerPx > 0 || lock.topAnchorKey) {
+          clearGrowthSpacer();
+        }
+        if (isNearBottomRef.current) {
+          isNearBottomRef.current = false;
+          onNearBottomChangeRef.current?.(false);
+        }
+      } else if (result === 'arrived_pinned' || result === 'keep_pinned') {
+        if (!isNearBottomRef.current) {
+          isNearBottomRef.current = true;
+          onNearBottomChangeRef.current?.(true);
+        }
+      }
+    };
+
     const syncViewport = () => {
       const nextTop = scrollEl.scrollTop;
       const nextHeight = scrollEl.clientHeight || 760;
@@ -531,7 +1067,16 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
         }
       }
 
-      updateNearBottom(checkNearBottom(scrollEl));
+      // Only trigger viewport React state updates when actually virtualized so non-virtualized
+      // scrolling causes zero VirtualizedStreamList and zero App.tsx re-renders!
+      if (!isVirtualizedRef.current) {
+        viewportRef.current = {
+          scrollTop: nextTop,
+          height: nextHeight,
+          trackOffsetTop: nextOffset,
+        };
+        return;
+      }
 
       setViewport((prev) => {
         if (
@@ -546,6 +1091,7 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
     };
 
     const scheduleSync = () => {
+      syncFollowLockNow();
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
@@ -553,8 +1099,48 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
       });
     };
 
+    const handleWheel = (ev: WheelEvent) => {
+      if (ev.deltaY < 0) {
+        if (scrollEl.scrollHeight <= scrollEl.clientHeight && scrollEl.scrollTop <= 0) {
+          return;
+        }
+        unstickFollowImmediately();
+      }
+    };
+
+    const handleTouchStart = (ev: TouchEvent) => {
+      touchStartYRef.current = ev.touches[0]?.clientY ?? null;
+    };
+
+    const handleTouchMove = (ev: TouchEvent) => {
+      const startY = touchStartYRef.current;
+      const curY = ev.touches[0]?.clientY;
+      if (startY !== null && typeof curY === 'number' && curY - startY > 4) {
+        unstickFollowImmediately();
+      }
+    };
+
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'PageUp' && ev.key !== 'Home') return;
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      unstickFollowImmediately();
+    };
+
+    syncFollowLockNow();
     syncViewport();
     scrollEl.addEventListener('scroll', scheduleSync, { passive: true });
+    scrollEl.addEventListener('wheel', handleWheel, { passive: true });
+    scrollEl.addEventListener('touchstart', handleTouchStart, { passive: true });
+    scrollEl.addEventListener('touchmove', handleTouchMove, { passive: true });
+    window.addEventListener('keydown', handleKeyDown);
 
     const ro =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
@@ -564,18 +1150,33 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
     }
 
     return () => {
+      if (controllerLock) {
+        controllerLock.hasScrollController = false;
+      }
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       scrollEl.removeEventListener('scroll', scheduleSync);
+      scrollEl.removeEventListener('wheel', handleWheel);
+      scrollEl.removeEventListener('touchstart', handleTouchStart);
+      scrollEl.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('keydown', handleKeyDown);
       ro?.disconnect();
     };
-  }, [getScrollElement, computeTrackOffsetTop, checkNearBottom, updateNearBottom]);
+  }, [
+    getScrollElement,
+    computeTrackOffsetTop,
+    nearBottomThreshold,
+    unstickFollowImmediately,
+    clearGrowthSpacer,
+  ]);
 
-  // Preserve exact scroll anchor on prepended older pages & sticky-follow on appended tail items
+  // Preserve exact scroll anchor on prepended older pages, top-anchor new user turns (24px offset),
+  // and sticky-follow on appended assistant tail items.
   useLayoutEffect(() => {
     const scrollEl = getScrollElement();
     const prev = prevSnapshotRef.current;
     const curFirstKey = keys[0] ?? null;
     const curLastKey = keys.length > 0 ? keys[keys.length - 1] : null;
+    const lastItem = items.length > 0 ? (items[items.length - 1] as unknown as Partial<StreamItem>) : null;
 
     if (scrollEl) {
       const prevFirstKey = prev.firstKey;
@@ -606,7 +1207,68 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
           curLastKey !== prev.lastKey;
 
         if (autoFollow && appended && isNearBottomRef.current) {
-          scrollEl.scrollTop = scrollEl.scrollHeight;
+          if (lastItem?.type === 'user' && prev.count > 0) {
+            // Smoothly top-anchor newly sent user turn at 24px viewport offset with bottom growth room
+            const lastIdx = items.length - 1;
+            const lastRowEl = trackRef.current?.querySelector<HTMLElement>(
+              `[data-vsl-index="${lastIdx}"]`,
+            );
+            const scrollRect = scrollEl.getBoundingClientRect();
+            const rowTop = lastRowEl
+              ? lastRowEl.getBoundingClientRect().top - scrollRect.top + scrollEl.scrollTop
+              : computeTrackOffsetTop(scrollEl) + (offsets[lastIdx] ?? 0);
+            const rowHeight = lastRowEl?.getBoundingClientRect().height ?? 64;
+            const footerHeight = footerWrapRef.current?.getBoundingClientRect().height ?? 0;
+            const vh = scrollEl.clientHeight || viewportRef.current.height;
+            const desiredSpacer = Math.max(
+              0,
+              Math.ceil(vh - NEW_TURN_TOP_ANCHOR_OFFSET_PX - rowHeight - footerHeight - 24),
+            );
+            setGrowthSpacerPx(desiredSpacer);
+            const maxScrollableTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+            const targetTop = Math.min(
+              maxScrollableTop,
+              Math.max(0, rowTop - NEW_TURN_TOP_ANCHOR_OFFSET_PX),
+            );
+            const lock = getExternalFollowLock(scrollEl);
+            const useSmooth = !prefersReducedMotion();
+            if (lock) {
+              lock.topAnchorKey = curLastKey;
+              lock.topAnchorTargetTop = targetTop;
+              lock.topAnchorGraceUntilMs = Date.now() + 450;
+              if (useSmooth) {
+                beginSmoothProgrammaticScroll(lock, scrollEl.scrollTop, targetTop, Date.now(), false);
+              } else {
+                lock.pinned = true;
+                recordProgrammaticScrollTop(scrollEl, targetTop);
+              }
+            }
+            // Fallback timer: if no LiveStreamView mounts within 460ms (e.g. `@worker` steer,
+            // `@bot` delegation, or instant error/cancel), release spacer cleanly without leaking blank space.
+            if (topAnchorGraceTimerRef.current !== null) {
+              window.clearTimeout(topAnchorGraceTimerRef.current);
+            }
+            const armedKey = curLastKey;
+            topAnchorGraceTimerRef.current = window.setTimeout(() => {
+              topAnchorGraceTimerRef.current = null;
+              const liveLock = getExternalFollowLock(getScrollElement());
+              if (!liveLock || liveLock.topAnchorKey !== armedKey) return;
+              const hasLiveBubble = Boolean(
+                footerWrapRef.current?.querySelector('.live-working-msg'),
+              );
+              if (!hasLiveBubble) {
+                clearGrowthSpacer();
+              }
+            }, 460);
+            scrollEl.scrollTo({
+              top: targetTop,
+              behavior: useSmooth ? 'smooth' : 'auto',
+            });
+          } else {
+            clearGrowthSpacer();
+            scrollEl.scrollTop = scrollEl.scrollHeight;
+            recordProgrammaticScrollTop(scrollEl, scrollEl.scrollTop);
+          }
         }
       }
 
@@ -624,15 +1286,43 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
         scrollHeight: 0,
       };
     }
-  }, [items.length, keys, offsets, isVirtualized, autoFollow, getScrollElement]);
+  }, [
+    items,
+    keys,
+    offsets,
+    isVirtualized,
+    autoFollow,
+    getScrollElement,
+    computeTrackOffsetTop,
+    clearGrowthSpacer,
+    setGrowthSpacerPx,
+  ]);
 
-  // Follow live streaming tail growth when near bottom
+  // Follow live streaming tail growth when near bottom (respecting active top-anchor while reply fits)
   useEffect(() => {
     if (!autoFollow || followSignal === undefined) return;
     const scrollEl = getScrollElement();
     if (!scrollEl || !isNearBottomRef.current) return;
+    const lock = getExternalFollowLock(scrollEl);
+    if (lock?.topAnchorKey) {
+      const spacerPx = lock.growthSpacerPx;
+      const contentBottom = scrollEl.scrollHeight - spacerPx;
+      const hasLiveStreamingBubble = Boolean(
+        footerWrapRef.current?.querySelector('.live-working-msg'),
+      );
+      const withinGrace = Date.now() <= lock.topAnchorGraceUntilMs;
+      if (
+        (hasLiveStreamingBubble || withinGrace) &&
+        contentBottom <= lock.topAnchorTargetTop + scrollEl.clientHeight
+      ) {
+        return;
+      }
+      // Clear growth spacer once reply exceeds viewport OR after turn ended/errored/cancelled
+      clearGrowthSpacer();
+    }
     scrollEl.scrollTop = scrollEl.scrollHeight;
-  }, [autoFollow, followSignal, getScrollElement]);
+    recordProgrammaticScrollTop(scrollEl, scrollEl.scrollTop);
+  }, [autoFollow, followSignal, getScrollElement, clearGrowthSpacer]);
 
   // Imperative handle
   useImperativeHandle(
@@ -688,11 +1378,35 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
       scrollToBottom(behavior: ScrollBehavior = 'smooth') {
         const scrollEl = getScrollElement();
         if (!scrollEl) return;
+        const lock = getExternalFollowLock(scrollEl);
+        // Preserve freshly anchored new user turn during automatic `auto` pin calls
+        // while the incoming reply still fits within the viewport.
+        if (behavior === 'auto' && lock?.topAnchorKey) {
+          const spacerPx = lock.growthSpacerPx;
+          const contentBottom = scrollEl.scrollHeight - spacerPx;
+          if (contentBottom <= lock.topAnchorTargetTop + scrollEl.clientHeight) {
+            return;
+          }
+        }
+        clearGrowthSpacer();
+        const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        const useSmooth = behavior === 'smooth' && !prefersReducedMotion();
+        if (lock) {
+          if (useSmooth) {
+            beginSmoothProgrammaticScroll(lock, scrollEl.scrollTop, maxTop, Date.now(), true);
+          } else {
+            lock.pinned = true;
+            recordProgrammaticScrollTop(scrollEl, maxTop);
+          }
+        }
+        if (!isNearBottomRef.current) {
+          isNearBottomRef.current = true;
+          onNearBottomChangeRef.current?.(true);
+        }
         scrollEl.scrollTo({
           top: scrollEl.scrollHeight,
-          behavior,
+          behavior: useSmooth ? 'smooth' : 'auto',
         });
-        updateNearBottom(true);
       },
       isNearBottom() {
         const scrollEl = getScrollElement();
@@ -710,6 +1424,7 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
       computeTrackOffsetTop,
       checkNearBottom,
       updateNearBottom,
+      clearGrowthSpacer,
     ],
   );
 
@@ -759,49 +1474,63 @@ function VirtualizedStreamListInner<T extends { id: string } = StreamItem>(
           virtualized={isVirtualized}
           top={isVirtualized ? offsets[i] : undefined}
           measureEpoch={measureEpoch}
+          rowMetaFlags={rowGroupingFlags[i] ?? 0}
           onMeasure={isVirtualized ? handleRowMeasure : undefined}
         />,
       );
     }
   }
 
+  const activeScrollRef = scrollContainerRef ?? internalScrollRef;
+
   const content = (
-    <div
-      className={['vsl-inner', innerClassName ?? ''].filter(Boolean).join(' ')}
-      style={{ '--vsl-row-gap': `${rowGap}px` } as React.CSSProperties}
-    >
-      {hasMore && onLoadOlder && (
-        <div className="vsl-load-older-wrap">
-          <button
-            type="button"
-            className="vsl-load-older-btn"
-            disabled={loadingOlder}
-            onClick={handleLoadOlderClick}
-          >
-            {loadingOlder ? (
-              <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
-            ) : (
-              <ChevronUp size={13} strokeWidth={1.7} />
-            )}
-            <span>{loadingOlder ? '正在加载更早消息…' : olderLabel}</span>
-          </button>
-        </div>
-      )}
-
-      {header}
-
+    <StreamScrollControllerContext.Provider value={activeScrollRef}>
       <div
-        ref={trackRef}
-        className={`vsl-track ${isVirtualized ? 'virtualized' : 'plain'}`}
-        style={isVirtualized ? { height: totalHeight } : undefined}
-        data-virtualized={isVirtualized ? 'true' : 'false'}
-        data-total-items={items.length}
+        className={['vsl-inner', innerClassName ?? ''].filter(Boolean).join(' ')}
+        style={{ '--vsl-row-gap': `${rowGap}px` } as React.CSSProperties}
       >
-        {renderedRows}
-      </div>
+        {hasMore && onLoadOlder && (
+          <div className="vsl-load-older-wrap">
+            <button
+              type="button"
+              className="vsl-load-older-btn"
+              disabled={loadingOlder}
+              onClick={handleLoadOlderClick}
+            >
+              {loadingOlder ? (
+                <LoaderCircle size={13} strokeWidth={1.7} className="vsl-spin" />
+              ) : (
+                <ChevronUp size={13} strokeWidth={1.7} />
+              )}
+              <span>{loadingOlder ? '正在加载更早消息…' : olderLabel}</span>
+            </button>
+          </div>
+        )}
 
-      {footer}
-    </div>
+        {header}
+
+        <div
+          ref={trackRef}
+          className={`vsl-track ${isVirtualized ? 'virtualized' : 'plain'}`}
+          style={isVirtualized ? { height: totalHeight } : undefined}
+          data-virtualized={isVirtualized ? 'true' : 'false'}
+          data-total-items={items.length}
+        >
+          {renderedRows}
+        </div>
+
+        <div ref={footerWrapRef} className="vsl-footer-wrap">
+          {footer}
+        </div>
+        <div
+          ref={growthSpacerRef}
+          className="vsl-growth-spacer"
+          data-active="false"
+          aria-hidden="true"
+        />
+        <SelectionCiteToolbar containerRef={activeScrollRef} />
+      </div>
+    </StreamScrollControllerContext.Provider>
   );
 
   if (scrollContainerRef) {
@@ -901,7 +1630,14 @@ const DefaultToolLogRow = React.memo(function DefaultToolLogRow({
         className={`ctl-row ${hasDetail ? '' : 'static'}`}
         aria-expanded={hasDetail ? open : undefined}
         tabIndex={hasDetail ? undefined : -1}
-        onClick={hasDetail ? () => setOpen((v) => !v) : undefined}
+        onClick={
+          hasDetail
+            ? () => {
+                if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+                setOpen((v) => !v);
+              }
+            : undefined
+        }
       >
         <span className="ctl-icon" aria-hidden="true">
           <ToolLogGlyph toolName={name} />
@@ -979,7 +1715,10 @@ function CollapsibleToolLogListInner<T extends ToolLogEntryLike = ToolLogEntryLi
           type="button"
           className="ctl-toggle-btn"
           aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={() => {
+            if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+            setExpanded((prev) => !prev);
+          }}
         >
           {expanded ? (
             <ChevronUp size={12} strokeWidth={1.7} />

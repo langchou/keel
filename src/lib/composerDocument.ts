@@ -3,8 +3,11 @@ import {
   isValidImageIndex,
   removeImagePlaceholderFromText,
 } from './imagePlaceholders.ts';
+import { deriveEntityMonogram, resolveEntityTone } from './entityMonogram.ts';
 
 export const IMG_CHIP_ATTR = 'data-img-chip';
+export const MENTION_CHIP_ATTR = 'data-keel-mention';
+export const MENTION_CAT_ATTR = 'data-mention-cat';
 export const SENTINEL_BR_ATTR = 'data-keel-sentinel';
 export const COMPOSER_EDITOR_ATTR = 'data-keel-composer-editor';
 
@@ -13,9 +16,45 @@ const PLACEHOLDER_PREFIX = '[图片 #';
 const DEFAULT_MAX_UNDO_ENTRIES = 100;
 const DEFAULT_UNDO_COALESCE_MS = 650;
 
+export type MentionChipCategory =
+  | 'file'
+  | 'folder'
+  | 'diff'
+  | 'commit'
+  | 'terminal'
+  | 'bot'
+  | 'todo'
+  | 'symbol';
+
 export type ComposerSegment =
   | { kind: 'text'; text: string; start: number; end: number }
-  | { kind: 'imageChip'; imageIndex: number; raw: string; start: number; end: number };
+  | { kind: 'imageChip'; imageIndex: number; raw: string; start: number; end: number }
+  | {
+      kind: 'mentionChip';
+      category: MentionChipCategory;
+      raw: string;
+      value: string;
+      displayLabel: string;
+      lineRange?: string;
+      start: number;
+      end: number;
+    };
+
+export interface MentionChipMeta {
+  label?: string;
+  tooltip?: string;
+  tokenEstimate?: string;
+  seed?: string;
+  isSupervisor?: boolean;
+}
+
+export interface MentionChipParseOptions {
+  enableMentions?: boolean;
+  /** Lowercase known Bot / Swarm worker handles without leading `@`. */
+  knownBotHandles?: ReadonlySet<string>;
+  /** Optional rich label/tooltip/token metadata keyed by raw token or lowercase bot handle. */
+  mentionMetaByToken?: ReadonlyMap<string, MentionChipMeta>;
+}
 
 export interface ComposerSelection {
   start: number;
@@ -89,30 +128,370 @@ export function isFormattingInputType(inputType: string | null | undefined): boo
   );
 }
 
+function middleTruncateChipLabel(text: string, maxLen = 36): string {
+  if (!text || text.length <= maxLen) return text;
+  if (maxLen <= 5) return `${text.slice(0, Math.max(1, maxLen - 1))}…`;
+  const keepEnd = Math.max(6, Math.floor((maxLen - 1) * 0.58));
+  const keepStart = Math.max(3, maxLen - 1 - keepEnd);
+  return `${text.slice(0, keepStart)}…${text.slice(text.length - keepEnd)}`;
+}
+
+function basenameOfPath(raw: string): string {
+  const clean = raw.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+function isMentionTokenDelimiter(ch: string): boolean {
+  return /[\s,，。;；)）\]】}》」?？!！、]/.test(ch);
+}
+
+function parseOptionalLineRangeTail(raw: string): { path: string; lineRange?: string } {
+  const colonIdx = raw.lastIndexOf(':');
+  if (colonIdx <= 1) return { path: raw };
+  const tail = raw.slice(colonIdx + 1);
+  if (/^L?\d+(?:-L?\d+)?$/i.test(tail)) {
+    const normalized = tail
+      .split('-')
+      .map((part) => (part.toUpperCase().startsWith('L') ? `L${part.slice(1)}` : `L${part}`))
+      .join('-');
+    return { path: raw.slice(0, colonIdx), lineRange: normalized };
+  }
+  return { path: raw };
+}
+
+function readMentionPathArg(
+  text: string,
+  startIdx: number,
+): { value: string; lineRange?: string; endIdx: number } | null {
+  const len = text.length;
+  if (startIdx >= len) return null;
+
+  if (text[startIdx] === '"') {
+    let i = startIdx + 1;
+    let unescaped = '';
+    let closedAt = -1;
+    while (i < len) {
+      const ch = text[i];
+      if (ch === '\\' && i + 1 < len) {
+        unescaped += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        closedAt = i + 1;
+        break;
+      }
+      if (ch === '\n') return null;
+      unescaped += ch;
+      i += 1;
+    }
+    if (closedAt < 0 || !unescaped.trim()) return null;
+    let endIdx = closedAt;
+    let lineRange: string | undefined;
+    if (endIdx < len && text[endIdx] === ':') {
+      let j = endIdx + 1;
+      while (j < len && !isMentionTokenDelimiter(text[j])) {
+        j += 1;
+      }
+      const rangeCand = text.slice(endIdx + 1, j);
+      if (/^L?\d+(?:-L?\d+)?$/i.test(rangeCand)) {
+        lineRange = rangeCand
+          .split('-')
+          .map((p) => (p.toUpperCase().startsWith('L') ? `L${p.slice(1)}` : `L${p}`))
+          .join('-');
+        endIdx = j;
+      }
+    }
+    if (!lineRange) {
+      const split = parseOptionalLineRangeTail(unescaped);
+      if (split.lineRange) {
+        return { value: split.path, lineRange: split.lineRange, endIdx };
+      }
+    }
+    return { value: unescaped, lineRange, endIdx };
+  }
+
+  let endIdx = startIdx;
+  while (endIdx < len && !isMentionTokenDelimiter(text[endIdx])) {
+    endIdx += 1;
+  }
+  if (endIdx === startIdx) return null;
+  const raw = text.slice(startIdx, endIdx);
+  const split = parseOptionalLineRangeTail(raw);
+  if (!split.path.trim()) return null;
+  return { value: split.path, lineRange: split.lineRange, endIdx };
+}
+
+function tryMatchMentionChipAt(
+  text: string,
+  atIdx: number,
+  sortedBotHandles: readonly string[],
+): Extract<ComposerSegment, { kind: 'mentionChip' }> | null {
+  const len = text.length;
+  if (atIdx > 0 && /[a-zA-Z0-9._+-]/.test(text[atIdx - 1])) {
+    return null;
+  }
+  const afterAt = atIdx + 1;
+  if (afterAt >= len) return null;
+
+  // 1. `@#<seq>` shorthand for `@todo:<seq>`
+  if (text[afterAt] === '#') {
+    let j = afterAt + 1;
+    while (j < len && text[j] >= '0' && text[j] <= '9') j += 1;
+    if (j > afterAt + 1 && (j >= len || isMentionTokenDelimiter(text[j]))) {
+      const seq = text.slice(afterAt + 1, j);
+      return {
+        kind: 'mentionChip',
+        category: 'todo',
+        raw: text.slice(atIdx, j),
+        value: seq,
+        displayLabel: `#${seq}`,
+        start: atIdx,
+        end: j,
+      };
+    }
+    return null;
+  }
+
+  // 2. Context keyword mentions (`@file:`, `@folder:`, `@diff`, `@commit`, `@terminal`, `@todo:`, `@sym:`)
+  let kwEnd = afterAt;
+  while (kwEnd < len && /[a-zA-Z]/.test(text[kwEnd])) kwEnd += 1;
+  const kwLower = text.slice(afterAt, kwEnd).toLowerCase();
+  const hasColon = kwEnd < len && text[kwEnd] === ':';
+  const boundaryAfterKw = kwEnd >= len || isMentionTokenDelimiter(text[kwEnd]);
+
+  if (kwLower === 'file' && hasColon) {
+    const arg = readMentionPathArg(text, kwEnd + 1);
+    if (arg) {
+      const labelBase = middleTruncateChipLabel(basenameOfPath(arg.value) || arg.value, 36);
+      return {
+        kind: 'mentionChip',
+        category: 'file',
+        raw: text.slice(atIdx, arg.endIdx),
+        value: arg.value,
+        displayLabel: labelBase,
+        lineRange: arg.lineRange,
+        start: atIdx,
+        end: arg.endIdx,
+      };
+    }
+    return null;
+  }
+
+  if ((kwLower === 'folder' || kwLower === 'dir') && hasColon) {
+    const arg = readMentionPathArg(text, kwEnd + 1);
+    if (arg) {
+      const clean = arg.value.replace(/\/+$/, '');
+      const labelBase = middleTruncateChipLabel(`${basenameOfPath(clean) || clean}/`, 36);
+      return {
+        kind: 'mentionChip',
+        category: 'folder',
+        raw: text.slice(atIdx, arg.endIdx),
+        value: clean,
+        displayLabel: labelBase,
+        start: atIdx,
+        end: arg.endIdx,
+      };
+    }
+    return null;
+  }
+
+  if (kwLower === 'diff') {
+    if (hasColon) {
+      const arg = readMentionPathArg(text, kwEnd + 1);
+      if (arg) {
+        const isStaged = arg.value.toLowerCase() === 'staged' || arg.value.toLowerCase() === 'cached';
+        return {
+          kind: 'mentionChip',
+          category: 'diff',
+          raw: text.slice(atIdx, arg.endIdx),
+          value: arg.value,
+          displayLabel: isStaged
+            ? '暂存变更'
+            : middleTruncateChipLabel(basenameOfPath(arg.value) || arg.value, 32),
+          start: atIdx,
+          end: arg.endIdx,
+        };
+      }
+      return null;
+    }
+    if (boundaryAfterKw) {
+      return {
+        kind: 'mentionChip',
+        category: 'diff',
+        raw: text.slice(atIdx, kwEnd),
+        value: 'working-tree',
+        displayLabel: '未提交变更',
+        start: atIdx,
+        end: kwEnd,
+      };
+    }
+  }
+
+  if (kwLower === 'commit') {
+    if (hasColon) {
+      let j = kwEnd + 1;
+      while (j < len && !isMentionTokenDelimiter(text[j])) j += 1;
+      if (j > kwEnd + 1) {
+        const ref = text.slice(kwEnd + 1, j);
+        return {
+          kind: 'mentionChip',
+          category: 'commit',
+          raw: text.slice(atIdx, j),
+          value: ref,
+          displayLabel: ref.length > 10 ? ref.slice(0, 7) : ref,
+          start: atIdx,
+          end: j,
+        };
+      }
+      return null;
+    }
+    if (boundaryAfterKw) {
+      return {
+        kind: 'mentionChip',
+        category: 'commit',
+        raw: text.slice(atIdx, kwEnd),
+        value: 'HEAD',
+        displayLabel: 'HEAD',
+        start: atIdx,
+        end: kwEnd,
+      };
+    }
+  }
+
+  if (kwLower === 'terminal' || kwLower === 'term' || kwLower === 'pty') {
+    if (hasColon) {
+      let j = kwEnd + 1;
+      while (j < len && !isMentionTokenDelimiter(text[j])) j += 1;
+      if (j > kwEnd + 1) {
+        const termId = text.slice(kwEnd + 1, j);
+        return {
+          kind: 'mentionChip',
+          category: 'terminal',
+          raw: text.slice(atIdx, j),
+          value: termId,
+          displayLabel: `Shell ${termId}`,
+          start: atIdx,
+          end: j,
+        };
+      }
+      return null;
+    }
+    if (boundaryAfterKw) {
+      return {
+        kind: 'mentionChip',
+        category: 'terminal',
+        raw: text.slice(atIdx, kwEnd),
+        value: 'recent',
+        displayLabel: '终端输出',
+        start: atIdx,
+        end: kwEnd,
+      };
+    }
+  }
+
+  if (kwLower === 'todo' && hasColon) {
+    let j = kwEnd + 1;
+    if (j < len && text[j] === '#') j += 1;
+    const digitsStart = j;
+    while (j < len && text[j] >= '0' && text[j] <= '9') j += 1;
+    if (j > digitsStart && (j >= len || isMentionTokenDelimiter(text[j]))) {
+      const seq = text.slice(digitsStart, j);
+      return {
+        kind: 'mentionChip',
+        category: 'todo',
+        raw: text.slice(atIdx, j),
+        value: seq,
+        displayLabel: `#${seq}`,
+        start: atIdx,
+        end: j,
+      };
+    }
+    return null;
+  }
+
+  if ((kwLower === 'sym' || kwLower === 'symbol') && hasColon) {
+    let j = kwEnd + 1;
+    while (j < len && !isMentionTokenDelimiter(text[j])) j += 1;
+    if (j > kwEnd + 1) {
+      const sym = text.slice(kwEnd + 1, j);
+      return {
+        kind: 'mentionChip',
+        category: 'symbol',
+        raw: text.slice(atIdx, j),
+        value: sym,
+        displayLabel: middleTruncateChipLabel(sym, 32),
+        start: atIdx,
+        end: j,
+      };
+    }
+    return null;
+  }
+
+  // 3. Known `@bot` / `@worker` handles (longest-first matching, strict O(1) bounded window slice)
+  if (sortedBotHandles.length > 0) {
+    const maxHandleLen = sortedBotHandles[0].length;
+    const windowLower = text.slice(afterAt, afterAt + maxHandleLen).toLowerCase();
+    for (let k = 0; k < sortedBotHandles.length; k += 1) {
+      const handleKey = sortedBotHandles[k];
+      if (!windowLower.startsWith(handleKey)) continue;
+      const endIdx = afterAt + handleKey.length;
+      if (endIdx < len) {
+        const next = text[endIdx];
+        if (/^[a-z0-9._-]+$/i.test(handleKey)) {
+          if (/[a-zA-Z0-9_-]/.test(next)) continue;
+        } else if (!isMentionTokenDelimiter(next)) {
+          continue;
+        }
+      }
+      const raw = text.slice(atIdx, endIdx);
+      return {
+        kind: 'mentionChip',
+        category: 'bot',
+        raw,
+        value: handleKey,
+        displayLabel: raw,
+        start: atIdx,
+        end: endIdx,
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
- * Strict O(N) parser splitting canonical composer text into plain-text runs and
- * atomic `[图片 #N]` chip segments while skipping inline backtick code spans
- * (`` `[图片 #1]` ``) and fenced triple-backtick code blocks verbatim.
+ * Strict O(N) parser splitting canonical composer text into plain-text runs,
+ * atomic `[图片 #N]` chip segments, and (when enabled) atomic `@` mention chips
+ * while skipping inline backtick code spans and fenced triple-backtick code blocks verbatim.
  *
- * When `attachedImageIndices` is provided, only `[图片 #N]` references whose index
- * is present in that set become atomic chips; unattached literal text stays editable.
- * When `attachedImageIndices` is omitted (`undefined`), all valid `[图片 #N]` tokens
- * outside code spans become atomic chips.
- *
- * Invariant: `serializeComposerSegments(parseComposerSegments(text, set)) === text`.
+ * Invariant: `serializeComposerSegments(parseComposerSegments(text, set, opts)) === text`.
  */
 export function parseComposerSegments(
   text: string,
   attachedImageIndices?: ReadonlySet<number>,
+  mentionOpts?: MentionChipParseOptions,
 ): ComposerSegment[] {
   if (!text) return [];
-  // O(1) / fast-path when no attachments exist or no `[图片 #` token occurs anywhere
-  if (
-    (attachedImageIndices && attachedImageIndices.size === 0) ||
-    !text.includes(PLACEHOLDER_PREFIX)
-  ) {
+
+  const wantImages =
+    (!attachedImageIndices || attachedImageIndices.size > 0) &&
+    text.includes(PLACEHOLDER_PREFIX);
+  const wantMentions = Boolean(mentionOpts?.enableMentions) && text.includes('@');
+
+  // O(1) fast-path when neither image chips nor mention chips can occur
+  if (!wantImages && !wantMentions) {
     return [{ kind: 'text', text, start: 0, end: text.length }];
   }
+
+  const sortedBotHandles =
+    wantMentions && mentionOpts?.knownBotHandles && mentionOpts.knownBotHandles.size > 0
+      ? Array.from(mentionOpts.knownBotHandles)
+          .map((h) => h.trim().replace(/^@+/, '').toLowerCase())
+          .filter(Boolean)
+          .sort((a, b) => b.length - a.length)
+      : [];
 
   const segments: ComposerSegment[] = [];
   const len = text.length;
@@ -137,8 +516,7 @@ export function parseComposerSegments(
   while (i < len) {
     const ch = text[i];
 
-    // 1. Skip fenced ```...``` and inline `...` code spans verbatim so literal
-    //    `[图片 #1]` inside code stays plain editable text.
+    // 1. Skip fenced ```...``` and inline `...` code spans verbatim
     if (ch === '`') {
       if (text.startsWith('```', i)) {
         const closeIdx = text.indexOf('```', i + 3);
@@ -162,7 +540,7 @@ export function parseComposerSegments(
     }
 
     // 2. Match canonical `[图片 #N]` token (positive u32 integer, no leading zero)
-    if (ch === '[' && text.startsWith(PLACEHOLDER_PREFIX, i)) {
+    if (wantImages && ch === '[' && text.startsWith(PLACEHOLDER_PREFIX, i)) {
       const digitsStart = i + PLACEHOLDER_PREFIX.length;
       if (digitsStart < len && text[digitsStart] >= '1' && text[digitsStart] <= '9') {
         let j = digitsStart;
@@ -192,6 +570,18 @@ export function parseComposerSegments(
       }
     }
 
+    // 3. Match canonical `@` context/Bot mention chips when enabled
+    if (wantMentions && ch === '@') {
+      const mentionSeg = tryMatchMentionChipAt(text, i, sortedBotHandles);
+      if (mentionSeg) {
+        flushText(i);
+        segments.push(mentionSeg);
+        cursor = mentionSeg.end;
+        i = mentionSeg.end;
+        continue;
+      }
+    }
+
     i += 1;
   }
 
@@ -200,15 +590,21 @@ export function parseComposerSegments(
 }
 
 /**
- * Deterministic canonical serialization: every atomic image chip always serializes
- * to `[图片 #N]`, matching backend `[Attached Local Paths & Images]` numbering 1:1.
+ * Deterministic canonical serialization: every atomic image or mention chip always
+ * serializes back to its exact canonical token.
  */
 export function serializeComposerSegments(segments: readonly ComposerSegment[]): string {
   if (segments.length === 0) return '';
   let out = '';
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
-    out += seg.kind === 'imageChip' ? formatImagePlaceholder(seg.imageIndex) : seg.text;
+    if (seg.kind === 'imageChip') {
+      out += formatImagePlaceholder(seg.imageIndex);
+    } else if (seg.kind === 'mentionChip') {
+      out += seg.raw;
+    } else {
+      out += seg.text;
+    }
   }
   return out;
 }
@@ -223,23 +619,24 @@ export function clampSelectionOutsideChips(
   end: number,
   attachedImageIndices?: ReadonlySet<number>,
   bias: 'left' | 'right' | 'nearest' = 'nearest',
+  mentionOpts?: MentionChipParseOptions,
 ): ComposerSelection {
   const len = text.length;
   let safeStart = Math.max(0, Math.min(len, Math.min(start, end)));
   let safeEnd = Math.max(safeStart, Math.min(len, Math.max(start, end)));
-  if (
-    len === 0 ||
-    (attachedImageIndices && attachedImageIndices.size === 0) ||
-    !text.includes(PLACEHOLDER_PREFIX)
-  ) {
+  const mightHaveImages =
+    (!attachedImageIndices || attachedImageIndices.size > 0) &&
+    text.includes(PLACEHOLDER_PREFIX);
+  const mightHaveMentions = Boolean(mentionOpts?.enableMentions) && text.includes('@');
+  if (len === 0 || (!mightHaveImages && !mightHaveMentions)) {
     return { start: safeStart, end: safeEnd };
   }
 
-  const segments = parseComposerSegments(text, attachedImageIndices);
+  const segments = parseComposerSegments(text, attachedImageIndices, mentionOpts);
   const snapPoint = (pos: number, pointBias: 'left' | 'right' | 'nearest'): number => {
     for (let i = 0; i < segments.length; i += 1) {
       const seg = segments[i];
-      if (seg.kind !== 'imageChip') continue;
+      if (seg.kind === 'text') continue;
       if (pos > seg.start && pos < seg.end) {
         if (pointBias === 'left') return seg.start;
         if (pointBias === 'right') return seg.end;
@@ -270,9 +667,17 @@ export function applyPlainTextReplacement(
   end: number,
   rawPlainText: string,
   attachedImageIndices?: ReadonlySet<number>,
+  mentionOpts?: MentionChipParseOptions,
 ): { nextText: string; nextCaret: number; sanitized: string } {
   const sanitized = sanitizePastedPlainText(rawPlainText);
-  const clamped = clampSelectionOutsideChips(text, start, end, attachedImageIndices, 'nearest');
+  const clamped = clampSelectionOutsideChips(
+    text,
+    start,
+    end,
+    attachedImageIndices,
+    'nearest',
+    mentionOpts,
+  );
   const nextText = `${text.slice(0, clamped.start)}${sanitized}${text.slice(clamped.end)}`;
   return {
     nextText,
@@ -462,16 +867,34 @@ const BLOCK_TAG_NAMES = new Set(['DIV', 'P', 'LI', 'BLOCKQUOTE', 'PRE', 'H1', 'H
 export function isAtomicChipNode(node: DomLikeNode | Node | null | undefined): boolean {
   if (!node || node.nodeType !== NODE_TYPE_ELEMENT) return false;
   const el = node as DomLikeNode;
-  const raw = el.getAttribute?.(IMG_CHIP_ATTR);
-  return raw !== null && raw !== undefined && raw.length > 0;
+  const imgRaw = el.getAttribute?.(IMG_CHIP_ATTR);
+  if (imgRaw !== null && imgRaw !== undefined && imgRaw.length > 0) return true;
+  const mentionRaw = el.getAttribute?.(MENTION_CHIP_ATTR);
+  return mentionRaw !== null && mentionRaw !== undefined && mentionRaw.length > 0;
 }
 
 export function getAtomicChipImageIndex(node: DomLikeNode | Node | null | undefined): number | null {
-  if (!isAtomicChipNode(node)) return null;
+  if (!node || node.nodeType !== NODE_TYPE_ELEMENT) return null;
   const raw = (node as DomLikeNode).getAttribute?.(IMG_CHIP_ATTR);
   if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
   const parsed = Number.parseInt(raw, 10);
   return isValidImageIndex(parsed) ? parsed : null;
+}
+
+export function getAtomicChipCanonicalToken(node: DomLikeNode | Node | null | undefined): string {
+  if (!isAtomicChipNode(node)) return '';
+  const imgIdx = getAtomicChipImageIndex(node);
+  if (imgIdx !== null) return formatImagePlaceholder(imgIdx);
+  return (node as DomLikeNode).getAttribute?.(MENTION_CHIP_ATTR) ?? '';
+}
+
+export function getAtomicChipCategory(
+  node: DomLikeNode | Node | null | undefined,
+): MentionChipCategory | 'image' | null {
+  if (!isAtomicChipNode(node)) return null;
+  if (getAtomicChipImageIndex(node) !== null) return 'image';
+  const cat = (node as DomLikeNode).getAttribute?.(MENTION_CAT_ATTR);
+  return (cat as MentionChipCategory) || null;
 }
 
 export function isSentinelBrNode(node: DomLikeNode | Node | null | undefined): boolean {
@@ -607,8 +1030,7 @@ function walkContainer(container: DomLikeNode, state: DualWalkState, isRoot: boo
 
     if (isAtomicChipNode(child)) {
       state.hasChip = true;
-      const imgIdx = getAtomicChipImageIndex(child);
-      const token = imgIdx !== null ? formatImagePlaceholder(imgIdx) : '';
+      const token = getAtomicChipCanonicalToken(child);
       const chipStart = state.out.length;
       const chipEnd = chipStart + token.length;
       if (state.resolvedStart === null) {
@@ -808,8 +1230,7 @@ export function resolveDomPointFromCanonicalOffset(
       }
 
       if (isAtomicChipNode(child)) {
-        const imgIdx = getAtomicChipImageIndex(child);
-        const tokenLen = imgIdx !== null ? formatImagePlaceholder(imgIdx).length : 0;
+        const tokenLen = getAtomicChipCanonicalToken(child).length;
         if (clampedTarget <= consumed) {
           return { node: container, offset: i };
         }
@@ -1059,9 +1480,135 @@ export function createImageChipElement(
   return chip;
 }
 
+function buildLucideSvgGlyph(doc: Document, category: Exclude<MentionChipCategory, 'bot'>): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+
+  const addPath = (d: string) => {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  };
+  const addCircle = (cx: string, cy: string, r: string) => {
+    const c = doc.createElementNS(SVG_NS, 'circle');
+    c.setAttribute('cx', cx);
+    c.setAttribute('cy', cy);
+    c.setAttribute('r', r);
+    svg.appendChild(c);
+  };
+
+  switch (category) {
+    case 'file':
+      addPath('M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z');
+      addPath('M14 2v4a2 2 0 0 0 2 2h4');
+      addPath('m10 13-2 2 2 2');
+      addPath('m14 17 2-2-2-2');
+      break;
+    case 'folder':
+      addPath('M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z');
+      break;
+    case 'diff':
+      addPath('M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z');
+      addPath('M9 10h6');
+      addPath('M12 13V7');
+      addPath('M9 17h6');
+      break;
+    case 'commit':
+      addCircle('12', '12', '3');
+      addPath('M3 12h6');
+      addPath('M15 12h6');
+      break;
+    case 'terminal':
+      addPath('m4 17 6-6-6-6');
+      addPath('M12 19h8');
+      break;
+    case 'todo':
+      addPath('m9 11 3 3L22 4');
+      addPath('M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11');
+      break;
+    case 'symbol':
+      addPath('m18 16 4-4-4-4');
+      addPath('m6 8-4 4 4 4');
+      addPath('m14.5 4-5 16');
+      break;
+  }
+
+  return svg;
+}
+
+/**
+ * Build a non-editable atomic inline `@` mention chip element using strictly pure DOM APIs
+ * (zero `innerHTML`, 100% XSS-safe). Uses `<EntityMonogram />`-parity geometry for `@bot`
+ * and static Lucide vector paths for context categories.
+ */
+export function createMentionChipElement(
+  doc: Document,
+  seg: Extract<ComposerSegment, { kind: 'mentionChip' }>,
+  meta?: MentionChipMeta,
+): HTMLSpanElement {
+  const chip = doc.createElement('span');
+  chip.className = `orca-mention-chip cat-${seg.category}`;
+  chip.setAttribute('contenteditable', 'false');
+  chip.setAttribute(MENTION_CHIP_ATTR, seg.raw);
+  chip.setAttribute(MENTION_CAT_ATTR, seg.category);
+  chip.setAttribute('draggable', 'false');
+  chip.setAttribute('aria-label', seg.raw);
+
+  const tooltipParts: string[] = [];
+  if (meta?.tooltip) {
+    tooltipParts.push(meta.tooltip);
+  } else {
+    tooltipParts.push(seg.raw);
+  }
+  if (meta?.tokenEstimate) {
+    tooltipParts.push(meta.tokenEstimate);
+  }
+  tooltipParts.push('按 2 次退格键整块删除');
+  chip.title = tooltipParts.join(' · ');
+
+  if (seg.category === 'bot') {
+    const mono = doc.createElement('span');
+    const seed = meta?.seed || seg.value || seg.raw;
+    const tone = meta?.isSupervisor ? 'supervisor' : resolveEntityTone(seed);
+    mono.className = `orca-mention-monogram em-badge${meta?.isSupervisor ? ' is-supervisor' : ''}`;
+    mono.setAttribute('data-tone', tone);
+    mono.setAttribute('aria-hidden', 'true');
+    const glyph = deriveEntityMonogram(meta?.label || seg.raw, seed);
+    mono.textContent = glyph;
+    chip.appendChild(mono);
+  } else {
+    const iconWrap = doc.createElement('span');
+    iconWrap.className = 'orca-mention-chip-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+    iconWrap.appendChild(buildLucideSvgGlyph(doc, seg.category));
+    chip.appendChild(iconWrap);
+  }
+
+  const label = doc.createElement('span');
+  label.className = 'orca-mention-chip-label';
+  label.textContent = meta?.label || seg.displayLabel;
+  chip.appendChild(label);
+
+  if (seg.lineRange) {
+    const rangeSpan = doc.createElement('span');
+    rangeSpan.className = 'orca-mention-chip-range';
+    rangeSpan.textContent = `:${seg.lineRange}`;
+    chip.appendChild(rangeSpan);
+  }
+
+  return chip;
+}
+
 /**
  * Render canonical draft text into a flat `contenteditable` DOM tree of text nodes,
- * atomic non-editable image chips, and `<br>` line breaks (with a trailing sentinel `<br>`
+ * atomic non-editable image/mention chips, and `<br>` line breaks (with a trailing sentinel `<br>`
  * whenever the draft ends on `\n` so the empty last line remains visible & focusable).
  *
  * Uses strictly `createTextNode` / `createElement` — zero `innerHTML`, 100% XSS-safe.
@@ -1071,10 +1618,11 @@ export function renderComposerDom(
   text: string,
   attachedImageIndices?: ReadonlySet<number>,
   imageMetaByIndex?: ReadonlyMap<number, ImageChipMeta>,
+  mentionOpts?: MentionChipParseOptions,
 ): boolean {
   const doc = root.ownerDocument;
   const fragment = doc.createDocumentFragment();
-  const segments = parseComposerSegments(text, attachedImageIndices);
+  const segments = parseComposerSegments(text, attachedImageIndices, mentionOpts);
   let hasChip = false;
 
   for (let i = 0; i < segments.length; i += 1) {
@@ -1084,6 +1632,14 @@ export function renderComposerDom(
       fragment.appendChild(
         createImageChipElement(doc, seg.imageIndex, imageMetaByIndex?.get(seg.imageIndex)),
       );
+      continue;
+    }
+    if (seg.kind === 'mentionChip') {
+      hasChip = true;
+      const meta =
+        mentionOpts?.mentionMetaByToken?.get(seg.raw) ??
+        mentionOpts?.mentionMetaByToken?.get(seg.value.toLowerCase());
+      fragment.appendChild(createMentionChipElement(doc, seg, meta));
       continue;
     }
 

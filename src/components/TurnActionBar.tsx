@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
 import {
   ArrowDown,
@@ -6,6 +6,7 @@ import {
   Copy,
   GitFork,
   History,
+  Info,
   Pencil,
   RotateCcw,
 } from 'lucide-react';
@@ -14,7 +15,16 @@ import {
   hasVisibleAssistantContent,
   sanitizeAssistantDisplayText,
 } from '../lib/assistantSanitize';
-import { FAST_EXIT, SPRING_POPOVER, STATUS_SWAP } from '../lib/motion';
+import {
+  formatCacheTooltip,
+  formatCompactTokens,
+  formatDurationMs,
+  formatMetricsBreakdownTooltip,
+  formatTps,
+  formatTtft,
+  hasVisibleTurnMetrics,
+} from '../lib/telemetry';
+import { FAST_EXIT, SPRING_POPOVER } from '../lib/motion';
 import {
   TURN_RESTORE_CONFIRM_MS,
   canCopyTurnText,
@@ -26,28 +36,80 @@ import {
   type TurnActionRole,
   type TurnCopyController,
 } from '../lib/turnActionBar';
-import type { EngineId, StreamItem } from '../types/ipc';
+import type { EngineId, StreamItem, TurnMetrics } from '../types/ipc';
 import { ENGINE_META, EngineLogo } from './VendorLogo';
+import {
+  beginSmoothProgrammaticScroll,
+  clearExternalGrowthSpacer,
+  getExternalFollowLock,
+  recordProgrammaticScrollTop,
+} from './VirtualizedStreamList';
 import '../styles/composer-chat-orca.css';
 
 /* ============================================================================
    Per-Turn Action Bar (User & Assistant — Restraint Icon-Only Toolbar)
    ============================================================================ */
 
-const CHECK_ICON_INITIAL = { opacity: 0, scale: 0.65 } as const;
-const CHECK_ICON_EXIT = { opacity: 0, scale: 0.7, transition: FAST_EXIT } as const;
-const COPY_ICON_INITIAL = { opacity: 0, scale: 0.75 } as const;
-const COPY_ICON_EXIT = { opacity: 0, scale: 0.75, transition: FAST_EXIT } as const;
-const ICON_ACTIVE_ANIMATE = { opacity: 1, scale: 1, transition: STATUS_SWAP } as const;
 const DEFAULT_CLIPBOARD_WRITERS = {
   writePrimary: (value: string) => ipc.writeClipboardText(value),
 } as const;
+
+export const SCROLL_BOTTOM_SHOW_DEBOUNCE_MS = 150;
+
+export function buildTurnMetricsCompactSummary(metrics?: TurnMetrics | null): {
+  shortLabel: string;
+  detailLines: string[];
+  tooltipText: string;
+} | null {
+  if (!hasVisibleTurnMetrics(metrics)) return null;
+  const shortLabel =
+    metrics.durationMs != null && metrics.durationMs > 0
+      ? formatDurationMs(metrics.durationMs)
+      : metrics.ttftMs != null
+      ? formatTtft(metrics.ttftMs)
+      : metrics.outputTokens != null && metrics.outputTokens > 0
+      ? `${formatCompactTokens(metrics.outputTokens)} tok`
+      : metrics.tps != null && metrics.tps > 0
+      ? formatTps(metrics.tps)
+      : '';
+
+  const detailLines: string[] = [];
+  if (metrics.durationMs != null && metrics.durationMs > 0) {
+    detailLines.push(`耗时 ${formatDurationMs(metrics.durationMs)}`);
+  }
+  if (metrics.ttftMs != null) {
+    detailLines.push(`首字延迟 TTFT ${formatTtft(metrics.ttftMs)}`);
+  }
+  if (metrics.tps != null && metrics.tps > 0) {
+    detailLines.push(`速度 ${formatTps(metrics.tps)}`);
+  }
+  const cacheTip = formatCacheTooltip(metrics);
+  if (cacheTip) {
+    detailLines.push(cacheTip);
+  }
+  const breakdown = formatMetricsBreakdownTooltip(metrics);
+  if (breakdown) {
+    for (const line of breakdown.split('\n')) {
+      if (line.trim() && !detailLines.includes(line.trim())) {
+        detailLines.push(line.trim());
+      }
+    }
+  }
+  if (!shortLabel && detailLines.length === 0) return null;
+  return {
+    shortLabel: shortLabel || '详情',
+    detailLines,
+    tooltipText: detailLines.join('\n'),
+  };
+}
 
 export interface TurnActionBarProps {
   role: TurnActionRole;
   turnId: string;
   /** Raw text or Markdown to copy */
   text: string;
+  /** Optional settled turn telemetry shown compactly on hover/focus with Info tooltip */
+  metrics?: TurnMetrics | null;
   /** Checkpoint ID recorded before this user turn; enables `回退代码到此轮前` */
   checkpointId?: string | null;
   /** Optional descriptive checkpoint label for tooltip */
@@ -70,6 +132,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
   role,
   turnId,
   text,
+  metrics,
   checkpointId,
   checkpointLabel,
   disabled = false,
@@ -84,6 +147,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
 }: TurnActionBarProps) {
   const [copied, setCopied] = useState(false);
   const [pendingRestoreConfirm, setPendingRestoreConfirm] = useState(false);
+  const metricsTooltipId = useId();
 
   const copyControllerRef = useRef<TurnCopyController | null>(null);
   if (copyControllerRef.current === null) {
@@ -179,8 +243,14 @@ export const TurnActionBar = React.memo(function TurnActionBar({
     disabled,
   });
 
+  const metricsSummary = useMemo(
+    () => (role === 'assistant' ? buildTurnMetricsCompactSummary(metrics) : null),
+    [role, metrics],
+  );
+
   const hasAnyAction =
     canCopy ||
+    Boolean(metricsSummary) ||
     (role === 'assistant' && Boolean(onRetry || onFork)) ||
     (role === 'user' && Boolean(onEditResend || canRestore || onFork));
   if (!hasAnyAction) {
@@ -201,7 +271,7 @@ export const TurnActionBar = React.memo(function TurnActionBar({
       role="toolbar"
       aria-label={role === 'assistant' ? '回复操作栏' : '消息操作栏'}
     >
-      {/* Copy / Copy Markdown (hidden cleanly when turn has no body text) */}
+      {/* Copy / Copy Markdown (static icons without spring transition wrapper) */}
       {canCopy && (
         <button
           type="button"
@@ -210,31 +280,13 @@ export const TurnActionBar = React.memo(function TurnActionBar({
           aria-label={copyLabel}
           onClick={handleCopy}
         >
-          <AnimatePresence mode="wait" initial={false}>
+          <span className="turn-act-icon-slot" aria-hidden="true">
             {copied ? (
-              <m.span
-                key="copied-icon"
-                className="turn-act-icon-slot"
-                aria-hidden="true"
-                initial={CHECK_ICON_INITIAL}
-                animate={ICON_ACTIVE_ANIMATE}
-                exit={CHECK_ICON_EXIT}
-              >
-                <Check size={14} strokeWidth={1.8} />
-              </m.span>
+              <Check size={14} strokeWidth={1.8} />
             ) : (
-              <m.span
-                key="copy-icon"
-                className="turn-act-icon-slot"
-                aria-hidden="true"
-                initial={COPY_ICON_INITIAL}
-                animate={ICON_ACTIVE_ANIMATE}
-                exit={COPY_ICON_EXIT}
-              >
-                <Copy size={14} strokeWidth={1.6} />
-              </m.span>
+              <Copy size={14} strokeWidth={1.6} />
             )}
-          </AnimatePresence>
+          </span>
         </button>
       )}
 
@@ -314,6 +366,28 @@ export const TurnActionBar = React.memo(function TurnActionBar({
             </button>
           )}
         </>
+      )}
+      {/* Compact settled telemetry readout + hover/focus Info Tooltip (no duplicate native title) */}
+      {metricsSummary && (
+        <span
+          className="turn-act-metrics"
+          tabIndex={0}
+          role="note"
+          aria-label={`本轮指标：${metricsSummary.shortLabel}`}
+          aria-describedby={metricsSummary.detailLines.length > 0 ? metricsTooltipId : undefined}
+        >
+          <span className="turn-act-metrics-dur">{metricsSummary.shortLabel}</span>
+          <Info size={12.5} strokeWidth={1.75} className="turn-act-metrics-ico" aria-hidden="true" />
+          {metricsSummary.detailLines.length > 0 && (
+            <span id={metricsTooltipId} className="turn-act-metrics-popover" role="tooltip">
+              {metricsSummary.detailLines.map((line, idx) => (
+                <span key={idx} className="turn-act-metrics-line">
+                  {line}
+                </span>
+              ))}
+            </span>
+          )}
+        </span>
       )}
     </div>
   );
@@ -433,7 +507,10 @@ export function ChatScrollNavigator({
   className,
 }: ChatScrollNavigatorProps) {
   const [autoVisible, setAutoVisible] = useState(false);
+  const autoVisibleRef = useRef(false);
+  autoVisibleRef.current = autoVisible;
   const [isScrollable, setIsScrollable] = useState(false);
+  const [refAttachTick, setRefAttachTick] = useState(0);
   const [hoveredTick, setHoveredTick] = useState<{
     entry: ChatTurnOutlineItem;
     displayIndex: number;
@@ -442,8 +519,16 @@ export function ChatScrollNavigator({
   const hoveredTickRef = useRef(hoveredTick);
   hoveredTickRef.current = hoveredTick;
   const hoverTimerRef = useRef<number | null>(null);
+  const showDebounceTimerRef = useRef<number | null>(null);
   const [detectedActiveTurnId, setDetectedActiveTurnId] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement | null>(null);
+
+  const clearShowDebounce = useCallback(() => {
+    if (showDebounceTimerRef.current !== null) {
+      window.clearTimeout(showDebounceTimerRef.current);
+      showDebounceTimerRef.current = null;
+    }
+  }, []);
 
   const cancelPendingHover = useCallback(() => {
     if (hoverTimerRef.current !== null) {
@@ -487,19 +572,54 @@ export function ChatScrollNavigator({
   useEffect(() => {
     const el = scrollContainerRef?.current;
     if (!el) {
-      if (typeof visible !== 'boolean') setAutoVisible(false);
+      clearShowDebounce();
+      if (typeof visible !== 'boolean') {
+        autoVisibleRef.current = false;
+        setAutoVisible(false);
+      }
       setIsScrollable(false);
+      // Retry binding once on next frame if caller attaches `scrollContainerRef` after initial mount
+      if (scrollContainerRef && refAttachTick < 2 && typeof window !== 'undefined') {
+        const retryId = window.requestAnimationFrame(() => {
+          setRefAttachTick((t) => t + 1);
+        });
+        return () => window.cancelAnimationFrame(retryId);
+      }
       return undefined;
     }
+
+    const readEffectiveScrollHeight = (): number => {
+      const spacerPx = getExternalFollowLock(el)?.growthSpacerPx ?? 0;
+      return Math.max(0, el.scrollHeight - spacerPx);
+    };
 
     let rafId = 0;
     const compute = () => {
       rafId = 0;
-      const overflowPx = el.scrollHeight - el.clientHeight;
+      const effectiveScrollHeight = readEffectiveScrollHeight();
+      const overflowPx = effectiveScrollHeight - el.clientHeight;
       setIsScrollable(overflowPx > 48);
       if (typeof visible !== 'boolean') {
-        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        setAutoVisible(distanceFromBottom > thresholdPx);
+        const distanceFromBottom = effectiveScrollHeight - el.scrollTop - el.clientHeight;
+        if (distanceFromBottom <= thresholdPx) {
+          // Instant 0ms hide when returning to bottom
+          clearShowDebounce();
+          if (autoVisibleRef.current) {
+            autoVisibleRef.current = false;
+            setAutoVisible(false);
+          }
+        } else if (!autoVisibleRef.current && showDebounceTimerRef.current === null) {
+          // 150ms debounced reveal prevents jitter flash; skip timer once already visible
+          showDebounceTimerRef.current = window.setTimeout(() => {
+            showDebounceTimerRef.current = null;
+            const liveEffective = readEffectiveScrollHeight();
+            const liveDist = liveEffective - el.scrollTop - el.clientHeight;
+            if (liveDist > thresholdPx) {
+              autoVisibleRef.current = true;
+              setAutoVisible(true);
+            }
+          }, SCROLL_BOTTOM_SHOW_DEBOUNCE_MS);
+        }
       }
 
       if (!activeTurnId && outlineItems.length >= 2) {
@@ -539,10 +659,19 @@ export function ChatScrollNavigator({
 
     return () => {
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      clearShowDebounce();
       el.removeEventListener('scroll', schedule);
       resizeObs?.disconnect();
     };
-  }, [scrollContainerRef, visible, thresholdPx, activeTurnId, outlineItems.length]);
+  }, [
+    scrollContainerRef,
+    refAttachTick,
+    visible,
+    thresholdPx,
+    activeTurnId,
+    outlineItems.length,
+    clearShowDebounce,
+  ]);
 
   const isVisible = typeof visible === 'boolean' ? visible : autoVisible;
   const resolvedActiveTurnId =
@@ -605,7 +734,24 @@ export function ChatScrollNavigator({
     }
     const el = scrollContainerRef?.current;
     if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      clearExternalGrowthSpacer(el);
+      const reducedMotion =
+        (typeof document !== 'undefined' &&
+          document.documentElement.dataset.reducedMotion === 'true') ||
+        (typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      const lock = getExternalFollowLock(el);
+      if (lock) {
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        if (reducedMotion) {
+          lock.pinned = true;
+          recordProgrammaticScrollTop(el, maxTop);
+        } else {
+          beginSmoothProgrammaticScroll(lock, el.scrollTop, maxTop, Date.now(), true);
+        }
+      }
+      el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' });
     }
   }, [onScrollToBottom, scrollContainerRef, clearHover]);
 
@@ -643,7 +789,7 @@ export function ChatScrollNavigator({
           aria-label="对话大纲导航"
         >
           <div
-            className="chat-outline-rail"
+            className="chat-outline-rail is-quiet"
             role="navigation"
             aria-label="对话轮次目录"
             onMouseLeave={handleRailLeave}

@@ -61,13 +61,15 @@ export function DiagnosticsSection({
     (diagnostics?.acpSessions.length ?? 0) + (diagnostics?.ptySessions.length ?? 0);
 
   return (
-    <div className="settings-pane-stack">
+    <div className="ks-stack">
       {/* Self-Bootstrap Sandbox & Actions */}
-      <div className="setting-group">
-        <div className="setting-group-head">
-          <div className="setting-group-title">自举调试沙箱</div>
+      <section className="ks-section">
+        <div className="ks-section-head">
+          <div className="ks-section-head-copy">
+            <h4 className="ks-section-title">自举调试沙箱</h4>
+          </div>
         </div>
-        <div className="studio-card diag-card">
+        <div className="ks-card diag-card">
           <div className="diag-head-row">
             <div className="diag-head-ident">
               <span className="agent-plate">
@@ -133,14 +135,16 @@ export function DiagnosticsSection({
             </div>
           )}
         </div>
-      </div>
+      </section>
 
       {/* Runtime Environment Snapshot */}
-      <div className="setting-group">
-        <div className="setting-group-head">
-          <div className="setting-group-title">运行环境快照</div>
+      <section className="ks-section">
+        <div className="ks-section-head">
+          <div className="ks-section-head-copy">
+            <h4 className="ks-section-title">运行环境快照</h4>
+          </div>
         </div>
-        <div className="studio-card">
+        <div className="ks-card diag-card">
           <div className="diag-meta-grid">
             <div className="diag-stat">
               <span className="diag-stat-label">实例角色</span>
@@ -208,14 +212,16 @@ export function DiagnosticsSection({
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Sessions Table & Rust Kernel Logs */}
-      <div className="setting-group">
-        <div className="setting-group-head">
-          <div className="setting-group-title">活跃子进程与内核日志</div>
+      <section className="ks-section">
+        <div className="ks-section-head">
+          <div className="ks-section-head-copy">
+            <h4 className="ks-section-title">活跃子进程与内核日志</h4>
+          </div>
         </div>
-        <div className="studio-card diag-card">
+        <div className="ks-card diag-card">
           {/* Active ACP & PTY Sessions Table */}
           <div className="diag-collapsible">
             <button
@@ -327,7 +333,7 @@ export function DiagnosticsSection({
             </CollapseRegion>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }

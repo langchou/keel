@@ -34,6 +34,7 @@ import type {
   UpsertSharedBotRequest,
 } from '../types/ipc';
 import { SlidingIndicator } from './motion/SlidingIndicator';
+import { KeelEmptyState } from './KeelEmptyState';
 import { UsageAnalyticsCard } from './UsageAnalyticsCard';
 import { AccountSection } from './settings/AccountSection';
 import { DiagnosticsSection } from './settings/DiagnosticsSection';
@@ -54,6 +55,7 @@ import {
   SETTINGS_NAV_ITEMS,
   normalizeSettingsTab,
   resolveDeepLinkSection,
+  shouldFocusSettingsSearchKey,
   type CanonicalSettingsTab,
   type DeepLinkSection,
   type SettingsTab,
@@ -205,6 +207,10 @@ export function SettingsView({
 
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const navFilterRef = useRef(navFilter);
+  navFilterRef.current = navFilter;
+  const onBackToChatRef = useRef(onBackToChat);
+  onBackToChatRef.current = onBackToChat;
 
   const isMacPlatform =
     typeof navigator !== 'undefined' &&
@@ -267,33 +273,95 @@ export function SettingsView({
     void refreshDiagnostics(true);
   }, [refreshDiagnostics]);
 
-  // ⌘F / Ctrl+F focuses Settings search; Escape clears search or closes Settings
+  // `/` and `⌘F` / `Ctrl+F` focus Settings search (with input-focus & persistent CJK IME guards);
+  // Escape clears search or closes Settings when no dropdown/modal intercepted it.
   useEffect(() => {
+    let imeComposing = false;
+    let lastCompositionEndTs = 0;
+
+    const nowMs = () =>
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+
+    const onCompositionStart = () => {
+      imeComposing = true;
+    };
+    const onCompositionEnd = () => {
+      imeComposing = false;
+      lastCompositionEndTs = nowMs();
+    };
+    const onWindowBlur = () => {
+      imeComposing = false;
+    };
+
+    const isImeActive = () => imeComposing || nowMs() - lastCompositionEndTs < 120;
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      if (e.defaultPrevented) return;
+      const hasOpenModal = Boolean(
+        document.querySelector('[role="dialog"][aria-modal="true"]'),
+      );
+      const imeActive = isImeActive();
+
+      if (
+        shouldFocusSettingsSearchKey(e, {
+          isImeComposing: imeActive,
+          hasOpenModal,
+          activeElement:
+            document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        })
+      ) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
         return;
       }
+
       if (e.key !== 'Escape') return;
+      if (imeActive || e.isComposing || e.keyCode === 229 || hasOpenModal) return;
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
-        if (target === searchInputRef.current && navFilter) {
+        if (target === searchInputRef.current && navFilterRef.current) {
           e.preventDefault();
           setNavFilter('');
         }
         return;
       }
       e.preventDefault();
-      onBackToChat();
+      onBackToChatRef.current();
     };
+
+    window.addEventListener('compositionstart', onCompositionStart, true);
+    window.addEventListener('compositionend', onCompositionEnd, true);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navFilter, onBackToChat]);
+    return () => {
+      window.removeEventListener('compositionstart', onCompositionStart, true);
+      window.removeEventListener('compositionend', onCompositionEnd, true);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  // Smoothly bring the first matched Settings group into view when searching
+  useEffect(() => {
+    if (!navFilter.trim()) return;
+    const raf = requestAnimationFrame(() => {
+      const matchEl = contentScrollRef.current?.querySelector('.search-match');
+      if (matchEl && typeof matchEl.scrollIntoView === 'function') {
+        matchEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [navFilter, activeTab]);
 
   const handleLaunchSelfDebug = async () => {
     setLaunchingSelfDebug(true);
@@ -632,20 +700,28 @@ export function SettingsView({
             </button>
           ) : (
             <span className="ks-search-keys" aria-hidden="true">
-              <kbd className="ks-keycap">{resolvedModKey}</kbd>
-              <kbd className="ks-keycap">F</kbd>
+              <kbd className="ks-keycap">/</kbd>
+              <kbd className="ks-keycap">{resolvedModKey}F</kbd>
             </span>
           )}
         </div>
 
         <div className="ks-rail-scroll ks-rail-flat" role="tablist" aria-label="设置分区">
           {filteredItems.length === 0 ? (
-            <div className="settings-nav-empty">
-              <span>未找到匹配设置项</span>
-              <button type="button" className="link-btn" onClick={() => setNavFilter('')}>
-                清空搜索
-              </button>
-            </div>
+            <KeelEmptyState
+              compact
+              icon={<Search size={18} strokeWidth={1.65} />}
+              title="未找到匹配设置项"
+              description="换个关键词试试，或清空搜索。"
+              actions={[
+                {
+                  id: 'clear-settings-search',
+                  label: '清空搜索',
+                  icon: <X size={13} strokeWidth={1.7} />,
+                  onClick: () => setNavFilter(''),
+                },
+              ]}
+            />
           ) : (
             filteredItems.map((item, flatIdx) => {
               const selected = activeTab === item.id;
@@ -675,7 +751,7 @@ export function SettingsView({
         </div>
 
         <div className="ks-rail-foot">
-          <span className="mono">Keel v{diagnostics?.version ?? currentAppVersion ?? '0.4.26'}</span>
+          <span className="mono">Keel v{diagnostics?.version ?? currentAppVersion ?? '0.4.27'}</span>
           <span>{diagnostics?.instanceLabel ? diagnostics.instanceLabel : '主实例'}</span>
         </div>
       </nav>

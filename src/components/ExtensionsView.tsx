@@ -39,6 +39,7 @@ import {
   type VendorLogoId,
 } from '../types/ipc';
 import '../styles/extensions-stage.css';
+import { KeelEmptyState, type KeelEmptyStateAction } from './KeelEmptyState';
 import { AnchoredPopover, DialogShell } from './motion/Overlays';
 import { SlidingIndicator } from './motion/SlidingIndicator';
 import {
@@ -378,6 +379,35 @@ export function ExtensionsView({
     }
   };
 
+  const externalEmptyActions = useMemo<KeelEmptyStateAction[]>(() => {
+    const list: KeelEmptyStateAction[] = [];
+    if (onLinkDevDir) {
+      list.push({
+        id: 'ext-link-dev',
+        label: '加载开发目录',
+        description: '直连本地目录热重载',
+        icon: <FolderOpen size={14} strokeWidth={1.65} />,
+        onClick: () => void onLinkDevDir(),
+      });
+    }
+    if (onInstallArchive) {
+      list.push({
+        id: 'ext-import-archive',
+        label: '导入 .keel-ext',
+        description: '从本地离线扩展包安装',
+        icon: <Package size={14} strokeWidth={1.65} />,
+        onClick: () => void onInstallArchive(),
+      });
+    }
+    return list;
+  }, [onLinkDevDir, onInstallArchive]);
+
+  const hasSearchOrFilterEmpty =
+    (Boolean(q) || marketCat !== '全部' || marketScope === 'installed') &&
+    builtinWorkbenches.length === 0 &&
+    acpProviders.length === 0 &&
+    filteredExternalExts.length === 0;
+
   return (
     <section
       className="main-panel"
@@ -643,6 +673,26 @@ export function ExtensionsView({
             </div>
           )}
 
+          {hasSearchOrFilterEmpty ? (
+            <KeelEmptyState
+              icon={<Search size={18} strokeWidth={1.65} />}
+              title="未找到匹配的扩展"
+              description="当前搜索词或分类下暂无匹配项，可重置筛选条件浏览全部扩展。"
+              actions={[
+                {
+                  id: 'reset-market-filters',
+                  label: '重置搜索与筛选',
+                  icon: <X size={14} strokeWidth={1.7} />,
+                  onClick: () => {
+                    onSetQuery('');
+                    onSetCat('全部');
+                    onSetScope('browse');
+                  },
+                },
+              ]}
+            />
+          ) : (
+            <>
           {/* Shelf 1: Built-in Workbench Extensions (Strictly official builtin modules) */}
           {builtinWorkbenches.length > 0 && (
             <div className="market-shelf">
@@ -1053,15 +1103,23 @@ export function ExtensionsView({
                 })}
               </div>
             ) : (
-              <div className="market-local-empty">
-                <Plug size={16} strokeWidth={1.6} color="var(--ink-muted)" />
-                <span>
-                  暂无外部扩展。点击右上角「加载开发目录…」直连本地开发扩展、导入 `.keel-ext` 离线包，或将扩展包放入{' '}
-                  <code className="mono">~/.keel/extensions/</code> 后刷新。
-                </span>
-              </div>
+              <KeelEmptyState
+                compact
+                surface
+                icon={<Plug size={18} strokeWidth={1.65} />}
+                title="暂无外部扩展"
+                description={
+                  <>
+                    可直连本地开发目录、导入 <code className="mono">.keel-ext</code> 离线包，或将扩展包放入{' '}
+                    <code className="mono">~/.keel/extensions/</code> 后刷新。
+                  </>
+                }
+                actions={externalEmptyActions}
+              />
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
       )}

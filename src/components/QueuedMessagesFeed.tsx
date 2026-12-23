@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
   ChevronDown,
   ChevronUp,
   CircleAlert,
@@ -13,12 +12,6 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import {
-  removeAttachmentAndSyncSeq,
-  removeImagePlaceholderFromText,
-  resolveImageIndexList,
-} from '../lib/imagePlaceholders';
-import { useImeGuard } from '../lib/ime';
 import {
   filterVisibleQueuedCards,
   hasQueuedCardConfigChange,
@@ -37,6 +30,8 @@ import type {
 } from '../types/ipc';
 import { MessageAttachmentsRow, renderUserTextWithImageRefs } from './PromptAttachments';
 import { ENGINE_META } from './VendorLogo';
+
+export const MAX_VISIBLE_QUEUED_CARDS = 3;
 
 const PAUSE_REASON_LABELS: Record<QueuePauseReason, string> = {
   stopped: '手动停止',
@@ -85,8 +80,12 @@ export function canCardSteerNow(
   if (card.engine !== currentEngine) return false;
   if ((card.customAgentId ?? null) !== currentCustomAgentId) return false;
   const effectiveConfig: ActiveSessionModelConfig = {
-    model: normalizeConfigValue(snapshot.activeModel) ?? normalizeConfigValue(activeModelConfig?.model),
-    effort: normalizeConfigValue(snapshot.activeEffort) ?? normalizeConfigValue(activeModelConfig?.effort),
+    model:
+      normalizeConfigValue(snapshot.activeModel) ??
+      normalizeConfigValue(activeModelConfig?.model),
+    effort:
+      normalizeConfigValue(snapshot.activeEffort) ??
+      normalizeConfigValue(activeModelConfig?.effort),
   };
   if (hasQueuedCardConfigChange(card, effectiveConfig)) return false;
   return true;
@@ -105,18 +104,21 @@ export interface QueuedMessagesFeedProps {
   isBusy: boolean;
   modKey?: string;
   repoPath?: string | null;
-  /** Optional scroll container ref used for IntersectionObserver to drive the floating queue pill. */
-  feedRef?: React.RefObject<HTMLDivElement | null>;
   /** Highlighted head card ID during 150ms Cmd/Ctrl hold preview with empty composer. */
   highlightHeadCardId?: string | null;
   highlightPreviewLabel?: string | null;
+  /** Card ID currently loaded into the main Composer for backfill editing. */
+  editingCardId?: string | null;
   /** Live steer read-point statuses keyed by messageId. */
   steerStatuses?: Record<string, AcpSteerStatusEvent>;
-  onVisibilityChange?: (visible: boolean) => void;
   onOpenFile?: (path: string) => void;
   onPreviewImage?: (att: PromptAttachment) => void;
   onSendNow: (threadId: string, messageId: string, mode: QueuedSendNowMode) => void | Promise<void>;
-  onSendAll: (threadId: string, expectedRevision: number, messageIds: string[]) => void | Promise<void>;
+  onSendAll: (
+    threadId: string,
+    expectedRevision: number,
+    messageIds: string[],
+  ) => void | Promise<void>;
   onResumeQueue: (threadId: string) => void | Promise<void>;
   onClearQueue: (threadId: string) => void | Promise<void>;
   onDeleteCard: (threadId: string, messageId: string) => void | Promise<void>;
@@ -126,24 +128,17 @@ export interface QueuedMessagesFeedProps {
     beforeId?: string | null,
     afterId?: string | null,
   ) => void | Promise<void>;
-  onManageEditLease: (
-    threadId: string,
-    messageId: string,
-    editorId: string,
-    action: 'acquire' | 'renew' | 'release',
-    expectedFingerprint?: string,
-  ) => Promise<{ ok: boolean; reason?: string | null }>;
-  onSaveEdit: (
-    threadId: string,
-    messageId: string,
-    expectedFingerprint: string,
-    text: string,
-    attachments: PromptAttachment[],
-    editorId: string,
-  ) => Promise<{ updated: boolean; conflictReason?: string | null }>;
-  onRecoverConflictToComposer?: (text: string, reason: string) => void;
+  /** Backfill this queued card into the main Composer for editing (Wave 3B: zero inline bubble textarea). */
+  onRequestEditInComposer?: (card: QueuedMessageCard) => void | Promise<void>;
 }
 
+/**
+ * Wave 3B Restrained Queued Messages Stack:
+ * - No floating pill wrapper, no inline bubble editor, no 30s lease countdown timer.
+ * - Directly displays at most `MAX_VISIBLE_QUEUED_CARDS` (3) borderless-fill dashed rounded bubbles
+ *   with a compact fold/expand toggle for overflow cards.
+ * - Clicking `编辑` (or pressing `↑` in an empty Composer) loads the card directly into the main Composer.
+ */
 export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
   threadId,
   snapshot,
@@ -156,11 +151,10 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
   isBusy,
   modKey = '⌘',
   repoPath,
-  feedRef,
   highlightHeadCardId = null,
   highlightPreviewLabel = null,
+  editingCardId = null,
   steerStatuses = {},
-  onVisibilityChange,
   onOpenFile,
   onPreviewImage,
   onSendNow,
@@ -169,38 +163,33 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
   onClearQueue,
   onDeleteCard,
   onMoveCard,
-  onManageEditLease,
-  onSaveEdit,
-  onRecoverConflictToComposer,
+  onRequestEditInComposer,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const editorIdRef = useRef<string>(
-    `ed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-  );
-  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const editIme = useImeGuard();
-
-  const [editingCardId, setEditingCardId] = useState<string | null>(null);
-  const [editingFingerprint, setEditingFingerprint] = useState<string>('');
-  const [editingText, setEditingText] = useState<string>('');
-  const [editingAttachments, setEditingAttachments] = useState<PromptAttachment[]>([]);
-  const editingImageIndexList = useMemo(
-    () => resolveImageIndexList(editingAttachments),
-    [editingAttachments],
-  );
-  const [savingEdit, setSavingEdit] = useState(false);
+  const [expandedAll, setExpandedAll] = useState(false);
   const [sendingCardIds, setSendingCardIds] = useState<Record<string, boolean>>({});
-
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverInfo, setDragOverInfo] = useState<{
     targetId: string;
     position: 'before' | 'after';
   } | null>(null);
 
+  useEffect(() => {
+    setExpandedAll(false);
+  }, [threadId]);
+
   const visibleCards = useMemo(
     () => filterVisibleQueuedCards(snapshot?.cards, renderedUserItemIds),
     [snapshot?.cards, renderedUserItemIds],
   );
+
+  const displayedCards = useMemo(() => {
+    if (expandedAll || visibleCards.length <= MAX_VISIBLE_QUEUED_CARDS) {
+      return visibleCards;
+    }
+    return visibleCards.slice(0, MAX_VISIBLE_QUEUED_CARDS);
+  }, [expandedAll, visibleCards]);
+
+  const hiddenOverflowCount = Math.max(0, visibleCards.length - displayedCards.length);
 
   const triggerSendNow = useCallback(
     async (cardId: string, mode: QueuedSendNowMode) => {
@@ -238,164 +227,6 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
     [steerStatuses, threadId],
   );
 
-  // Release any active edit lease when switching threads or unmounting.
-  const activeEditRef = useRef<{ threadId: string; cardId: string } | null>(null);
-  useEffect(() => {
-    activeEditRef.current = editingCardId ? { threadId, cardId: editingCardId } : null;
-  }, [threadId, editingCardId]);
-
-  useEffect(() => {
-    setEditingCardId(null);
-    setEditingText('');
-    setEditingAttachments([]);
-    setEditingFingerprint('');
-    return () => {
-      const cur = activeEditRef.current;
-      if (cur) {
-        void onManageEditLease(cur.threadId, cur.cardId, editorIdRef.current, 'release').catch(
-          () => {},
-        );
-      }
-    };
-  }, [threadId, onManageEditLease]);
-
-  // Renew edit lease every 30s while an inline bubble editor is open.
-  useEffect(() => {
-    if (!editingCardId) return;
-    const timer = window.setInterval(() => {
-      void onManageEditLease(
-        threadId,
-        editingCardId,
-        editorIdRef.current,
-        'renew',
-        editingFingerprint,
-      ).catch(() => {});
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [threadId, editingCardId, editingFingerprint, onManageEditLease]);
-
-  // Observe whether the queued bubbles section is currently visible inside the chat feed scroll container.
-  useEffect(() => {
-    if (!onVisibilityChange) return;
-    if (visibleCards.length === 0) {
-      onVisibilityChange(true);
-      return;
-    }
-    const target = containerRef.current;
-    if (!target || typeof IntersectionObserver === 'undefined') {
-      onVisibilityChange(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) {
-          onVisibilityChange(entry.isIntersecting);
-        }
-      },
-      {
-        root: feedRef?.current ?? null,
-        threshold: 0.05,
-      },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [visibleCards.length, feedRef, onVisibilityChange]);
-
-  const startInlineEdit = useCallback(
-    async (card: QueuedMessageCard) => {
-      if (card.state === 'dispatched') return;
-      // Release previous lease if switching directly from another card
-      if (editingCardId && editingCardId !== card.id) {
-        await onManageEditLease(threadId, editingCardId, editorIdRef.current, 'release').catch(
-          () => {},
-        );
-      }
-      const leaseRes = await onManageEditLease(
-        threadId,
-        card.id,
-        editorIdRef.current,
-        'acquire',
-        card.bodyFingerprint,
-      );
-      if (!leaseRes.ok) {
-        if (leaseRes.reason === 'already_sent') {
-          onRecoverConflictToComposer?.(card.text, '这条消息已被发出，无法再编辑');
-        }
-        return;
-      }
-      setEditingCardId(card.id);
-      setEditingFingerprint(card.bodyFingerprint);
-      setEditingText(card.text);
-      setEditingAttachments(card.attachments ?? []);
-      window.requestAnimationFrame(() => {
-        const el = editTextareaRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    },
-    [editingCardId, onManageEditLease, onRecoverConflictToComposer, threadId],
-  );
-
-  const cancelInlineEdit = useCallback(async () => {
-    const cid = editingCardId;
-    setEditingCardId(null);
-    setEditingText('');
-    setEditingAttachments([]);
-    setEditingFingerprint('');
-    if (cid) {
-      await onManageEditLease(threadId, cid, editorIdRef.current, 'release').catch(() => {});
-    }
-  }, [editingCardId, onManageEditLease, threadId]);
-
-  const commitInlineEdit = useCallback(async () => {
-    if (!editingCardId || savingEdit) return;
-    if (!editingText.trim() && editingAttachments.length === 0) {
-      return;
-    }
-    setSavingEdit(true);
-    try {
-      const res = await onSaveEdit(
-        threadId,
-        editingCardId,
-        editingFingerprint,
-        editingText,
-        editingAttachments,
-        editorIdRef.current,
-      );
-      if (res.updated) {
-        setEditingCardId(null);
-        setEditingText('');
-        setEditingAttachments([]);
-        setEditingFingerprint('');
-      } else {
-        const reasonText =
-          res.conflictReason === 'already_sent'
-            ? '这条消息刚刚已被自动发出，已将你的修改安全保留在输入框中'
-            : '排队消息在编辑期间发生了变更，已将你的修改保留在输入框中';
-        const draftCopy = editingText;
-        setEditingCardId(null);
-        setEditingText('');
-        setEditingAttachments([]);
-        setEditingFingerprint('');
-        onRecoverConflictToComposer?.(draftCopy, reasonText);
-      }
-    } finally {
-      setSavingEdit(false);
-    }
-  }, [
-    editingCardId,
-    editingFingerprint,
-    editingText,
-    editingAttachments,
-    savingEdit,
-    onSaveEdit,
-    onRecoverConflictToComposer,
-    threadId,
-  ]);
-
   if (visibleCards.length === 0 && activeSteerPills.length === 0) {
     return null;
   }
@@ -410,7 +241,8 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
     Boolean(pause) ||
     blockedByInteraction ||
     hasReturned ||
-    Boolean(snapshot?.editingBlockedFromId);
+    Boolean(snapshot?.editingBlockedFromId) ||
+    Boolean(editingCardId);
 
   const headerStatusText = (() => {
     if (blockedByInteraction) {
@@ -419,7 +251,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
     if (pause) {
       return `已暂停 · ${PAUSE_REASON_LABELS[pause.reason] ?? pause.reason}`;
     }
-    if (snapshot?.editingBlockedFromId) {
+    if (editingCardId || snapshot?.editingBlockedFromId) {
       return `编辑锁定中 · ${visibleCards.length} 条`;
     }
     if (hasReturned && waitingCards.length === 0) {
@@ -430,11 +262,13 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
 
   const batchBlockReason = snapshot?.batchBlock ?? null;
   const batchBlockTip = describeBatchBlockReason(batchBlockReason);
-  const canClickSendAll = waitingCards.length >= 2 && !batchBlockReason && !isBusy;
+  const canClickSendAll = waitingCards.length >= 2 && !batchBlockReason && !isBusy && !editingCardId;
 
-  const editingBlockIdx = snapshot?.editingBlockedFromId
-    ? visibleCards.findIndex((c) => c.id === snapshot.editingBlockedFromId)
-    : -1;
+  const editingBlockIdx = (() => {
+    const targetId = editingCardId ?? snapshot?.editingBlockedFromId ?? null;
+    if (!targetId) return -1;
+    return visibleCards.findIndex((c) => c.id === targetId);
+  })();
 
   const handleMoveByOffset = (cardIdx: number, delta: -1 | 1) => {
     const targetIdx = cardIdx + delta;
@@ -450,7 +284,6 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
 
   return (
     <div
-      ref={containerRef}
       className="queued-feed-section"
       data-queued-section="true"
       aria-label="待发送消息队列"
@@ -464,7 +297,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
               className={`steer-status-pill phase-${st.phase}`}
               title={st.textPreview ? `中途注入：${st.textPreview}` : undefined}
             >
-              <Zap size={11} strokeWidth={1.7} />
+              <Zap size={11} strokeWidth={1.75} />
               <span className="steer-status-phase">{STEER_PHASE_LABELS[st.phase]}</span>
               {st.textPreview && (
                 <span className="steer-status-preview">“{st.textPreview}”</span>
@@ -474,7 +307,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
         </div>
       )}
 
-      {/* Lightweight Queued Section Header (>= 2 cards, paused, blocked, or editing) */}
+      {/* Lightweight Queued Section Header */}
       {showHeader && visibleCards.length > 0 && (
         <div
           className={`queued-section-header ${
@@ -483,9 +316,9 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
         >
           <span className="queued-section-title">
             {blockedByInteraction || hasReturned ? (
-              <CircleAlert size={12} strokeWidth={1.7} />
+              <CircleAlert size={12} strokeWidth={1.75} />
             ) : (
-              <Clock size={12} strokeWidth={1.7} />
+              <Clock size={12} strokeWidth={1.75} />
             )}
             <span>{headerStatusText}</span>
           </span>
@@ -497,7 +330,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                 className="queued-header-btn primary"
                 onClick={() => void onResumeQueue(threadId)}
               >
-                <Play size={11} strokeWidth={1.7} />
+                <Play size={11} strokeWidth={1.75} />
                 <span>继续排队</span>
               </button>
             )}
@@ -520,7 +353,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                   )
                 }
               >
-                <Send size={11} strokeWidth={1.7} />
+                <Send size={11} strokeWidth={1.75} />
                 <span>全部合并发送</span>
               </button>
             )}
@@ -531,15 +364,15 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
               title="清空所有排队中的消息"
               onClick={() => void onClearQueue(threadId)}
             >
-              <Trash size={11} strokeWidth={1.6} />
+              <Trash size={11} strokeWidth={1.75} />
               <span>清空</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* In-Conversation Right-Aligned Dashed Bubbles */}
-      {visibleCards.map((card, idx) => {
+      {/* Dashed Borderless-Fill Rounded-2xl Bubbles (capped at 3 visible unless expanded) */}
+      {displayedCards.map((card, idx) => {
         const isEditingThis = editingCardId === card.id;
         const isLeasedByOther = Boolean(card.editingBy && !isEditingThis);
         const isFrozenBehindEdit = editingBlockIdx >= 0 && idx > editingBlockIdx;
@@ -569,7 +402,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
 
         const statusLabel = (() => {
           if (isDispatched) return '正在发送…';
-          if (isEditingThis) return '编辑中（已锁定后续顺序）';
+          if (isEditingThis) return '正在主输入框编辑（已锁定队列）';
           if (isLeasedByOther) return '另一窗口正在编辑…';
           if (isReturned) return '发送失败';
           if (isFrozenBehindEdit) return '等待上方编辑完成';
@@ -623,7 +456,7 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
         return (
           <div
             key={card.id}
-            className={`msg-user queued ${isReturned ? 'is-returned' : ''} ${
+            className={`msg-user queued queued-dashed-row ${isReturned ? 'is-returned' : ''} ${
               isFrozenBehindEdit ? 'is-frozen-behind-edit' : ''
             } ${isEditingThis ? 'is-editing' : ''} ${
               isHighlightedPreview ? 'is-mod-preview' : ''
@@ -664,22 +497,21 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
             }}
           >
             <div
-              className={`msg-bubble queued ${isReturned ? 'is-returned' : ''} ${
+              className={`msg-bubble queued queued-dashed-bubble ${isReturned ? 'is-returned' : ''} ${
                 isEditingThis ? 'is-editing' : ''
               }`}
               onDoubleClick={() => {
-                if (!isEditingThis && !isDispatched) {
-                  void startInlineEdit(card);
+                if (!isEditingThis && !isDispatched && onRequestEditInComposer) {
+                  void onRequestEditInComposer(card);
                 }
               }}
               title={
-                !isEditingThis && !isDispatched ? '双击气泡可直接原地编辑' : undefined
+                !isEditingThis && !isDispatched
+                  ? '点击编辑按钮或双击，将此条消息回填至主输入框编辑'
+                  : undefined
               }
             >
-              {/* Inline badges (cross-engine / config change / preview) */}
-              {(isCrossEngine ||
-                hasConfigChange ||
-                isHighlightedPreview) && (
+              {(isCrossEngine || hasConfigChange || isHighlightedPreview) && (
                 <div className="msg-queued-badges">
                   {isHighlightedPreview && (
                     <span className="msg-queued-badge accent">
@@ -697,244 +529,138 @@ export const QueuedMessagesFeed: React.FC<QueuedMessagesFeedProps> = ({
                 </div>
               )}
 
-              {isEditingThis ? (
-                <div className="msg-queued-editor">
-                  {editingAttachments.length > 0 && (
-                    <div className="msg-queued-editor-atts">
-                      {editingAttachments.map((att, idx) => {
-                        const imgIdx =
-                          att.kind === 'image' ? editingImageIndexList[idx] : null;
-                        return (
-                        <span key={att.id} className="msg-queued-att-chip">
-                          {imgIdx !== null && (
-                            <span className="msg-queued-att-idx">#{imgIdx}</span>
-                          )}
-                          <span className="msg-queued-att-name">{att.name}</span>
-                          <button
-                            type="button"
-                            className="icon-btn xs"
-                            title="移除附件"
-                            onClick={() => {
-                              setEditingAttachments((prev) =>
-                                removeAttachmentAndSyncSeq(prev, att.id).nextAttachments,
-                              );
-                              if (imgIdx !== null) {
-                                setEditingText((prevText) =>
-                                  removeImagePlaceholderFromText(prevText, imgIdx).nextText,
-                                );
-                              }
-                            }}
-                          >
-                            <X size={11} strokeWidth={1.7} />
-                          </button>
-                        </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                  <textarea
-                    ref={editTextareaRef}
-                    className="msg-queued-textarea"
-                    rows={Math.min(8, Math.max(2, editingText.split('\n').length))}
-                    value={editingText}
-                    onChange={(e) => setEditingText(e.target.value)}
-                    {...editIme.compositionProps}
-                    onKeyDown={(e) => {
-                      if (editIme.handleImeKeyDown(e)) return;
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        void cancelInlineEdit();
-                      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                        e.preventDefault();
-                        void commitInlineEdit();
-                      }
-                    }}
-                    placeholder="编辑待发送内容…"
-                    aria-label="编辑排队消息"
-                  />
-                  <div className="msg-queued-editor-footer">
-                    <span className="msg-queued-editor-hint">
-                      编辑期间已自动锁定队列顺序
-                    </span>
-                    <div className="msg-queued-editor-btns">
-                      <button
-                        type="button"
-                        className="queued-header-btn"
-                        disabled={savingEdit}
-                        onClick={() => void cancelInlineEdit()}
-                      >
-                        <span>取消 (Esc)</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="queued-header-btn primary"
-                        disabled={
-                          savingEdit ||
-                          (!editingText.trim() && editingAttachments.length === 0)
-                        }
-                        onClick={() => void commitInlineEdit()}
-                      >
-                        <Check size={11} strokeWidth={1.8} />
-                        <span>保存 ({modKey}↵)</span>
-                      </button>
-                    </div>
-                  </div>
+              <MessageAttachmentsRow
+                attachments={card.attachments}
+                repoPath={repoPath}
+                onOpenFile={onOpenFile}
+                onPreviewImage={onPreviewImage}
+              />
+              {(card.mention || card.text) && (
+                <div className="msg-user-text">
+                  {card.mention && <span className="mention-ink">{card.mention} </span>}
+                  {renderUserTextWithImageRefs(card.text, card.attachments, onPreviewImage)}
                 </div>
-              ) : (
-                <>
-                  <MessageAttachmentsRow
-                    attachments={card.attachments}
-                    repoPath={repoPath}
-                    onOpenFile={onOpenFile}
-                    onPreviewImage={onPreviewImage}
-                  />
-                  {(card.mention || card.text) && (
-                    <div className="msg-user-text">
-                      {card.mention && (
-                        <span className="mention-ink">{card.mention} </span>
-                      )}
-                      {renderUserTextWithImageRefs(card.text, card.attachments, onPreviewImage)}
-                    </div>
-                  )}
-                  {isReturned && card.returnedReason && (
-                    <div className="msg-queued-error-note">
-                      <CircleAlert size={12} strokeWidth={1.7} />
-                      <span>{card.returnedReason}</span>
-                    </div>
-                  )}
-                </>
+              )}
+              {isReturned && card.returnedReason && (
+                <div className="msg-queued-error-note">
+                  <CircleAlert size={12} strokeWidth={1.75} />
+                  <span>{card.returnedReason}</span>
+                </div>
               )}
             </div>
 
-            {/* Action Bar below the right-aligned dashed bubble */}
-            {!isEditingThis && (
-              <div className="msg-queued-bar">
-                <span className={`msg-queued-status ${isReturned ? 'is-error' : ''}`}>
-                  {isReturned ? (
-                    <CircleAlert size={11} strokeWidth={1.6} />
-                  ) : (
-                    <Clock size={11} strokeWidth={1.6} />
-                  )}
-                  <span>{statusLabel}</span>
-                </span>
-
-                {!isDispatched && (
-                  <div className="msg-queued-actions">
-                    {canReorder && (
-                      <div className="msg-queued-reorder-group">
-                        <button
-                          type="button"
-                          className="icon-btn xs"
-                          disabled={idx === 0}
-                          title="上移一条"
-                          aria-label="上移待发送消息"
-                          onClick={() => handleMoveByOffset(idx, -1)}
-                        >
-                          <ChevronUp size={12} strokeWidth={1.7} />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn xs"
-                          disabled={idx === visibleCards.length - 1}
-                          title="下移一条"
-                          aria-label="下移待发送消息"
-                          onClick={() => handleMoveByOffset(idx, 1)}
-                        >
-                          <ChevronDown size={12} strokeWidth={1.7} />
-                        </button>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      className={`link-btn ${
-                        actionSpec.icon === 'steer' ? 'is-steer' : ''
-                      }`}
-                      disabled={blockedByInteraction || Boolean(sendingCardIds[card.id])}
-                      title={
-                        blockedByInteraction
-                          ? '请先处理待确认的权限审批或提问'
-                          : actionSpec.title
-                      }
-                      onClick={() => void triggerSendNow(card.id, actionSpec.mode)}
-                    >
-                      {actionSpec.icon === 'retry' ? (
-                        <RotateCw size={11} strokeWidth={1.7} />
-                      ) : actionSpec.icon === 'send' ? (
-                        <Send size={11} strokeWidth={1.6} />
-                      ) : (
-                        <Zap size={11} strokeWidth={1.6} />
-                      )}
-                      <span>{actionSpec.label}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="icon-btn xs"
-                      title="气泡内原地编辑"
-                      aria-label="编辑待发送消息"
-                      onClick={() => void startInlineEdit(card)}
-                    >
-                      <Pencil size={12} strokeWidth={1.6} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className="icon-btn xs danger"
-                      title="取消这条待发送消息"
-                      aria-label="取消待发送消息"
-                      onClick={() => void onDeleteCard(threadId, card.id)}
-                    >
-                      <X size={12} strokeWidth={1.6} />
-                    </button>
-                  </div>
+            <div className="msg-queued-bar">
+              <span className={`msg-queued-status ${isReturned ? 'is-error' : ''}`}>
+                {isReturned ? (
+                  <CircleAlert size={11} strokeWidth={1.75} />
+                ) : (
+                  <Clock size={11} strokeWidth={1.75} />
                 )}
-              </div>
-            )}
+                <span>{statusLabel}</span>
+              </span>
+
+              {!isDispatched && (
+                <div className="msg-queued-actions">
+                  {canReorder && (
+                    <div className="msg-queued-reorder-group">
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        disabled={idx === 0}
+                        title="上移一条"
+                        aria-label="上移待发送消息"
+                        onClick={() => handleMoveByOffset(idx, -1)}
+                      >
+                        <ChevronUp size={12} strokeWidth={1.75} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        disabled={idx === visibleCards.length - 1}
+                        title="下移一条"
+                        aria-label="下移待发送消息"
+                        onClick={() => handleMoveByOffset(idx, 1)}
+                      >
+                        <ChevronDown size={12} strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className={`link-btn ${actionSpec.icon === 'steer' ? 'is-steer' : ''}`}
+                    disabled={
+                      blockedByInteraction ||
+                      isEditingThis ||
+                      Boolean(sendingCardIds[card.id])
+                    }
+                    title={
+                      blockedByInteraction
+                        ? '请先处理待确认的权限审批或提问'
+                        : actionSpec.title
+                    }
+                    onClick={() => void triggerSendNow(card.id, actionSpec.mode)}
+                  >
+                    {actionSpec.icon === 'retry' ? (
+                      <RotateCw size={11} strokeWidth={1.75} />
+                    ) : actionSpec.icon === 'send' ? (
+                      <Send size={11} strokeWidth={1.75} />
+                    ) : (
+                      <Zap size={11} strokeWidth={1.75} />
+                    )}
+                    <span>{actionSpec.label}</span>
+                  </button>
+
+                  {onRequestEditInComposer && (
+                    <button
+                      type="button"
+                      className={`icon-btn xs ${isEditingThis ? 'active' : ''}`}
+                      title="回填至主输入框编辑（空输入框按 ↑ 也可快速编辑）"
+                      aria-label="编辑待发送消息"
+                      onClick={() => void onRequestEditInComposer(card)}
+                    >
+                      <Pencil size={12} strokeWidth={1.75} />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="icon-btn xs danger"
+                    title="取消这条待发送消息"
+                    aria-label="取消待发送消息"
+                    onClick={() => void onDeleteCard(threadId, card.id)}
+                  >
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         );
       })}
-    </div>
-  );
-};
 
-export interface QueuedFloatingPillProps {
-  visibleCount: number;
-  pausedReason?: QueuePauseReason | null;
-  blockedByInteraction?: boolean;
-  returnedCount?: number;
-  onJumpToQueue: () => void;
-}
-
-export const QueuedFloatingPill: React.FC<QueuedFloatingPillProps> = ({
-  visibleCount,
-  pausedReason,
-  blockedByInteraction,
-  returnedCount = 0,
-  onJumpToQueue,
-}) => {
-  if (visibleCount <= 0) return null;
-  const label = blockedByInteraction
-    ? `${visibleCount} 条等待确认`
-    : pausedReason
-    ? `${visibleCount} 条已暂停`
-    : returnedCount > 0 && returnedCount === visibleCount
-    ? `${returnedCount} 条发送失败待重试`
-    : `${visibleCount} 条待发送`;
-
-  return (
-    <div className="queued-floating-pill-wrap">
-      <button
-        type="button"
-        className={`queued-floating-pill ${
-          pausedReason || blockedByInteraction || returnedCount > 0 ? 'is-attention' : ''
-        }`}
-        onClick={onJumpToQueue}
-        title="跳转到底部待发送消息气泡"
-      >
-        <ChevronDown size={13} strokeWidth={1.8} />
-        <span>{label}</span>
-      </button>
+      {/* Overflow Fold/Expand Toggle when > 3 queued cards */}
+      {visibleCards.length > MAX_VISIBLE_QUEUED_CARDS && (
+        <div className="queued-overflow-toggle-wrap">
+          <button
+            type="button"
+            className="queued-overflow-toggle"
+            onClick={() => setExpandedAll((v) => !v)}
+          >
+            {expandedAll ? (
+              <>
+                <ChevronUp size={12} strokeWidth={1.75} />
+                <span>收起至前 {MAX_VISIBLE_QUEUED_CARDS} 条排队消息</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown size={12} strokeWidth={1.75} />
+                <span>展开其余 {hiddenOverflowCount} 条排队消息</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

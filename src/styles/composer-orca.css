@@ -19,7 +19,7 @@
     border-radius: 16px;
     background: var(--surface-elevated);
     border: 1px solid var(--border-subtle, var(--line-mid));
-    box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.08);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
     display: flex;
     flex-direction: column;
     position: relative;
@@ -34,7 +34,7 @@
   [data-theme="linear"] .orca-composer-card,
   [data-theme="vesper"] .orca-composer-card,
   [data-theme="flexoki"] .orca-composer-card {
-    box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.36);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   }
 
   .orca-composer-card:hover {
@@ -43,13 +43,13 @@
 
   .orca-composer-card:focus-within {
     border-color: var(--line-strong);
-    box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.14);
+    box-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.08);
   }
 
   [data-theme="linear"] .orca-composer-card:focus-within,
   [data-theme="vesper"] .orca-composer-card:focus-within,
   [data-theme="flexoki"] .orca-composer-card:focus-within {
-    box-shadow: 0 8px 26px -6px rgba(0, 0, 0, 0.48);
+    box-shadow: 0 2px 12px -4px rgba(0, 0, 0, 0.34);
   }
 
   .orca-composer-card.drag-over {
@@ -287,6 +287,326 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
     pointer-events: none;
+  }
+
+  /* Atomic Non-Editable Inline @ Mention Chip (file, folder, diff, commit, terminal, bot, todo, symbol) */
+  .orca-mention-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 6px;
+    margin: 0 1.5px;
+    vertical-align: -4px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-modify: read-only;
+    color: var(--accent-signal);
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+    transition:
+      background 110ms var(--ease-fast),
+      box-shadow 110ms var(--ease-fast);
+  }
+
+  .orca-mention-chip.cat-file,
+  .orca-mention-chip.cat-folder,
+  .orca-mention-chip.cat-symbol {
+    color: var(--ink-primary);
+    background: color-mix(in srgb, var(--ink-primary) 7%, transparent);
+    box-shadow: inset 0 0 0 1px var(--line-mid);
+  }
+
+  .orca-mention-chip.cat-diff {
+    color: var(--ok-ink);
+  }
+
+  .orca-mention-chip.cat-commit {
+    color: var(--warn-ink);
+  }
+
+  .orca-mention-chip.cat-terminal {
+    color: var(--ink-secondary);
+    background: color-mix(in srgb, var(--ink-secondary) 10%, transparent);
+    box-shadow: inset 0 0 0 1px var(--line-mid);
+  }
+
+  .orca-mention-chip.cat-todo {
+    color: var(--accent-signal);
+  }
+
+  .orca-mention-chip.cat-bot {
+    padding-left: 4px;
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    color: var(--accent-signal);
+  }
+
+  .orca-mention-chip.is-selected,
+  .orca-mention-chip.is-chip-selected {
+    background: color-mix(in srgb, currentColor 18%, transparent);
+    box-shadow:
+      inset 0 0 0 1.25px currentColor,
+      0 0 0 2px var(--accent-ring);
+  }
+
+  .orca-mention-chip-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0.88;
+    pointer-events: none;
+  }
+
+  .orca-mention-monogram {
+    width: 14px;
+    height: 14px;
+    font-size: 8.5px;
+    border-radius: 3.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+
+  .orca-mention-chip-label {
+    pointer-events: none;
+  }
+
+  .orca-mention-chip-range {
+    opacity: 0.72;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  /* Wave 3B & M1 Seam Banners inside Composer */
+  .orca-editing-queued-bar,
+  .orca-auto-compact-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    background: color-mix(in srgb, var(--accent-bg) 55%, var(--surface-panel));
+    color: var(--ink-primary);
+    font-size: 12px;
+    border-radius: 15px 15px 0 0;
+  }
+
+  .orca-auto-compact-bar {
+    background: color-mix(in srgb, var(--warn-bg) 55%, var(--surface-panel));
+    color: var(--warn-ink);
+  }
+
+  .orca-editing-queued-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .orca-editing-queued-hint {
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-left: 4px;
+  }
+
+  .orca-seam-cancel-btn {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    background: transparent;
+    border: 1px solid var(--line-soft);
+    flex-shrink: 0;
+    transition: background var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-seam-cancel-btn:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  /* Compact Token Volume Estimate Micro-Badge */
+  .orca-token-est-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 4px 14px 0;
+  }
+
+  .orca-token-est-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-muted);
+    background: var(--surface-recessed);
+    border: 1px solid var(--line-soft);
+  }
+
+  .orca-token-est-badge.is-large {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  /* Semantic Bottom-Bar Chips (Non-default Permission Mode & Amber Plan Mode) */
+  .orca-semantic-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-ctl);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    border: 1px solid var(--line-soft);
+    background: var(--surface-recessed);
+    color: var(--ink-secondary);
+    transition:
+      background var(--dur-fast) var(--ease-fast),
+      color var(--dur-fast) var(--ease-fast),
+      border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-semantic-chip:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .orca-semantic-chip.tone-warn,
+  .orca-semantic-chip.tone-plan {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  .orca-semantic-chip.tone-plan:hover,
+  .orca-semantic-chip.tone-warn:hover {
+    background: color-mix(in srgb, var(--warn-bg) 80%, var(--hover));
+  }
+
+  /* Wave 3B Context Meter (>=60% pct pill & >=85% amber one-click compact button) */
+  .orca-ctx-ring-btn.has-pct {
+    width: auto;
+    padding: 0 7px;
+    gap: 5px;
+  }
+
+  .orca-ctx-pct {
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-secondary);
+  }
+
+  .orca-ctx-compact-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--r-ctl);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease-fast);
+  }
+
+  .orca-ctx-compact-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--warn-bg) 75%, var(--hover));
+  }
+
+  .orca-ctx-compact-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .orca-ctx-compact-btn .orca-ctx-pct {
+    color: currentColor;
+  }
+
+  .orca-action-btn.queue-btn.is-steer-preview {
+    color: var(--accent-signal);
+    border-color: var(--accent-border);
+    background: var(--accent-bg);
+  }
+
+  /* Wave 3B Adaptive Transparent ContextStrip below Composer */
+  .orca-context-footer.is-compact .orca-meta-item-label {
+    display: none;
+  }
+
+  .orca-meta-firewall {
+    color: var(--warn-ink);
+  }
+
+  .orca-meta-stash {
+    color: var(--accent-signal);
+  }
+
+  /* Wave 3B Dashed Transparent Rounded-2xl Queued Bubbles & Overflow Toggle */
+  .msg-bubble.queued.queued-dashed-bubble {
+    background: transparent;
+    border: 1px dashed var(--line-strong);
+    border-radius: 16px;
+    box-shadow: none;
+  }
+
+  .msg-bubble.queued.queued-dashed-bubble.is-editing {
+    border-color: var(--accent-signal);
+    background: color-mix(in srgb, var(--accent-bg) 45%, transparent);
+  }
+
+  .queued-overflow-toggle-wrap {
+    display: flex;
+    justify-content: flex-end;
+    padding: 2px 0 4px;
+  }
+
+  .queued-overflow-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--r-pill);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    background: transparent;
+    border: 1px dashed var(--line-mid);
+    transition: color var(--dur-fast) var(--ease-fast), border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  .queued-overflow-toggle:hover {
+    color: var(--ink-primary);
+    border-color: var(--line-strong);
   }
 
   /* Left / Right Split Bottom Toolbar */

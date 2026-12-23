@@ -46,6 +46,9 @@ export interface ModelEffortPickerProps {
   busy?: boolean;
   pendingForNextTurn?: boolean;
   popoverAlign?: PopoverHorizontalAlign;
+  /** Optional initial search filter pre-filled when opened via `/model <query>`. */
+  initialSearchQuery?: string;
+  onInitialSearchConsumed?: () => void;
   onSelectEngine: (engine: EngineId) => void;
   onSelectCustomAgent: (customAgentId: string) => void;
   onSelectConfig: (configId: string, value: string) => void;
@@ -155,6 +158,8 @@ export function ModelEffortPicker({
   busy = false,
   pendingForNextTurn = false,
   popoverAlign = 'end',
+  initialSearchQuery = '',
+  onInitialSearchConsumed,
   onSelectEngine,
   onSelectCustomAgent,
   onSelectConfig,
@@ -338,7 +343,12 @@ export function ModelEffortPicker({
     };
   }, [open, searchIme]);
 
-  const showModelSearch = Boolean(modelOption && modelOption.options.length > SEARCH_THRESHOLD);
+  const showModelSearch = Boolean(
+    modelOption &&
+      (modelOption.options.length > SEARCH_THRESHOLD ||
+        searchQuery.trim().length > 0 ||
+        initialSearchQuery.trim().length > 0),
+  );
   const isPopoverReady = open && popoverLayout !== null;
 
   useEffect(() => {
@@ -352,6 +362,10 @@ export function ModelEffortPicker({
       setSearchQuery('');
       return undefined;
     }
+    if (initialSearchQuery.trim().length > 0) {
+      setSearchQuery(initialSearchQuery.trim());
+      onInitialSearchConsumed?.();
+    }
     if (!isPopoverReady) return undefined;
     const raf = requestAnimationFrame(() => {
       selectedAgentRowRef.current?.scrollIntoView({ block: 'nearest' });
@@ -361,7 +375,15 @@ export function ModelEffortPicker({
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [open, isPopoverReady, showModelSearch, engine, activeCustomAgent?.id]);
+  }, [
+    open,
+    isPopoverReady,
+    showModelSearch,
+    engine,
+    activeCustomAgent?.id,
+    initialSearchQuery,
+    onInitialSearchConsumed,
+  ]);
 
   const filteredModels = useMemo(() => {
     if (!modelOption) return [];

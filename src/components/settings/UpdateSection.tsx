@@ -734,7 +734,7 @@ export function UpdateSection({
             )}
           </div>
 
-          <div className="studio-card update-notes-card">
+          <div className="ks-card update-notes-card">
             {updateInfo.releaseName && (
               <div className="update-notes-title">
                 <FileText size={13} strokeWidth={1.6} color="var(--ink-muted)" />

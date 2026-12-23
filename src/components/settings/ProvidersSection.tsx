@@ -221,6 +221,7 @@ export function ProvidersSection({
   const [customEnvEntries, setCustomEnvEntries] = useState<EnvEntry[]>([]);
 
   useEffect(() => {
+    if (!engineMenuOpen) return undefined;
     const onDocClick = (e: MouseEvent) => {
       if (engineMenuRef.current && !engineMenuRef.current.contains(e.target as Node)) {
         setEngineMenuOpen(false);
@@ -228,6 +229,8 @@ export function ProvidersSection({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setEngineMenuOpen(false);
       }
     };
@@ -237,7 +240,7 @@ export function ProvidersSection({
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, []);
+  }, [engineMenuOpen]);
 
   useEffect(() => {
     if (!initialExpandedEngine) return;

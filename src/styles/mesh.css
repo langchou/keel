@@ -2135,12 +2135,43 @@
   .tool-disclosure-panel {
     width: calc(100% - 7px);
     max-width: 100%;
-    padding: 4px 0 4px 12px;
+    padding: 14px 0 16px 12px;
     margin-left: 7px;
     border-left: 1.5px solid var(--line-soft);
-    max-height: 320px;
+    max-height: min(288px, 50dvh);
     overflow-y: auto;
     overscroll-behavior: contain;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      #000 12px,
+      #000 calc(100% - 14px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0%,
+      #000 12px,
+      #000 calc(100% - 14px),
+      transparent 100%
+    );
+  }
+
+  .work-group-thought {
+    font-size: var(--t-small);
+    line-height: 1.62;
+    color: var(--ink-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    user-select: text;
+    padding: 2px 4px 4px 0;
+  }
+
+  .work-group-thought + .tool-call-list {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line-soft);
   }
 
   .tool-disclosure-panel .tool-call-list {
@@ -2166,7 +2197,16 @@
     transition: background var(--dur-fast) var(--ease-fast);
   }
 
+  .tool-call-row-wrap {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+  }
+
   .tool-call-row {
+    flex: 1;
     width: 100%;
     max-width: 100%;
     min-width: 0;
@@ -2179,8 +2219,38 @@
     overflow: hidden;
     color: var(--ink-secondary);
     text-align: left;
+    user-select: text;
     transition: background var(--dur-fast) var(--ease-fast),
       color var(--dur-fast) var(--ease-fast);
+  }
+
+  .tool-call-detail-toggle {
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+    transition: background var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast);
+  }
+
+  .tool-call-detail-toggle:hover {
+    background: var(--hover);
+    color: var(--ink-primary);
+  }
+
+  .tool-call-jump-ico {
+    color: var(--ink-muted);
+    opacity: 0.45;
+    flex-shrink: 0;
+    transition: opacity var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast);
+  }
+
+  .tool-call-item.is-file-jump .tool-call-row:hover .tool-call-jump-ico {
+    opacity: 1;
+    color: var(--accent-signal);
   }
 
   .tool-call-row:not(.static):hover,
@@ -2267,12 +2337,17 @@
     border-radius: var(--r-sm);
     background: var(--surface-recessed);
     box-shadow: inset 0 0 0 1px var(--line-soft);
-    font-size: var(--t-meta);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     line-height: 1.55;
     color: var(--ink-secondary);
     white-space: pre-wrap;
     word-break: break-word;
     overflow-wrap: anywhere;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    user-select: text;
   }
 
   /* =====================================================================

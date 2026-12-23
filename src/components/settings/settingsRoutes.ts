@@ -202,3 +202,84 @@ export function resolveDeepLinkSection(tab?: SettingsTab | null): DeepLinkSectio
       return null;
   }
 }
+
+export interface SettingsSearchKeyTargetLike {
+  tagName?: string;
+  isContentEditable?: boolean;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => unknown;
+}
+
+export interface SettingsSearchKeyEventLike {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  defaultPrevented?: boolean;
+  target?: EventTarget | SettingsSearchKeyTargetLike | null;
+}
+
+export interface SettingsSearchShortcutOptions {
+  isImeComposing?: boolean;
+  hasOpenModal?: boolean;
+  activeElement?: EventTarget | SettingsSearchKeyTargetLike | null;
+}
+
+const EDITABLE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="textbox"], [role="combobox"], [role="searchbox"], [role="dialog"][aria-modal="true"]';
+
+function isEditableSettingsTarget(
+  raw: EventTarget | SettingsSearchKeyTargetLike | null | undefined,
+): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const target = raw as SettingsSearchKeyTargetLike;
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const role =
+    typeof target.getAttribute === 'function'
+      ? (target.getAttribute('role')?.toLowerCase() ?? '')
+      : '';
+  if (role === 'textbox' || role === 'combobox' || role === 'searchbox') {
+    return true;
+  }
+  return typeof target.closest === 'function'
+    ? Boolean(target.closest(EDITABLE_TARGET_SELECTOR))
+    : false;
+}
+
+/**
+ * Determine whether a keydown event inside `SettingsView` should focus the left settings search box.
+ * Supports `⌘F` / `Ctrl+F` and bare `/` while guarding active inputs, contenteditable elements,
+ * open modal dialogs, and CJK IME composition sessions.
+ */
+export function shouldFocusSettingsSearchKey(
+  e: SettingsSearchKeyEventLike,
+  opts?: SettingsSearchShortcutOptions,
+): boolean {
+  if (e.defaultPrevented) return false;
+  if (e.isComposing || e.keyCode === 229 || opts?.isImeComposing) return false;
+  if (opts?.hasOpenModal) return false;
+
+  const keyLower = (e.key ?? '').toLowerCase();
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && keyLower === 'f') {
+    return true;
+  }
+
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+    return false;
+  }
+
+  if (isEditableSettingsTarget(e.target) || isEditableSettingsTarget(opts?.activeElement)) {
+    return false;
+  }
+
+  return true;
+}

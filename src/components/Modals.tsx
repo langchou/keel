@@ -39,6 +39,7 @@ import type {
 } from '../types/ipc';
 import { AnchoredPopover, DialogShell } from './motion/Overlays';
 import { SlidingIndicator } from './motion/SlidingIndicator';
+import { KeelEmptyState } from './KeelEmptyState';
 import { ENGINE_META, ENGINE_ORDER, EngineLogo } from './VendorLogo';
 
 const MEM_SCOPE_LABEL: Record<MemoryScope, string> = {
@@ -603,8 +604,9 @@ const CMD_PALETTE_UPGRADE_CSS = `
 
   .cmd-palette-card .cmd-row {
     height: auto;
-    min-height: 36px;
-    padding: 6px 10px;
+    min-height: 32px;
+    padding: 5px 8px;
+    border-radius: 5px;
   }
 
   .cmd-row-main {
@@ -1154,9 +1156,13 @@ export function CommandPaletteModal({
 
       <div className="cmd-list" role="listbox" aria-label="命令列表">
         {groups.length === 0 ? (
-          <div className="cmd-empty">
-            未找到匹配「{query.trim()}」的命令、线程或配置项
-          </div>
+          <KeelEmptyState
+            compact
+            className="cmd-empty"
+            icon={<Search size={18} strokeWidth={1.65} />}
+            title="未找到匹配项"
+            description={`没有与「${query.trim()}」匹配的命令、线程或配置项。`}
+          />
         ) : (
           groups.map((group) => (
             <React.Fragment key={group.id}>
@@ -1790,20 +1796,22 @@ export function ConfirmActionModal({
           <X size={16} strokeWidth={1.6} />
         </button>
       </div>
-      <div className="confirm-modal-body">{description}</div>
-      <div className="confirm-modal-foot">
-        <button type="button" className="btn ghost sm" disabled={busy} onClick={onClose}>
-          {cancelLabel}
-        </button>
-        <button
-          type="button"
-          className="btn danger-solid sm"
-          disabled={busy}
-          autoFocus
-          onClick={() => void handleConfirm()}
-        >
-          {busy ? '处理中…' : confirmLabel}
-        </button>
+      <div className="modal-form">
+        <p className="market-detail-text">{description}</p>
+        <div className="modal-foot">
+          <button type="button" className="btn ghost sm" disabled={busy} onClick={onClose}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className="btn danger-solid sm"
+            disabled={busy}
+            autoFocus
+            onClick={() => void handleConfirm()}
+          >
+            {busy ? '处理中…' : confirmLabel}
+          </button>
+        </div>
       </div>
     </DialogShell>
   );

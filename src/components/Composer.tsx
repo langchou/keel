@@ -9,28 +9,34 @@ import React, {
   useState,
 } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowUp,
   AtSign,
   Check,
   ChevronRight,
   ChevronUp,
-  Clock,
+  Compass,
+  CornerUpRight,
   FileCode,
   Folder,
   FolderPlus,
   GitBranch,
   Image as ImageIcon,
+  ListPlus,
   LoaderCircle,
   MessageCircleQuestion,
   Paperclip,
+  Pencil,
   Play,
   Plus,
   Server,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   ShieldHalf,
+  Shrink,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   flushComposerDrafts,
@@ -40,6 +46,13 @@ import {
   setComposerDraftText,
 } from '../lib/composerDraftStore';
 import {
+  estimateContextMentionTokens,
+  filterMentionableBots,
+  getStashedComposerDraft,
+  setStashedComposerDraft,
+  unquoteMentionPath,
+} from '../lib/contextMentions';
+import {
   applyImagePlaceholderOps,
   insertImagePlaceholdersAtSelection,
   removeImagePlaceholderFromText,
@@ -47,6 +60,12 @@ import {
 } from '../lib/imagePlaceholders';
 import { useImeGuard } from '../lib/ime';
 import { isTauriRuntime } from '../lib/ipc';
+import {
+  resolveSlashSelectionBehavior,
+  type LocalSkillCandidate,
+  type SlashArgTriggerMatch,
+} from '../lib/slashCommands';
+import type { MentionChipCategory, MentionChipMeta } from '../lib/composerDocument';
 import type { ThreadContextUsage } from '../lib/streamStore';
 import { formatCompactTokens } from '../lib/telemetry';
 import type {
@@ -54,6 +73,8 @@ import type {
   AcpPermissionRequestEvent,
   AcpPlanEntry,
   AcpSlashCommand,
+  BotTodoRecord,
+  CodeSymbolItem,
   CustomAcpAgent,
   DiffFile,
   EngineHealthProbeResult,
@@ -63,10 +84,12 @@ import type {
   PermissionMode,
   PromptAttachment,
   PromptDeliveryPreference,
+  QueuedMessageCard,
   SharedBotRecord,
   SteeringCapability,
   StreamItem,
   WorkerNode,
+  WorkspaceTreeNode,
 } from '../types/ipc';
 import {
   extractRoutedTargets,
@@ -91,6 +114,7 @@ import {
   type ComposerTriggerMatch,
   type MentionCommitCandidate,
   type MentionTerminalCandidate,
+  type SlashArgCandidate,
 } from './ComposerMentionsPopover';
 import { ModelEffortPicker } from './ModelEffortPicker';
 import { AnimatePresence, m } from 'motion/react';
@@ -203,15 +227,58 @@ export interface ComposerProps {
   onOpenHandoffModal?: () => void;
   /** Live ACP slash commands from `acp:commands_updated` / `getAcpSlashCommands` */
   acpCommands?: AcpSlashCommand[];
+  /** Pre-scanned local / workspace / Bot skills exposed as `/skill:<name>` */
+  localSkills?: LocalSkillCandidate[];
   /** Workspace file paths for `@file` & `@folder` mentions */
   workspaceFiles?: string[];
+  /** Backend `workspace_search_files` results (25k files / depth 12) */
+  searchFileNodes?: WorkspaceTreeNode[];
+  /** Paths currently open in RightStage preview / diff (highest rank tier) */
+  openRightStagePaths?: ReadonlySet<string>;
+  /** Recently opened/referenced file paths LRU(16) */
+  recentLruPaths?: ReadonlySet<string>;
   /** Active Git diff files for `@diff` mentions */
   diffFiles?: DiffFile[];
   diffSummary?: string;
   recentCommits?: MentionCommitCandidate[];
   terminals?: MentionTerminalCandidate[];
+  /** Local bot_todos for `@todo` (`@#seq`) mentions */
+  todos?: BotTodoRecord[];
+  /** Symbol candidates for `@sym:` / `@file#sym` */
+  symbolResults?: Array<{ filePath: string; symbol: CodeSymbolItem }>;
+  /** Current thread's standalone 1v1 Bot (excluded from `@Bot` menu to avoid self-mention) */
+  activeStandaloneBotId?: string | null;
+  activeStandaloneBotHandle?: string | null;
+  /** Whether current repo has local-only firewall enabled (blocks remote Bots) */
+  repoFirewall?: boolean;
+  /** Local mesh node ID for distinguishing remote vs local Bots */
+  localNodeId?: string | null;
+  onSearchFilesQuery?: (query: string) => void;
+  onSearchSymbols?: (targetFilePath: string | null, query: string) => void;
+  onRequestCommits?: () => void;
+  onRequestTerminals?: () => void;
+  onTouchFileLru?: (relPath: string) => void;
+  onOpenTodo?: (todoRef: string) => void;
   /** Optional custom handler when a slash command is chosen from the popover */
   onSlashCommand?: (item: ComposerSlashItem) => boolean | void;
+  /** Immediately execute a zero-arg/optional-arg slash command (Enter in `/` menu without 2nd Enter) */
+  onExecuteSlashNow?: (commandText: string) => void | Promise<void>;
+
+  /* ── Wave 3B: Queued Message Backfill Edit in Main Composer ── */
+  editingQueuedCard?: QueuedMessageCard | null;
+  onStartEditLatestQueued?: () => boolean;
+  onSaveEditingQueued?: (text: string) => void | Promise<void>;
+  onCancelEditingQueued?: () => void;
+
+  /* ── Session Execution Mode (`/plan`) & Pending Auto-Compact ── */
+  sessionMode?: string;
+  onTogglePlanMode?: () => void;
+  pendingAutoCompact?: { focus?: string } | null;
+  onCancelPendingAutoCompact?: () => void;
+
+  /* ── Model Picker `/model <query>` Prefill ── */
+  modelPickerInitialSearch?: string;
+  onModelPickerInitialSearchConsumed?: () => void;
 
   /* ── Task Plan Checklist ── */
   planEntries?: AcpPlanEntry[];
@@ -335,95 +402,121 @@ const PERMISSION_MODES: PermissionModeSpec[] = [
 const RING_RADIUS = 6.2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const EMPTY_ATTACHMENTS: PromptAttachment[] = [];
+const STOP_LANDED_CLICK_GUARD_MS = 500;
+const CONTEXT_STRIP_COMPACT_ENTER_PX = 476;
+const CONTEXT_STRIP_COMPACT_EXIT_PX = 508; // 492 ± 16px hysteresis window
 
 function PermissionShieldIcon({ mode, size = 15 }: { mode: PermissionMode; size?: number }) {
   if (mode === 'full_access') {
-    return <ShieldAlert size={size} strokeWidth={1.65} />;
+    return <ShieldAlert size={size} strokeWidth={1.75} />;
   }
   if (mode === 'auto_edits') {
-    return <ShieldHalf size={size} strokeWidth={1.65} />;
+    return <ShieldHalf size={size} strokeWidth={1.75} />;
   }
-  return <ShieldCheck size={size} strokeWidth={1.65} />;
+  return <ShieldCheck size={size} strokeWidth={1.75} />;
 }
 
 interface ContextRingMeterProps {
   usage?: ThreadContextUsage | null;
   hideWhenEmpty?: boolean;
   open?: boolean;
+  compacting?: boolean;
   onToggle?: () => void;
+  onCompact?: () => void | Promise<void>;
   children?: React.ReactNode;
 }
 
+/**
+ * Wave 3B Threshold-Driven Context Meter:
+ * - `< 60%` (or no usage): completely hidden for restrained canvas noise reduction
+ * - `60% - 84%`: compact ring + tabular percentage (`68%`), clicks open budget popover
+ * - `>= 85%`: amber one-click `压缩上下文` button directly triggering compaction
+ */
 function ContextRingMeter({
   usage,
-  hideWhenEmpty = false,
   open = false,
+  compacting = false,
   onToggle,
+  onCompact,
   children,
 }: ContextRingMeterProps) {
   const hasUsage = Boolean(usage && usage.size > 0);
-  if (!hasUsage && hideWhenEmpty) return null;
+  if (!hasUsage) return null;
 
-  const used = hasUsage ? Math.max(0, usage!.used) : 0;
-  const size = hasUsage ? Math.max(1, usage!.size) : 0;
-  const ratio = hasUsage ? Math.min(1, Math.max(0, used / size)) : 0;
+  const used = Math.max(0, usage!.used);
+  const size = Math.max(1, usage!.size);
+  const ratio = Math.min(1, Math.max(0, used / size));
   const pct = ratio * 100;
-  const pctText =
-    !hasUsage || used === 0
-      ? '0%'
-      : pct < 1
-      ? '<1%'
-      : `${Math.round(pct)}%`;
+  const roundedPct = Math.round(pct);
 
+  // Wave 3B: hide completely below 60% unless user already opened the budget popover
+  if (pct < 60 && !open) return null;
+
+  const pctText = `${roundedPct}%`;
   const dashOffset =
     ratio <= 0
       ? RING_CIRCUMFERENCE
       : RING_CIRCUMFERENCE * (1 - Math.max(ratio, 0.06));
-
+  const isCritical = pct >= 85;
   const toneClass = pct >= 90 ? 'tone-danger' : pct >= 75 ? 'tone-warn' : '';
 
-  const compactSummary = hasUsage
-    ? `${formatCompactTokens(used)} / ${formatCompactTokens(size)} · ${pctText}`
-    : '上下文窗口 · 0%';
-
-  const detailSummary = hasUsage
-    ? `${used.toLocaleString()} / ${size.toLocaleString()} tokens · 点击查看详情`
-    : '点击查看预算详情与一键压缩';
+  const compactSummary = `${formatCompactTokens(used)} / ${formatCompactTokens(size)} · ${pctText}`;
+  const detailSummary = `${used.toLocaleString()} / ${size.toLocaleString()} tokens`;
 
   return (
     <div className="orca-ctx-ring-wrap">
-      <button
-        type="button"
-        className={`orca-ctx-ring-btn ${open ? 'open' : ''}`}
-        aria-label={`上下文窗口：${compactSummary}`}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        title={`上下文窗口：${compactSummary} · 点击展开详情`}
-        onClick={onToggle}
-      >
-        <svg
-          className="orca-ctx-ring-svg"
-          viewBox="0 0 16 16"
-          aria-hidden="true"
+      {isCritical && onCompact ? (
+        <button
+          type="button"
+          className="orca-ctx-compact-btn"
+          disabled={compacting}
+          aria-label={`上下文已达 ${pctText}，点击一键压缩上下文`}
+          title={`上下文窗口已占 ${pctText}（${compactSummary}）· 点击立即压缩上下文`}
+          onClick={() => void onCompact()}
         >
-          <circle
-            className="orca-ctx-ring-track"
-            cx="8"
-            cy="8"
-            r={RING_RADIUS}
-          />
-          {hasUsage && used > 0 && (
+          {compacting ? (
+            <LoaderCircle size={12} strokeWidth={1.75} className="run-icon" aria-hidden="true" />
+          ) : (
+            <Shrink size={12} strokeWidth={1.75} aria-hidden="true" />
+          )}
+          <span>{compacting ? '压缩中…' : '压缩上下文'}</span>
+          <span className="orca-ctx-pct mono">{pctText}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={`orca-ctx-ring-btn has-pct ${open ? 'open' : ''}`}
+          aria-label={`上下文窗口：${compactSummary}`}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title={`上下文窗口：${compactSummary} · 点击展开详情`}
+          onClick={onToggle}
+        >
+          <svg
+            className="orca-ctx-ring-svg"
+            viewBox="0 0 16 16"
+            aria-hidden="true"
+          >
             <circle
-              className={`orca-ctx-ring-arc ${toneClass}`}
+              className="orca-ctx-ring-track"
               cx="8"
               cy="8"
               r={RING_RADIUS}
-              strokeDasharray={RING_CIRCUMFERENCE}
-              strokeDashoffset={dashOffset}
             />
-          )}
-        </svg>
-      </button>
+            {used > 0 && (
+              <circle
+                className={`orca-ctx-ring-arc ${toneClass}`}
+                cx="8"
+                cy="8"
+                r={RING_RADIUS}
+                strokeDasharray={RING_CIRCUMFERENCE}
+                strokeDashoffset={dashOffset}
+              />
+            )}
+          </svg>
+          <span className="orca-ctx-pct mono">{pctText}</span>
+        </button>
+      )}
       {!open && (
         <div className="orca-ctx-tooltip" role="tooltip">
           <span className="orca-ctx-tooltip-main">{compactSummary}</span>
@@ -474,12 +567,39 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     onOpenDelegateModal,
     onOpenHandoffModal,
     acpCommands = [],
+    localSkills = [],
     workspaceFiles = [],
+    searchFileNodes,
+    openRightStagePaths,
+    recentLruPaths,
     diffFiles = [],
     diffSummary,
     recentCommits = [],
     terminals = [],
+    todos = [],
+    symbolResults,
+    activeStandaloneBotId = null,
+    activeStandaloneBotHandle = null,
+    repoFirewall = false,
+    localNodeId = null,
+    onSearchFilesQuery,
+    onSearchSymbols,
+    onRequestCommits,
+    onRequestTerminals,
+    onTouchFileLru,
+    onOpenTodo,
     onSlashCommand,
+    onExecuteSlashNow,
+    editingQueuedCard = null,
+    onStartEditLatestQueued,
+    onSaveEditingQueued,
+    onCancelEditingQueued,
+    sessionMode = 'default',
+    onTogglePlanMode,
+    pendingAutoCompact = null,
+    onCancelPendingAutoCompact,
+    modelPickerInitialSearch = '',
+    onModelPickerInitialSearchConsumed,
     planEntries = [],
     onDismissPlan,
     permissionMode,
@@ -542,13 +662,23 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 ) {
   const editorInputRef = useRef<AtomicComposerInputHandle | null>(null);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const contextFooterRef = useRef<HTMLDivElement | null>(null);
   const browserImageInputRef = useRef<HTMLInputElement | null>(null);
   const manualPathInputRef = useRef<HTMLInputElement | null>(null);
+  const stopLandedAtRef = useRef<number>(0);
+  const pendingStopGuardRef = useRef<boolean>(false);
+  const prevBusyRef = useRef<boolean>(isBusy);
+  const [contextStripCompact, setContextStripCompact] = useState(false);
+  const [modKeyHeld, setModKeyHeld] = useState(false);
 
   const isControlledDraft = controlledDraft !== undefined;
   const effectiveDraftKey = !isControlledDraft && draftKey ? draftKey : null;
   const draftKeyRef = useRef<string | null>(effectiveDraftKey);
   draftKeyRef.current = effectiveDraftKey;
+
+  const [hasStash, setHasStash] = useState<boolean>(() =>
+    effectiveDraftKey ? Boolean(getStashedComposerDraft(effectiveDraftKey)) : false,
+  );
 
   const [uncontrolledDraft, setUncontrolledDraft] = useState<string>(() =>
     effectiveDraftKey ? getComposerDraftText(effectiveDraftKey) || initialDraft : initialDraft,
@@ -704,6 +834,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     setPastedSnippets(restoredSnippets);
     snippetSeqRef.current = restoredSnippets.reduce((max, item) => Math.max(max, item.index), 0);
     setForcedMentionMode(null);
+    setHasStash(effectiveDraftKey ? Boolean(getStashedComposerDraft(effectiveDraftKey)) : false);
   }, [cancelComposerRafs, composerIme, effectiveDraftKey, isControlledDraft]);
 
   useEffect(() => {
@@ -1002,10 +1133,184 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     setAgentMenuOpen(false);
   }, [setAgentMenuOpen, setMentionMenuOpen]);
 
+  // Wave 3B: Record stop-landed timestamp ONLY when busy -> idle follows an explicit Stop click
+  useEffect(() => {
+    if (prevBusyRef.current && !isBusy && pendingStopGuardRef.current) {
+      stopLandedAtRef.current = Date.now();
+      pendingStopGuardRef.current = false;
+    }
+    prevBusyRef.current = isBusy;
+  }, [isBusy]);
+
+  // Wave 3B: ResizeObserver with ±16px hysteresis on transparent ContextStrip below Composer
+  useEffect(() => {
+    const el = contextFooterRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      setContextStripCompact((prev) => {
+        if (!prev && width < CONTEXT_STRIP_COMPACT_ENTER_PX) return true;
+        if (prev && width >= CONTEXT_STRIP_COMPACT_EXIT_PX) return false;
+        return prev;
+      });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const routedTargets = useMemo(
     () => extractRoutedTargets(draft, { bots, globalAgents, workers }),
     [draft, bots, globalAgents, workers],
   );
+
+  // Known Bot + Worker handles & rich chip metadata for AtomicComposerInput mention chips
+  const { knownBotHandles, mentionMetaByToken } = useMemo(() => {
+    const handles = new Set<string>();
+    const meta = new Map<string, MentionChipMeta>();
+    const cleanedBots = filterMentionableBots(bots, {
+      activeStandaloneBotId,
+      activeStandaloneBotHandle,
+      repoFirewall,
+      localNodeId,
+    });
+    for (const entry of cleanedBots) {
+      const key = entry.handle.replace(/^@+/, '').toLowerCase();
+      handles.add(key);
+      meta.set(key, {
+        label: entry.handle,
+        tooltip: entry.blockedByFirewall
+          ? `${entry.bot.name} · ${entry.blockedReason}`
+          : entry.bot.hostNodeName
+          ? `${entry.bot.name} · ${entry.bot.hostNodeName}`
+          : entry.bot.name,
+        seed: entry.bot.id || entry.handle,
+        isSupervisor: Boolean(entry.bot.isSupervisor),
+      });
+    }
+    for (const w of workers) {
+      const slug = w.slug.replace(/^@+/, '').toLowerCase();
+      if (!slug) continue;
+      handles.add(slug);
+      if (!meta.has(slug)) {
+        meta.set(slug, {
+          label: `@${w.slug.replace(/^@+/, '')}`,
+          tooltip: w.group ? `${w.group} · Swarm 成员` : `Swarm 成员`,
+          seed: w.id || slug,
+        });
+      }
+    }
+    // Diff / Todo / Terminal rich tooltips
+    const totalAdd = diffFiles.reduce((s, f) => s + (f.add || 0), 0);
+    const totalDel = diffFiles.reduce((s, f) => s + (f.del || 0), 0);
+    if (diffFiles.length > 0) {
+      meta.set('@diff', {
+        label: `未提交变更 (+${totalAdd} -${totalDel})`,
+        tooltip: `当前工作区 ${diffFiles.length} 个未提交变更文件 (+${totalAdd} -${totalDel})`,
+        tokenEstimate: `预计注入 ~${Math.max(1, Math.ceil(Math.min(32 * 1024, (totalAdd + totalDel) * 68) / 3.8))} tok`,
+      });
+    }
+    for (const df of diffFiles) {
+      meta.set(`@diff:${df.path}`, {
+        label: `${df.short || df.path} (+${df.add} -${df.del})`,
+        tooltip: `${df.path} (+${df.add} -${df.del})`,
+      });
+    }
+    for (const todo of todos) {
+      const shortTitle = todo.title.length > 18 ? `${todo.title.slice(0, 18)}…` : todo.title;
+      const todoMeta: MentionChipMeta = {
+        label: `#${todo.seq} ${shortTitle}`,
+        tooltip: `事项 #${todo.seq}：${todo.title}`,
+      };
+      meta.set(`@todo:${todo.seq}`, todoMeta);
+      meta.set(`@#${todo.seq}`, todoMeta);
+    }
+    for (const term of terminals) {
+      meta.set(`@terminal:${term.id}`, {
+        label: term.label || `Shell ${term.id}`,
+        tooltip: term.preview?.trim() || term.cwd || `终端 ${term.id}`,
+        tokenEstimate: term.byteSize
+          ? `预计注入 ~${Math.ceil(Math.min(16 * 1024, term.byteSize) / 3.8)} tok`
+          : undefined,
+      });
+    }
+    return { knownBotHandles: handles, mentionMetaByToken: meta };
+  }, [
+    bots,
+    workers,
+    activeStandaloneBotId,
+    activeStandaloneBotHandle,
+    repoFirewall,
+    localNodeId,
+    diffFiles,
+    todos,
+    terminals,
+  ]);
+
+  const remainingContextTokens = useMemo(() => {
+    if (!contextUsage || contextUsage.size <= 0) return null;
+    return Math.max(0, contextUsage.size - contextUsage.used);
+  }, [contextUsage]);
+
+  const tokenEstimate = useMemo(
+    () =>
+      estimateContextMentionTokens({
+        draft,
+        diffFiles,
+        terminals,
+        todos,
+        pastedSnippets,
+        remainingContextTokens,
+      }),
+    [draft, diffFiles, terminals, todos, pastedSnippets, remainingContextTokens],
+  );
+
+  const handleToggleDraftStash = useCallback(() => {
+    const key = draftKeyRef.current ?? 'default';
+    const currentText = editorInputRef.current?.getValue() ?? draftRef.current;
+    const currentSnippets = pastedSnippetsRef.current;
+    const existing = getStashedComposerDraft(key);
+    const hasCurrent = currentText.trim().length > 0 || currentSnippets.length > 0;
+
+    if (!hasCurrent && !existing) {
+      onNotify?.('当前输入框与暂存槽均为空', 'amber');
+      return;
+    }
+
+    if (hasCurrent && !existing) {
+      setStashedComposerDraft(key, {
+        text: currentText,
+        snippets: currentSnippets,
+        stashedAt: Date.now(),
+      });
+      setHasStash(true);
+      updatePastedSnippets([]);
+      applyEditorDraft('', 0, { recordHistory: true });
+      onNotify?.(`已暂存当前草稿（按 ${modKey}⇧S 随时恢复）`, 'emerald');
+      return;
+    }
+
+    if (!hasCurrent && existing) {
+      setStashedComposerDraft(key, null);
+      setHasStash(false);
+      updatePastedSnippets(existing.snippets);
+      applyEditorDraft(existing.text, existing.text.length, { recordHistory: true });
+      onNotify?.('已恢复暂存草稿', 'emerald');
+      return;
+    }
+
+    // Both non-empty: swap seamlessly
+    if (existing) {
+      setStashedComposerDraft(key, {
+        text: currentText,
+        snippets: currentSnippets,
+        stashedAt: Date.now(),
+      });
+      setHasStash(true);
+      updatePastedSnippets(existing.snippets);
+      applyEditorDraft(existing.text, existing.text.length, { recordHistory: true });
+      onNotify?.('已与暂存草稿互换', 'emerald');
+    }
+  }, [applyEditorDraft, modKey, onNotify, updatePastedSnippets]);
 
   const handleRemoveRoutedTarget = useCallback(
     (handle: string) => {
@@ -1020,12 +1325,17 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 
   const handlePickMentionItem = useCallback(
     (item: ComposerMentionItem, trigger: ComposerTriggerMatch | null) => {
+      if (item.disabled) return;
       const token =
         item.category === 'bot'
           ? item.token.startsWith('@')
             ? item.token
             : `@${item.token}`
           : item.token;
+
+      if (item.category === 'file' && item.value) {
+        onTouchFileLru?.(item.value);
+      }
 
       if (trigger) {
         const { nextDraft, nextCaret } = applyComposerMentionSelection(draftRef.current, trigger, token, {
@@ -1048,11 +1358,45 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
       }
       setMentionMenuOpen(false);
     },
-    [applyEditorDraft, caretPos, setMentionMenuOpen],
+    [applyEditorDraft, caretPos, onTouchFileLru, setMentionMenuOpen],
+  );
+
+  const handleDrillDownFolder = useCallback(
+    (folderPath: string, trigger: ComposerTriggerMatch | null) => {
+      const cleanDir = folderPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
+      if (!cleanDir) return;
+      const replacement = `@${cleanDir}/`;
+      const { nextDraft, nextCaret } = applyComposerMentionSelection(
+        draftRef.current,
+        trigger,
+        replacement,
+        { appendSpace: false },
+      );
+      applyEditorDraft(nextDraft, nextCaret, { recordHistory: false });
+    },
+    [applyEditorDraft],
+  );
+
+  const handleResetMentionPrefix = useCallback(
+    (trigger: ComposerTriggerMatch | null) => {
+      if (!trigger) return;
+      const { nextDraft, nextCaret } = applyComposerMentionSelection(
+        draftRef.current,
+        trigger,
+        '@',
+        { appendSpace: false },
+      );
+      applyEditorDraft(nextDraft, nextCaret, { recordHistory: false });
+    },
+    [applyEditorDraft],
   );
 
   const handlePickSlashItem = useCallback(
-    (item: ComposerSlashItem, trigger: ComposerTriggerMatch | null) => {
+    (
+      item: ComposerSlashItem,
+      trigger: ComposerTriggerMatch | null,
+      viaKey: 'Enter' | 'Tab' | 'Click' = 'Enter',
+    ) => {
       const clearTrigger = () => {
         if (trigger) {
           const { nextDraft, nextCaret } = applyComposerMentionSelection(draftRef.current, trigger, '', {
@@ -1062,24 +1406,27 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
         }
       };
 
-      if (item.name === 'delegate' && onOpenDelegateModal) {
-        clearTrigger();
-        setMentionMenuOpen(false);
-        onOpenDelegateModal();
-        return;
-      }
-      if (item.name === 'handoff' && onOpenHandoffModal) {
-        clearTrigger();
-        setMentionMenuOpen(false);
-        onOpenHandoffModal();
-        return;
-      }
       if (onSlashCommand?.(item) === true) {
         clearTrigger();
         setMentionMenuOpen(false);
         return;
       }
 
+      const behavior = resolveSlashSelectionBehavior(item, viaKey);
+      if (behavior === 'execute_now') {
+        // Zero-arg or optional-arg on Enter/Click: execute immediately without requiring a 2nd Enter!
+        clearTrigger();
+        setMentionMenuOpen(false);
+        const cmdText = `/${item.name}`;
+        if (onExecuteSlashNow) {
+          void onExecuteSlashNow(cmdText);
+        } else {
+          void onSend(cmdText, { fromComposer: true });
+        }
+        return;
+      }
+
+      // `Tab` (or required-arg command): insert `/<name> ` and stay in Composer for argument entry / secondary arg completion
       const insertion = item.insertText ?? `/${item.name}`;
       const { nextDraft, nextCaret } = applyComposerMentionSelection(draftRef.current, trigger, insertion, {
         appendSpace: true,
@@ -1089,11 +1436,54 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     },
     [
       applyEditorDraft,
-      onOpenDelegateModal,
-      onOpenHandoffModal,
+      onExecuteSlashNow,
+      onSend,
       onSlashCommand,
       setMentionMenuOpen,
     ],
+  );
+
+  const handlePickSlashArg = useCallback(
+    (cand: SlashArgCandidate, argTrigger: SlashArgTriggerMatch) => {
+      if (argTrigger.command === 'model') {
+        const cmdText = `/model ${cand.insertValue}`;
+        applyEditorDraft('', 0, { skipFocus: true });
+        if (onExecuteSlashNow) {
+          void onExecuteSlashNow(cmdText);
+        } else {
+          void onSend(cmdText, { fromComposer: true });
+        }
+        return;
+      }
+      const head = draftRef.current.slice(0, argTrigger.argStart);
+      const tail = draftRef.current.slice(argTrigger.argEnd);
+      const next = `${head}${cand.insertValue}${tail}`;
+      const nextCaret = head.length + cand.insertValue.length;
+      applyEditorDraft(next, nextCaret);
+    },
+    [applyEditorDraft, onExecuteSlashNow, onSend],
+  );
+
+  const handleMentionChipClick = useCallback(
+    (category: MentionChipCategory, rawToken: string) => {
+      if (category === 'file' && onOpenFile) {
+        const withoutPrefix = rawToken.replace(/^@file:/i, '');
+        const clean = unquoteMentionPath(withoutPrefix.replace(/:L?\d+(?:-L?\d+)?$/i, ''));
+        if (clean) {
+          const fullPath =
+            repoPath && !clean.startsWith('/') && !clean.startsWith('~')
+              ? `${repoPath.replace(/\/+$/, '')}/${clean}`
+              : clean;
+          onOpenFile(fullPath);
+        }
+      } else if (category === 'todo' && onOpenTodo) {
+        const match = /(\d+)$/.exec(rawToken);
+        if (match) {
+          onOpenTodo(`#${match[1]}`);
+        }
+      }
+    },
+    [onOpenFile, onOpenTodo, repoPath],
   );
 
   const mentions = useComposerMentionsController({
@@ -1104,21 +1494,47 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     bots,
     globalAgents,
     workers,
+    activeStandaloneBotId,
+    activeStandaloneBotHandle,
+    repoFirewall,
+    localNodeId,
     files: workspaceFiles,
+    searchFileNodes,
+    openRightStagePaths,
+    recentLruPaths,
     diffFiles,
     diffSummary,
     commits: recentCommits,
     terminals,
+    todos,
+    symbolResults,
     acpCommands,
     includeBuiltins: true,
+    hasGitRepo: !isGlobalSpace && Boolean(repoPath),
     swarmInstalled,
+    localSkills,
+    configOptions,
+    onSearchFilesQuery,
+    onSearchSymbols,
+    onRequestCommits,
+    onRequestTerminals,
+    onDrillDownFolder: handleDrillDownFolder,
+    onResetMentionPrefix: handleResetMentionPrefix,
     onSelectMention: handlePickMentionItem,
     onSelectSlash: handlePickSlashItem,
+    onSelectSlashArg: handlePickSlashArg,
   });
 
-  // Outside click + Escape dismissal for composer-local popovers
+  // Outside click + strictly layered Escape dismissal for composer-local popovers (NEVER clears user draft!)
   useEffect(() => {
-    if (!plusMenuOpen && !permMenuOpen && !budgetOpen && !mentionMenuOpen && !mentions.open) {
+    if (
+      !plusMenuOpen &&
+      !permMenuOpen &&
+      !budgetOpen &&
+      !mentionMenuOpen &&
+      !mentions.open &&
+      !editingQueuedCard
+    ) {
       return undefined;
     }
     const handlePointerDown = (e: MouseEvent) => {
@@ -1131,11 +1547,30 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape') return;
+      if (e.isComposing || e.keyCode === 229 || composerIme.isComposingNow()) return;
+      // Layer 1: Mentions / Slash popover
+      if (mentions.open || mentionMenuOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setMentionMenuOpen(false);
+        mentions.dismiss();
+        return;
+      }
+      // Layer 2: Toolbar popovers (+, permission, context budget)
+      if (plusMenuOpen || permMenuOpen || budgetOpen) {
+        e.preventDefault();
+        e.stopPropagation();
         setPlusMenuOpen(false);
         setPermMenuOpen(false);
         setBudgetOpen(false);
-        setMentionMenuOpen(false);
+        return;
+      }
+      // Layer 3: Queued backfill editing mode in main Composer -> cancel & restore original draft
+      if (editingQueuedCard && onCancelEditingQueued) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancelEditingQueued();
       }
     };
     window.addEventListener('mousedown', handlePointerDown, true);
@@ -1144,7 +1579,17 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
       window.removeEventListener('mousedown', handlePointerDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [plusMenuOpen, permMenuOpen, budgetOpen, mentionMenuOpen, mentions, setMentionMenuOpen]);
+  }, [
+    plusMenuOpen,
+    permMenuOpen,
+    budgetOpen,
+    mentionMenuOpen,
+    mentions,
+    editingQueuedCard,
+    onCancelEditingQueued,
+    setMentionMenuOpen,
+    composerIme,
+  ]);
 
   const handleVoiceTranscript = useCallback(
     (text: string, isFinal: boolean) => {
@@ -1342,12 +1787,10 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
         currentSnippets.length > 0
           ? expandSnippetsIntoPrompt(currentText, currentSnippets)
           : currentText;
-      if (currentSnippets.length > 0) {
-        updatePastedSnippets([]);
-      }
+      // Leave clearing `pastedSnippets` to `composerRef.current?.clear()` once `onSend` passes guards
       void onSend(expandedText, { ...opts, fromComposer: true });
     },
-    [cancelComposerRafs, flushPendingImageOps, onSend, updatePastedSnippets],
+    [cancelComposerRafs, flushPendingImageOps, onSend],
   );
 
   const hasContent = draft.trim().length > 0 || attachments.length > 0 || pastedSnippets.length > 0;
@@ -1372,9 +1815,10 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
     return '';
   }, [isBusy, hasContent, supportsTrueSteer, effectiveQueueDefault, hasQueuedHeadEligible]);
 
-  // 150ms Cmd/Ctrl hold preview while busy
+  // Instant Cmd/Ctrl held state (live icon flip) + 150ms hold preview for head queued card highlight
   useEffect(() => {
     if (!isBusy) {
+      setModKeyHeld(false);
       setModPreviewActive(false);
       return;
     }
@@ -1383,6 +1827,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isModKey(e) || e.repeat) return;
+      setModKeyHeld(true);
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         setModPreviewActive(true);
@@ -1393,6 +1838,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
         window.clearTimeout(timer);
         timer = null;
       }
+      setModKeyHeld(false);
       setModPreviewActive(false);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1490,18 +1936,24 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
             query={mentions.query}
             mentionItems={mentions.mentionItems}
             slashItems={mentions.slashItems}
+            slashArgItems={mentions.slashArgItems}
+            slashArgCommand={mentions.slashArgTrigger?.command ?? null}
             activeIndex={mentions.activeIndex}
             onActiveIndexChange={mentions.setActiveIndex}
             onSelectMention={(item) => handlePickMentionItem(item, mentions.trigger)}
-            onSelectSlash={(item) => handlePickSlashItem(item, mentions.trigger)}
+            onSelectSlash={(item) => handlePickSlashItem(item, mentions.trigger, 'Click')}
+            onSelectSlashArg={(cand) => {
+              if (mentions.slashArgTrigger) {
+                handlePickSlashArg(cand, mentions.slashArgTrigger);
+              }
+            }}
             onClose={() => {
               setMentionMenuOpen(false);
               mentions.dismiss();
             }}
-            categoryFilter={mentions.categoryFilter}
-            onCategoryFilterChange={mentions.setCategoryFilter}
-            categoryCounts={mentions.categoryCounts}
-            onManageAgents={onManageAgents}
+            categoryTab={mentions.categoryTab}
+            onCategoryTabChange={mentions.setCategoryTab}
+            tabCounts={mentions.tabCounts}
           />
         )}
 
@@ -1762,9 +2214,51 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 );
               })()}
 
-              {isDraggingFiles && (
+          {/* Wave 3B: Queued Backfill Edit Seam Banner inside Composer */}
+          {editingQueuedCard && (
+            <div className="orca-editing-queued-bar" role="status" aria-live="polite">
+              <span className="orca-editing-queued-left">
+                <Pencil size={12} strokeWidth={1.75} />
+                <span>正在编辑排队消息（已锁定自动发送）</span>
+                <span className="orca-editing-queued-hint mono">Enter 保存 · Esc 取消</span>
+              </span>
+              {onCancelEditingQueued && (
+                <button
+                  type="button"
+                  className="orca-seam-cancel-btn"
+                  onClick={onCancelEditingQueued}
+                >
+                  取消
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* M1: Pending Auto-Compact After Current Turn Seam Banner */}
+          {pendingAutoCompact && !editingQueuedCard && (
+            <div className="orca-auto-compact-bar" role="status" aria-live="polite">
+              <span className="orca-editing-queued-left">
+                <Shrink size={12} strokeWidth={1.75} />
+                <span>
+                  已预约本轮结束后自动压缩上下文
+                  {pendingAutoCompact.focus ? `（重点：${pendingAutoCompact.focus}）` : ''}
+                </span>
+              </span>
+              {onCancelPendingAutoCompact && (
+                <button
+                  type="button"
+                  className="orca-seam-cancel-btn"
+                  onClick={onCancelPendingAutoCompact}
+                >
+                  取消预约
+                </button>
+              )}
+            </div>
+          )}
+
+          {isDraggingFiles && (
             <div className="orca-composer-drop-hint" aria-live="polite">
-              <Paperclip size={14} strokeWidth={1.6} />
+              <Paperclip size={14} strokeWidth={1.75} />
               <span>松开即可引用本地文件/目录路径或添加图片</span>
             </div>
           )}
@@ -1786,53 +2280,67 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
             onClearAll={handleClearAllSnippets}
           />
 
-          {/* Top Multi-Target @Bot Routing Preview Strip */}
-          {(routedTargets.length > 0 || activeMention) && (
-            <div className="orca-routing-bar" aria-label="本轮路由目标预览">
+          {/* Compact Token Volume Estimate Micro-Badge for inline snapshots & pasted snippets */}
+          {tokenEstimate.totalTokens > 0 && (
+            <div className="orca-token-est-row">
+              <span
+                className={`orca-token-est-badge mono ${tokenEstimate.isLarge ? 'is-large' : ''}`}
+                title={`预计内联快照载荷约 ${tokenEstimate.totalTokens.toLocaleString()} tokens（${(tokenEstimate.totalBytes / 1024).toFixed(1)} KB）；无行号 @file 仅传路径不计入`}
+              >
+                {tokenEstimate.label}
+              </span>
+            </div>
+          )}
+
+          {/* Top Multi-Target @Bot Routing Preview Strip:
+              M2 spec: hide redundant strip for a single inline `@Bot` chip; show ONLY for >=2 parallel targets or unembedded legacy `activeMention`. */}
+          {(routedTargets.length >= 2 ||
+            (Boolean(activeMention) &&
+              !routedTargets.some(
+                (t) => t.handle.toLowerCase() === activeMention!.toLowerCase(),
+              ))) && (
+            <div className="orca-routing-bar" aria-label="本轮并行路由目标预览">
               <span className="orca-routing-label">
-                <AtSign size={12} strokeWidth={1.7} />
+                <AtSign size={12} strokeWidth={1.75} />
                 <span>
-                  {routedTargets.length > 0
+                  {routedTargets.length >= 2
                     ? routedTargets.every((t) => t.kind === 'worker')
-                      ? routedTargets.length > 1
-                        ? `并行干预 Swarm · ${routedTargets.length}`
-                        : '干预 Swarm'
-                      : routedTargets.length > 1
-                      ? `并行子任务路由 · ${routedTargets.length}`
-                      : '子任务路由'
+                      ? `并行干预 Swarm · ${routedTargets.length}`
+                      : `并行路由至 ${routedTargets.length} 个目标`
                     : '路由目标'}
                 </span>
               </span>
               <div className="orca-routing-chips">
-                {routedTargets.map((target) => {
-                  const detail = [
-                    target.name !== target.handle ? target.name : null,
-                    ENGINE_META[target.engine]?.name ?? target.engine,
-                    target.model,
-                    target.effort,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
-                  return (
-                    <span
-                      key={target.key}
-                      className={`orca-routing-chip kind-${target.kind}`}
-                      title={`${detail} · 点击 × 从输入框移除`}
-                    >
-                      <EngineLogo engine={target.engine} size={12} />
-                      <span className="orca-routing-chip-handle">{target.handle}</span>
-                      <button
-                        type="button"
-                        className="orca-routing-chip-remove"
-                        aria-label={`移除 ${target.handle}`}
-                        title={`移除 ${target.handle}`}
-                        onClick={() => handleRemoveRoutedTarget(target.handle)}
+                {routedTargets.length >= 2 &&
+                  routedTargets.map((target) => {
+                    const detail = [
+                      target.name !== target.handle ? target.name : null,
+                      ENGINE_META[target.engine]?.name ?? target.engine,
+                      target.model,
+                      target.effort,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <span
+                        key={target.key}
+                        className={`orca-routing-chip kind-${target.kind}`}
+                        title={`${detail} · 点击 × 从输入框移除`}
                       >
-                        <X size={11} strokeWidth={1.75} />
-                      </button>
-                    </span>
-                  );
-                })}
+                        <EngineLogo engine={target.engine} size={12} />
+                        <span className="orca-routing-chip-handle">{target.handle}</span>
+                        <button
+                          type="button"
+                          className="orca-routing-chip-remove"
+                          aria-label={`移除 ${target.handle}`}
+                          title={`移除 ${target.handle}`}
+                          onClick={() => handleRemoveRoutedTarget(target.handle)}
+                        >
+                          <X size={11} strokeWidth={1.75} />
+                        </button>
+                      </span>
+                    );
+                  })}
                 {activeMention &&
                   !routedTargets.some(
                     (t) => t.handle.toLowerCase() === activeMention.toLowerCase(),
@@ -1868,9 +2376,14 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
               className="orca-composer-textarea"
               value={draft}
               attachments={attachments}
+              knownBotHandles={knownBotHandles}
+              mentionMetaByToken={mentionMetaByToken}
+              onMentionChipClick={handleMentionChipClick}
               disabled={disabled}
-              placeholder={resolvedPlaceholder}
-              ariaLabel="对话输入框"
+              placeholder={
+                editingQueuedCard ? '修改排队消息内容（Enter 保存，Esc 取消）…' : resolvedPlaceholder
+              }
+              ariaLabel={editingQueuedCard ? '编辑排队消息输入框' : '对话输入框'}
               ime={composerIme}
               onPaste={onPaste}
               onLongPaste={handleLongPasteCollapse}
@@ -1905,8 +2418,47 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 selectionRef.current = sel;
                 setCaretPos(sel.end);
               }}
-              onPreKeyDown={(e) => mentions.handleKeyDown(e)}
+              onPreKeyDown={(e) => {
+                // 1. Draft Stash hotkey: Cmd/Ctrl + Shift + S (IME already guarded upstream)
+                if (
+                  (e.metaKey || e.ctrlKey) &&
+                  e.shiftKey &&
+                  !e.altKey &&
+                  e.key.toLowerCase() === 's'
+                ) {
+                  e.preventDefault();
+                  handleToggleDraftStash();
+                  return true;
+                }
+                // 2. Popover keyboard navigation (`@` mentions & `/` slash commands)
+                if (mentions.handleKeyDown(e)) return true;
+                // 3. Wave 3B: Empty Composer ArrowUp loads latest queued card for backfill edit
+                if (
+                  e.key === 'ArrowUp' &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.altKey &&
+                  !e.shiftKey &&
+                  !editingQueuedCard &&
+                  draftRef.current.length === 0 &&
+                  attachments.length === 0 &&
+                  pastedSnippetsRef.current.length === 0 &&
+                  onStartEditLatestQueued
+                ) {
+                  if (onStartEditLatestQueued()) {
+                    e.preventDefault();
+                    return true;
+                  }
+                }
+                return false;
+              }}
               onPostKeyDown={(e) => {
+                if (editingQueuedCard && e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  const nextText = editorInputRef.current?.getValue() ?? draftRef.current;
+                  void onSaveEditingQueued?.(nextText);
+                  return;
+                }
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && isBusy) {
                   e.preventDefault();
                   if (!hasContent) {
@@ -1927,6 +2479,9 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                   }
                 } else if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
+                  if (!isBusy && Date.now() - stopLandedAtRef.current < STOP_LANDED_CLICK_GUARD_MS) {
+                    return;
+                  }
                   if (isBusy) {
                     submitCurrentDraft({
                       delivery: effectiveQueueDefault ? 'queue_if_active' : 'steer_now',
@@ -2067,40 +2622,85 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     }}
                   >
                     <span className="orca-popover-row-icon">
-                      <AtSign size={15} strokeWidth={1.6} />
+                      <AtSign size={15} strokeWidth={1.75} />
                     </span>
                     <span className="orca-popover-row-copy">
-                      <span className="orca-popover-row-title">召唤 Bot / 斜杠命令</span>
-                      <span className="orca-popover-row-sub">选择专业 Bot 或委派子任务</span>
+                      <span className="orca-popover-row-title">引用上下文 / 召唤 Bot</span>
+                      <span className="orca-popover-row-sub">支持 @file、@diff、@terminal、@todo 与 /</span>
                     </span>
                     <span className="orca-popover-row-end">@ /</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="orca-popover-row"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      setPermMenuOpen(true);
+                    }}
+                  >
+                    <span className="orca-popover-row-icon">
+                      <PermissionShieldIcon mode={effectivePermissionMode} size={15} />
+                    </span>
+                    <span className="orca-popover-row-copy">
+                      <span className="orca-popover-row-title">执行权限策略</span>
+                      <span className="orca-popover-row-sub">当前：{activePermSpec.label}</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="orca-popover-row"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      handleToggleDraftStash();
+                    }}
+                  >
+                    <span className="orca-popover-row-icon">
+                      {hasStash && !hasContent ? (
+                        <ArchiveRestore size={15} strokeWidth={1.75} />
+                      ) : (
+                        <Archive size={15} strokeWidth={1.75} />
+                      )}
+                    </span>
+                    <span className="orca-popover-row-copy">
+                      <span className="orca-popover-row-title">
+                        {hasStash && !hasContent ? '恢复暂存草稿' : '暂存当前草稿'}
+                      </span>
+                      <span className="orca-popover-row-sub">临时收起或恢复未发草稿</span>
+                    </span>
+                    <span className="orca-popover-row-end">{modKey}⇧S</span>
                   </button>
                 </AnchoredPopover>
               </div>
 
+              {/* Wave 3B: Hide PermissionShield in default safe mode (`supervised`); show semantic chip when non-default or popover open */}
               <div className="orca-ctl-anchor">
-                <button
-                  type="button"
-                  className={`orca-icon-trigger ${permMenuOpen ? 'open' : ''} ${
-                    effectivePermissionMode === 'full_access'
-                      ? 'perm-full'
-                      : effectivePermissionMode === 'auto_edits'
-                      ? 'perm-auto'
-                      : ''
-                  }`}
-                  title={`权限模式：${activePermSpec.label} · 点击切换`}
-                  aria-label={`权限模式：${activePermSpec.label}`}
-                  aria-haspopup="menu"
-                  aria-expanded={permMenuOpen}
-                  disabled={disabled}
-                  onClick={() => {
-                    const next = !permMenuOpen;
-                    closeComposerMenus();
-                    setPermMenuOpen(next);
-                  }}
-                >
-                  <PermissionShieldIcon mode={effectivePermissionMode} size={15} />
-                </button>
+                {(effectivePermissionMode !== 'supervised' || permMenuOpen) && (
+                  <button
+                    type="button"
+                    className={`orca-semantic-chip ${permMenuOpen ? 'open' : ''} ${
+                      effectivePermissionMode === 'full_access'
+                        ? 'tone-warn'
+                        : effectivePermissionMode === 'auto_edits'
+                        ? 'tone-neutral'
+                        : 'tone-neutral'
+                    }`}
+                    title={`权限模式：${activePermSpec.label} · 点击切换`}
+                    aria-label={`权限模式：${activePermSpec.label}`}
+                    aria-haspopup="menu"
+                    aria-expanded={permMenuOpen}
+                    disabled={disabled}
+                    onClick={() => {
+                      const next = !permMenuOpen;
+                      closeComposerMenus();
+                      setPermMenuOpen(next);
+                    }}
+                  >
+                    <PermissionShieldIcon mode={effectivePermissionMode} size={13} />
+                    <span>{activePermSpec.shortLabel}</span>
+                  </button>
+                )}
 
                 <AnchoredPopover
                   open={permMenuOpen}
@@ -2144,6 +2744,21 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 </AnchoredPopover>
               </div>
 
+              {/* M1: Amber Plan Mode Semantic Chip when `/plan` is active */}
+              {sessionMode === 'plan' && (
+                <button
+                  type="button"
+                  className="orca-semantic-chip tone-plan"
+                  title="当前为只读规划模式（/plan）· 点击退出规划模式"
+                  aria-label="退出规划模式"
+                  onClick={() => onTogglePlanMode?.()}
+                >
+                  <Compass size={13} strokeWidth={1.75} />
+                  <span>规划模式</span>
+                  <X size={11} strokeWidth={1.75} />
+                </button>
+              )}
+
               <input
                 ref={browserImageInputRef}
                 type="file"
@@ -2160,7 +2775,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
               />
             </div>
 
-            {/* Right Controls: Compact Model+Effort Picker, Circular Context Ring, Stop/Send */}
+            {/* Right Controls: Compact Model+Effort Picker, Threshold Context Meter, Stop/Send */}
             <div className="orca-composer-right">
               <div className="orca-composer-picker-slot">
                 <ModelEffortPicker
@@ -2182,6 +2797,8 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                   loading={loadingEngineConfig}
                   busy={isBusy}
                   pendingForNextTurn={pendingForNextTurn}
+                  initialSearchQuery={modelPickerInitialSearch}
+                  onInitialSearchConsumed={onModelPickerInitialSearchConsumed}
                   onSelectEngine={onSelectEngine}
                   onSelectCustomAgent={(cid) => onSelectCustomAgent?.(cid)}
                   onSelectConfig={(configId, value) => onSelectConfig?.(configId, value)}
@@ -2194,6 +2811,8 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 usage={contextUsage}
                 hideWhenEmpty={hideEmptyContextRing}
                 open={budgetOpen}
+                compacting={compacting}
+                onCompact={onCompactContext}
                 onToggle={() => {
                   const next = !budgetOpen;
                   closeComposerMenus();
@@ -2219,7 +2838,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
 
               <div className="orca-send-group">
                 <AnimatePresence initial={false} mode="popLayout">
-                  {isBusy && modPreviewActive && modPreviewActionLabel && (
+                  {isBusy && modPreviewActive && modPreviewActionLabel && !editingQueuedCard && (
                     <m.span
                       key="mod-preview-chip"
                       className="orca-mod-preview-chip"
@@ -2232,59 +2851,86 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                     </m.span>
                   )}
 
-                  {isBusy && hasContent && (
-                    <m.button
-                      key="queue-btn"
-                      type="button"
-                      className="orca-action-btn queue-btn"
-                      aria-label={
-                        modPreviewActive && modPreviewActionLabel
-                          ? modPreviewActionLabel
-                          : effectiveQueueDefault
-                          ? '加入待发送队列'
-                          : '中途注入当前轮'
-                      }
-                      title={
-                        supportsTrueSteer
-                          ? effectiveQueueDefault
-                            ? `加入待发送队列（Enter）· ${modKey}↵ 可直接中途注入`
-                            : `直接中途注入（Enter）· ${modKey}↵ 可改为排队`
-                          : `加入待发送队列（Enter）· ${modKey}↵ 可打断并发送`
-                      }
-                      disabled={disabled}
-                      initial={{ opacity: 0, scale: 0.78, x: 4 }}
-                      animate={{ opacity: 1, scale: 1, x: 0, transition: SPRING_SNAPPY }}
-                      exit={{ opacity: 0, scale: 0.78, x: 4, transition: FAST_EXIT }}
-                      whileTap={{ scale: 0.92 }}
-                      onClick={() => {
-                        if (modPreviewActive) {
-                          if (supportsTrueSteer) {
-                            submitCurrentDraft({
-                              delivery: effectiveQueueDefault ? 'steer_now' : 'queue_if_active',
-                            });
+                  {isBusy && hasContent && !editingQueuedCard && (() => {
+                    const effectiveFlip = modKeyHeld || modPreviewActive;
+                    const willSteer =
+                      (!effectiveQueueDefault && !effectiveFlip) ||
+                      (effectiveFlip && effectiveQueueDefault);
+                    return (
+                      <m.button
+                        key="queue-btn"
+                        type="button"
+                        className={`orca-action-btn queue-btn ${willSteer ? 'is-steer-preview' : ''}`}
+                        aria-label={
+                          effectiveFlip && modPreviewActionLabel
+                            ? modPreviewActionLabel
+                            : willSteer
+                            ? '中途插话注入'
+                            : '加入待发送队列'
+                        }
+                        title={
+                          supportsTrueSteer
+                            ? effectiveQueueDefault
+                              ? `加入待发送队列（Enter）· 按住 ${modKey} 翻转预览插话注入`
+                              : `中途插话注入（Enter）· 按住 ${modKey} 翻转预览排队`
+                            : `加入待发送队列（Enter）· ${modKey}↵ 可打断并发送`
+                        }
+                        disabled={disabled}
+                        initial={{ opacity: 0, scale: 0.78, x: 4 }}
+                        animate={{ opacity: 1, scale: 1, x: 0, transition: SPRING_SNAPPY }}
+                        exit={{ opacity: 0, scale: 0.78, x: 4, transition: FAST_EXIT }}
+                        whileTap={{ scale: 0.92 }}
+                        onClick={() => {
+                          if (effectiveFlip) {
+                            if (supportsTrueSteer) {
+                              submitCurrentDraft({
+                                delivery: effectiveQueueDefault ? 'steer_now' : 'queue_if_active',
+                              });
+                            } else {
+                              submitCurrentDraft({
+                                interruptAndSend: true,
+                                delivery: 'interrupt_and_send',
+                              });
+                            }
                           } else {
                             submitCurrentDraft({
-                              interruptAndSend: true,
-                              delivery: 'interrupt_and_send',
+                              delivery: effectiveQueueDefault ? 'queue_if_active' : 'steer_now',
                             });
                           }
-                        } else {
-                          submitCurrentDraft({
-                            delivery: effectiveQueueDefault ? 'queue_if_active' : 'steer_now',
-                          });
-                        }
+                        }}
+                      >
+                        {willSteer ? (
+                          <CornerUpRight size={14} strokeWidth={1.75} />
+                        ) : (
+                          <ListPlus size={14} strokeWidth={1.75} />
+                        )}
+                      </m.button>
+                    );
+                  })()}
+
+                  {editingQueuedCard ? (
+                    <m.button
+                      key="save-queued-btn"
+                      type="button"
+                      className="orca-action-btn send-ready"
+                      aria-label="保存排队消息修改"
+                      title="保存修改（Enter）"
+                      disabled={
+                        disabled ||
+                        (!draft.trim() && (editingQueuedCard.attachments?.length ?? 0) === 0)
+                      }
+                      initial={{ opacity: 0, scale: 0.82 }}
+                      animate={{ opacity: 1, scale: 1, transition: SPRING_SNAPPY }}
+                      exit={{ opacity: 0, scale: 0.82, transition: FAST_EXIT }}
+                      whileTap={{ scale: 0.91 }}
+                      onClick={() => {
+                        const nextText = editorInputRef.current?.getValue() ?? draftRef.current;
+                        void onSaveEditingQueued?.(nextText);
                       }}
                     >
-                      {(!effectiveQueueDefault && !modPreviewActive) ||
-                      (modPreviewActive && effectiveQueueDefault) ? (
-                        <Zap size={14} strokeWidth={1.7} />
-                      ) : (
-                        <Clock size={14} strokeWidth={1.7} />
-                      )}
+                      <Check size={15} strokeWidth={2} />
                     </m.button>
-                  )}
-
-                  {isBusy ? (
+                  ) : isBusy ? (
                     <m.button
                       key="stop-btn"
                       type="button"
@@ -2295,7 +2941,11 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                       animate={{ opacity: 1, scale: 1, transition: SPRING_SNAPPY }}
                       exit={{ opacity: 0, scale: 0.82, transition: FAST_EXIT }}
                       whileTap={{ scale: 0.91 }}
-                      onClick={() => onCancel?.()}
+                      onClick={() => {
+                        pendingStopGuardRef.current = true;
+                        stopLandedAtRef.current = Date.now();
+                        onCancel?.();
+                      }}
                     >
                       <span className="orca-stop-glyph" aria-hidden="true" />
                     </m.button>
@@ -2311,7 +2961,12 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                       animate={{ opacity: 1, scale: 1, transition: SPRING_SNAPPY }}
                       exit={{ opacity: 0, scale: 0.82, transition: FAST_EXIT }}
                       whileTap={hasContent && !disabled ? { scale: 0.91 } : undefined}
-                      onClick={() => submitCurrentDraft()}
+                      onClick={() => {
+                        if (Date.now() - stopLandedAtRef.current < STOP_LANDED_CLICK_GUARD_MS) {
+                          return;
+                        }
+                        submitCurrentDraft();
+                      }}
                     >
                       <ArrowUp size={15} strokeWidth={2} />
                     </m.button>
@@ -2324,8 +2979,12 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
           )}
         </div>
 
-        {/* Sub-Composer Context Meta Footer (12px muted monochrome strip) */}
-        <div className="orca-context-footer" aria-label="当前执行上下文">
+        {/* Sub-Composer Transparent Adaptive ContextStrip (ResizeObserver ±16px hysteresis) */}
+        <div
+          ref={contextFooterRef}
+          className={`orca-context-footer ${contextStripCompact ? 'is-compact' : ''}`}
+          aria-label="当前执行上下文"
+        >
           <div className="orca-context-footer-left">
             {onOpenMesh ? (
               <button
@@ -2334,12 +2993,12 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`执行节点：${effectiveHostName} · 查看设备网格`}
                 onClick={onOpenMesh}
               >
-                <Server size={12} strokeWidth={1.6} />
+                <Server size={12} strokeWidth={1.75} />
                 <span className="orca-meta-item-label">{effectiveHostName}</span>
               </button>
             ) : (
               <span className="orca-meta-item" title={`执行节点：${effectiveHostName}`}>
-                <Server size={12} strokeWidth={1.6} />
+                <Server size={12} strokeWidth={1.75} />
                 <span className="orca-meta-item-label">{effectiveHostName}</span>
               </span>
             )}
@@ -2351,7 +3010,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`工作区：${effectiveRepoName} · ${effectiveWorktreeLabel}`}
                 onClick={onOpenWorktreeInfo}
               >
-                <Folder size={12} strokeWidth={1.6} />
+                <Folder size={12} strokeWidth={1.75} />
                 <span className="orca-meta-item-label">
                   {effectiveRepoName} · {effectiveWorktreeLabel}
                 </span>
@@ -2361,7 +3020,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 className="orca-meta-item"
                 title={`工作区：${effectiveRepoName} · ${effectiveWorktreeLabel}`}
               >
-                <Folder size={12} strokeWidth={1.6} />
+                <Folder size={12} strokeWidth={1.75} />
                 <span className="orca-meta-item-label">
                   {effectiveRepoName} · {effectiveWorktreeLabel}
                 </span>
@@ -2375,7 +3034,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 title={`Git 分支：${effectiveBranchName} · 点击提交、切换分支或管理 Worktree`}
                 onClick={onOpenGitPopover}
               >
-                <GitBranch size={12} strokeWidth={1.6} />
+                <GitBranch size={12} strokeWidth={1.75} />
                 <span className="orca-meta-mono">{effectiveBranchName}</span>
               </button>
             ) : (
@@ -2383,13 +3042,34 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
                 className="orca-meta-item orca-meta-branch"
                 title={`Git 分支：${effectiveBranchName}`}
               >
-                <GitBranch size={12} strokeWidth={1.6} />
+                <GitBranch size={12} strokeWidth={1.75} />
                 <span className="orca-meta-mono">{effectiveBranchName}</span>
+              </span>
+            )}
+
+            {repoFirewall && (
+              <span
+                className="orca-meta-item orca-meta-firewall"
+                title="本地防火墙已开启：隔离跨项目记忆并拦截远端节点 Bot 路由"
+              >
+                <Shield size={12} strokeWidth={1.75} />
+                <span className="orca-meta-item-label">本地隔离</span>
               </span>
             )}
           </div>
 
           <div className="orca-context-footer-right">
+            {hasStash && (
+              <button
+                type="button"
+                className="orca-meta-btn orca-meta-stash"
+                title={`存在已暂存草稿 · 点击或按 ${modKey}⇧S 恢复`}
+                onClick={handleToggleDraftStash}
+              >
+                <ArchiveRestore size={12} strokeWidth={1.75} />
+                <span className="orca-meta-item-label">恢复暂存</span>
+              </button>
+            )}
             <button
               type="button"
               className="orca-meta-btn"
@@ -2403,7 +3083,7 @@ const ComposerInner = forwardRef<ComposerHandle, ComposerProps>(function Compose
               <span>
                 {engineDisplayName} · {engineReadiness.label}
               </span>
-              <ChevronRight size={11} strokeWidth={1.6} />
+              <ChevronRight size={11} strokeWidth={1.75} />
             </button>
           </div>
         </div>

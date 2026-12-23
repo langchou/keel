@@ -151,7 +151,7 @@
     border-radius: inherit;
     background: var(--surface-elevated);
     border: 1px solid var(--line-mid);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    box-shadow: none;
     pointer-events: none;
     z-index: 0;
   }
@@ -469,31 +469,36 @@
     cursor: default;
   }
 
-  /* Calm rounded 12px card container */
+  /* Calm single-layer 12px SettingsGroup container (zero nested shadows) */
   .ks-card {
     border-radius: var(--r-surface);
     background: var(--surface-panel);
-    border: 1px solid var(--line-mid);
+    border: 1px solid var(--line-soft);
+    box-shadow: none;
     overflow: visible;
-    transition: border-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+    transition: border-color var(--dur-base) var(--ease-out);
   }
 
   [data-theme="linear"] .ks-card,
   [data-theme="vesper"] .ks-card,
   [data-theme="flexoki"] .ks-card {
     background: var(--surface-recessed);
+    border-color: var(--line-soft);
   }
 
   .ks-card.search-match {
     border-color: var(--accent-border);
-    box-shadow: 0 0 0 2px var(--accent-bg);
+  }
+
+  .ks-card.ks-card-embedded {
+    padding: 12px 16px;
   }
 
   .ks-row {
-    padding: 14px 16px;
-    display: flex;
+    padding: 12px 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
     gap: 16px;
   }
 
@@ -506,6 +511,7 @@
   }
 
   .ks-row.column {
+    display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 10px;
@@ -622,7 +628,7 @@
 
   .ks-select-trigger {
     min-width: 168px;
-    height: 32px;
+    height: 30px;
     padding: 0 10px;
     border-radius: var(--r-ctl);
     background: var(--surface-panel);
@@ -664,25 +670,25 @@
     max-height: 290px;
     overflow-y: auto;
     padding: 4px;
-    border-radius: var(--r-panel);
+    border-radius: var(--r-ctl);
     background: var(--surface-elevated);
-    border: 1px solid var(--line-mid);
     box-shadow: var(--shadow-float);
     z-index: var(--z-popover);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
   }
 
   .ks-select-option {
     width: 100%;
-    padding: 7px 9px;
-    border-radius: var(--r-sm);
+    min-height: 28px;
+    padding: 4px 8px;
+    border-radius: 5px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: var(--t-small);
     color: var(--ink-secondary);
     text-align: left;
     transition: background var(--dur-fast) var(--ease-fast), color var(--dur-fast) var(--ease-fast);
@@ -713,7 +719,7 @@
   }
 
   .ks-native-select {
-    height: 32px;
+    height: 30px;
     padding: 0 28px 0 10px;
     border-radius: var(--r-ctl);
     background: var(--surface-panel);
@@ -743,10 +749,11 @@
     display: inline-flex;
   }
 
-  /* ── Segmented Control Pill ── */
+  /* ── Segmented Control Pill (Unified 30px height) ── */
   .ks-segmented {
     display: inline-flex;
     align-items: center;
+    height: 30px;
     padding: 2px;
     border-radius: var(--r-ctl);
     background: var(--surface-canvas);
@@ -755,11 +762,11 @@
   }
 
   .ks-seg-btn {
-    height: 26px;
+    height: 24px;
     padding: 0 10px;
-    border-radius: var(--r-sm);
-    font-size: 12px;
-    font-weight: 450;
+    border-radius: 5px;
+    font-size: var(--t-small);
+    font-weight: var(--fw-regular);
     color: var(--ink-secondary);
     display: inline-flex;
     align-items: center;
@@ -775,8 +782,9 @@
   .ks-seg-btn.active {
     background: var(--surface-elevated);
     color: var(--ink-primary);
-    font-weight: 500;
-    box-shadow: var(--pill-shadow);
+    font-weight: var(--fw-medium);
+    border: 1px solid var(--line-soft);
+    box-shadow: none;
   }
 
   .ks-seg-btn:focus-visible {
@@ -927,8 +935,8 @@
 
   .ks-input {
     width: 100%;
-    height: 34px;
-    padding: 0 11px;
+    height: 30px;
+    padding: 0 10px;
     border-radius: var(--r-ctl);
     background: var(--surface-panel);
     border: 1px solid var(--line-mid);
@@ -949,7 +957,7 @@
   .ks-input:focus {
     outline: none;
     border-color: var(--accent-signal);
-    box-shadow: 0 0 0 2px var(--accent-bg);
+    box-shadow: none;
   }
 
   .ks-field-help {
@@ -1293,20 +1301,32 @@
     color: var(--ink-muted);
   }
 
-  /* ── Theme Cards Padding & Embedded Legacy Section Harmonization ── */
+  /* ── Single-Layer SettingsGroup Harmonization (zero card-in-card / zero shadows) ── */
   .ks-theme-card-wrap {
     padding: 14px;
   }
 
+  .ks-shell .studio-card,
+  .ks-shell .diag-card,
+  .ks-shell .usage-card,
+  .ks-shell .usage-kpi-tile,
+  .ks-shell .ac-vault-form-box,
+  .ks-shell .ac-list-row,
+  .ks-shell .prm-form-box,
+  .ks-shell .spc-proxy-bar,
+  .ks-shell .spc-list {
+    box-shadow: none;
+  }
+
   .ks-shell .studio-card {
     background: var(--surface-panel);
-    border: 1px solid var(--line-mid);
-    box-shadow: none;
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-surface);
   }
 
   .ks-shell .studio-card:hover {
     box-shadow: none;
-    border-color: var(--line-strong);
+    border-color: var(--line-mid);
   }
 
   [data-theme="linear"] .ks-shell .studio-card,
@@ -1335,19 +1355,24 @@
     gap: 6px;
   }
 
-  /* ── Progressive Disclosure Accordion (Distilled Advanced Settings) ── */
+  /* ── Progressive Disclosure Single-Layer SettingsGroup (Zero Card-in-Card) ── */
   .ks-disclosure {
-    border-radius: var(--r-card);
+    border-radius: var(--r-surface);
     border: 1px solid var(--line-soft);
+    background: var(--surface-panel);
+    box-shadow: none;
+    overflow: hidden;
+    transition: border-color var(--dur-fast) var(--ease-fast);
+  }
+
+  [data-theme="linear"] .ks-disclosure,
+  [data-theme="vesper"] .ks-disclosure,
+  [data-theme="flexoki"] .ks-disclosure {
     background: var(--surface-recessed);
-    transition:
-      border-color var(--dur-fast) var(--ease-fast),
-      background var(--dur-fast) var(--ease-fast);
   }
 
   .ks-disclosure.open {
-    background: var(--surface-panel);
-    border-color: var(--line-mid);
+    border-color: var(--line-soft);
   }
 
   .ks-disclosure.search-match {
@@ -1368,9 +1393,9 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 9px 10px;
+    padding: 8px 10px;
     border: none;
-    border-radius: calc(var(--r-card) - 3px);
+    border-radius: var(--r-ctl);
     background: transparent;
     text-align: left;
     cursor: pointer;
@@ -1416,14 +1441,14 @@
   }
 
   .ks-disclosure-title {
-    font-size: 13px;
-    font-weight: 500;
+    font-size: var(--t-ui);
+    font-weight: var(--fw-medium);
     color: var(--ink-primary);
     line-height: 1.3;
   }
 
   .ks-disclosure-sub {
-    font-size: 12px;
+    font-size: var(--t-small);
     color: var(--ink-muted);
     line-height: 1.4;
   }
@@ -1435,18 +1460,64 @@
     flex-shrink: 0;
   }
 
+  /* Flatten all inner sections/cards directly into the outer 12px SettingsGroup */
   .ks-disclosure-body {
-    padding: 4px 14px 14px;
+    padding: 0;
     border-top: 1px solid var(--line-soft);
   }
 
-  .ks-disclosure-body > .ks-stack {
-    gap: 16px;
-    padding-top: 10px;
+  .ks-disclosure-body .ks-stack {
+    gap: 0;
+    padding-top: 0;
   }
 
-  .ks-disclosure-body > .ks-card {
-    margin-top: 10px;
+  .ks-disclosure-body .ks-section {
+    gap: 0;
+  }
+
+  .ks-disclosure-body .ks-section + .ks-section,
+  .ks-disclosure-body .ks-stack > * + * {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .ks-disclosure-body .ks-section-head {
+    padding: 10px 16px 6px;
+  }
+
+  .ks-disclosure-body .ks-card,
+  .ks-disclosure-body .studio-card,
+  .ks-disclosure-body .diag-card,
+  .ks-disclosure-body .usage-card {
+    margin-top: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .ks-disclosure-body .ks-card.ks-card-embedded {
+    padding: 6px 16px 14px;
+  }
+
+  .ks-disclosure-body .spc-proxy-bar,
+  .ks-disclosure-body .spc-list {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  .ks-disclosure-body .spc-list {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .ks-disclosure-body .diag-card {
+    padding: 12px 16px;
+  }
+
+  .ks-disclosure-body .usage-card {
+    padding: 12px 16px;
   }
 
   .ks-inline-disclosure-btn {
@@ -1678,6 +1749,18 @@
     .ks-kv-grid,
     .ks-theme-compact-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container settings (max-width: 560px) {
+    .ks-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+
+    .ks-row-control {
+      justify-content: flex-start;
+      flex-wrap: wrap;
     }
   }
 }

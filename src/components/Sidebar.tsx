@@ -32,8 +32,16 @@ import {
 } from 'lucide-react';
 import { GLOBAL_SPACE_ID } from '../data/seed';
 import { useImeGuard } from '../lib/ime';
-import { ipc } from '../lib/ipc';
+import { ipc, subscribeEvent } from '../lib/ipc';
+import {
+  compareBotTodos,
+  isUnreadDeliverableTodo,
+  unreadDeliverablesByBotId,
+} from '../lib/subthreadLiveProgress';
 import type {
+  BotTodoDeletedEvent,
+  BotTodoRecord,
+  BotTodoUpdatedEvent,
   EngineId,
   ProjectRun,
   RemoteHostStatus,
@@ -44,6 +52,7 @@ import type {
 import { AnchoredPopover } from './motion/Overlays';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { EntityMonogram } from './EntityMonogram';
+import { setRightStageThreadMemoryActiveTab } from './RightStageSplitContainer';
 import { SidebarStatusFilterBar, type SidebarThreadFilter } from './TriageInboxPopover';
 import { ENGINE_META, EngineLogo, SessionTitle } from './VendorLogo';
 import {
@@ -99,6 +108,12 @@ export interface SidebarProps {
   decisionBotIds?: ReadonlySet<string>;
   todoDecisionCountByThreadId?: ReadonlyMap<string, number>;
   todoDecisionCountByBotId?: ReadonlyMap<string, number>;
+  /** Optional pre-grouped unread deliverable counts per Bot ID (falls back to live IPC hydration). */
+  unreadDeliverableCountByBotId?: ReadonlyMap<string, number>;
+  /** Optional authoritative Bot Todo list used to derive unread deliverables without extra IPC calls. */
+  botTodos?: ReadonlyArray<BotTodoRecord>;
+  /** Optional callback invoked when clicking a Bot's `N 待阅` unread deliverable badge. */
+  onOpenBotDeliverables?: (bot: SharedBotRecord, latestTodoRef?: string | null) => void;
   failedThreadIds?: ReadonlySet<string>;
   childStatsByParent?: Record<string, { total: number; active: number; waiting: number }>;
   onSetMainView: (view: MainView) => void;
@@ -134,6 +149,193 @@ export interface SidebarProps {
     opts?: { threadId?: string; forceNew?: boolean },
   ) => void;
   onCreateBot?: () => void;
+}
+
+export type SidebarBotTailBadge =
+  | { kind: 'decision'; count: number; text: string; title: string }
+  | { kind: 'deliverable'; count: number; text: string; title: string }
+  | null;
+
+/**
+ * Resolve the single tail badge for a Sidebar Bot row (Spec 2B §4.3.1):
+ * - Pending decisions (`decisionCount > 0`) ALWAYS take priority with amber `N 待拍板`.
+ * - When no decision is blocking and `unreadDeliverableCount > 0`, show low-saturation teal `N 待阅`.
+ */
+export function resolveSidebarBotBadge(
+  decisionCount: number,
+  unreadDeliverableCount: number,
+): SidebarBotTailBadge {
+  if (decisionCount > 0) {
+    const display = decisionCount > 9 ? '9+' : String(decisionCount);
+    return {
+      kind: 'decision',
+      count: decisionCount,
+      text: `${display} 待拍板`,
+      title:
+        unreadDeliverableCount > 0
+          ? `${decisionCount} 项事项待拍板 · 另有 ${unreadDeliverableCount} 项待阅交付`
+          : `${decisionCount} 项事项待拍板`,
+    };
+  }
+  if (unreadDeliverableCount > 0) {
+    const display = unreadDeliverableCount > 9 ? '9+' : String(unreadDeliverableCount);
+    return {
+      kind: 'deliverable',
+      count: unreadDeliverableCount,
+      text: `${display} 待阅`,
+      title: `${unreadDeliverableCount} 项新交付待查阅（点击打开事项面板）`,
+    };
+  }
+  return null;
+}
+
+export interface SidebarUnreadDeliverableIndex {
+  countByBotId: ReadonlyMap<string, number>;
+  botIds: ReadonlySet<string>;
+  homeThreadIds: ReadonlySet<string>;
+  latestTodoRefByBotId: ReadonlyMap<string, string>;
+}
+
+const EMPTY_SIDEBAR_UNREAD_DELIVERABLE_INDEX: SidebarUnreadDeliverableIndex = Object.freeze({
+  countByBotId: new Map<string, number>(),
+  botIds: new Set<string>(),
+  homeThreadIds: new Set<string>(),
+  latestTodoRefByBotId: new Map<string, string>(),
+});
+
+/**
+ * Group unread completed deliverables (`isUnreadDeliverableTodo`) for registered Sidebar Bots
+ * while respecting archived home threads and providing deterministic latest-todo lookup.
+ */
+export function buildSidebarUnreadDeliverableIndex(params: {
+  bots: readonly SharedBotRecord[];
+  todos?: ReadonlyArray<BotTodoRecord>;
+  externalCountByBotId?: ReadonlyMap<string, number>;
+  botHomeThreadById: ReadonlyMap<string, ProjectRun>;
+  isArchived: (threadId: string) => boolean;
+}): SidebarUnreadDeliverableIndex {
+  const { bots, todos, externalCountByBotId, botHomeThreadById, isArchived } = params;
+  if (bots.length === 0) return EMPTY_SIDEBAR_UNREAD_DELIVERABLE_INDEX;
+
+  const rawCounts =
+    externalCountByBotId ??
+    (todos && todos.length > 0 ? unreadDeliverablesByBotId(todos) : undefined);
+  if (!rawCounts || rawCounts.size === 0) {
+    return EMPTY_SIDEBAR_UNREAD_DELIVERABLE_INDEX;
+  }
+
+  const countByBotId = new Map<string, number>();
+  const botIds = new Set<string>();
+  const homeThreadIds = new Set<string>();
+
+  for (let i = 0; i < bots.length; i += 1) {
+    const bot = bots[i];
+    const count = rawCounts.get(bot.id) ?? 0;
+    if (count <= 0) continue;
+    const homeTid = botHomeThreadById.get(bot.id)?.id ?? bot.threadId ?? null;
+    if (homeTid && isArchived(homeTid)) continue;
+    countByBotId.set(bot.id, count);
+    botIds.add(bot.id);
+    if (homeTid) {
+      homeThreadIds.add(homeTid);
+    }
+  }
+
+  if (botIds.size === 0) {
+    return EMPTY_SIDEBAR_UNREAD_DELIVERABLE_INDEX;
+  }
+
+  const latestByBotId = new Map<string, BotTodoRecord>();
+  if (todos && todos.length > 0) {
+    for (let i = 0; i < todos.length; i += 1) {
+      const todo = todos[i];
+      if (!isUnreadDeliverableTodo(todo)) continue;
+      const bid = (todo.botId ?? '').trim();
+      if (!bid || !botIds.has(bid)) continue;
+      const current = latestByBotId.get(bid);
+      if (!current || compareBotTodos(todo, current) < 0) {
+        latestByBotId.set(bid, todo);
+      }
+    }
+  }
+
+  const latestTodoRefByBotId = new Map<string, string>();
+  latestByBotId.forEach((todo, bid) => {
+    latestTodoRefByBotId.set(bid, todo.seq > 0 ? String(todo.seq) : todo.id);
+  });
+
+  return {
+    countByBotId,
+    botIds,
+    homeThreadIds,
+    latestTodoRefByBotId,
+  };
+}
+
+/**
+ * Zero-churn reactive patch for Sidebar's internal unread-deliverable todo cache on `todo:updated`.
+ * Returns the exact previous array reference whenever the update does not affect unread deliverables.
+ */
+export function patchSidebarUnreadDeliverableTodos(
+  prev: readonly BotTodoRecord[],
+  incoming: BotTodoRecord,
+): BotTodoRecord[] {
+  const idx = prev.findIndex((item) => item.id === incoming.id);
+  if (!isUnreadDeliverableTodo(incoming)) {
+    if (idx < 0) return prev as BotTodoRecord[];
+    return prev.filter((item) => item.id !== incoming.id);
+  }
+  if (idx >= 0) {
+    const cur = prev[idx];
+    if (
+      cur.botId === incoming.botId &&
+      cur.status === incoming.status &&
+      cur.deliverableUnread === incoming.deliverableUnread &&
+      cur.closedAt === incoming.closedAt &&
+      cur.updatedAt === incoming.updatedAt &&
+      cur.seq === incoming.seq
+    ) {
+      return prev as BotTodoRecord[];
+    }
+    const next = prev.slice();
+    next[idx] = incoming;
+    return next;
+  }
+  return [...prev, incoming];
+}
+
+export function removeSidebarUnreadDeliverableTodo(
+  prev: readonly BotTodoRecord[],
+  todoId: string,
+): BotTodoRecord[] {
+  if (!prev.some((item) => item.id === todoId)) {
+    return prev as BotTodoRecord[];
+  }
+  return prev.filter((item) => item.id !== todoId);
+}
+
+export type SidebarDeliverableBufferedEvent =
+  | { kind: 'upsert'; todo: BotTodoRecord }
+  | { kind: 'delete'; todoId: string };
+
+/**
+ * Deterministically replay live `todo:updated` / `todo:deleted` events that arrived
+ * while the initial `listBotTodos` snapshot IPC was in flight, preventing stale snapshots
+ * from rolling back newer real-time state.
+ */
+export function reconcileHydratedUnreadDeliverables(
+  snapshotRows: readonly BotTodoRecord[],
+  bufferedEvents: readonly SidebarDeliverableBufferedEvent[],
+): BotTodoRecord[] {
+  let next = snapshotRows.filter(isUnreadDeliverableTodo);
+  for (let i = 0; i < bufferedEvents.length; i += 1) {
+    const ev = bufferedEvents[i];
+    next =
+      ev.kind === 'upsert'
+        ? patchSidebarUnreadDeliverableTodos(next, ev.todo)
+        : removeSidebarUnreadDeliverableTodo(next, ev.todoId);
+  }
+  return next;
 }
 
 export function isDelegatedProjectSession(p: ProjectRun): boolean {
@@ -225,6 +427,9 @@ export function Sidebar({
   decisionBotIds,
   todoDecisionCountByThreadId,
   todoDecisionCountByBotId,
+  unreadDeliverableCountByBotId,
+  botTodos,
+  onOpenBotDeliverables,
   failedThreadIds,
   childStatsByParent,
   onSetMainView,
@@ -261,6 +466,7 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<SidebarThreadFilter>('all');
   const [fallbackBots, setFallbackBots] = useState<SharedBotRecord[]>([]);
+  const [internalUnreadDeliverables, setInternalUnreadDeliverables] = useState<BotTodoRecord[]>([]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [archivedExpanded, setArchivedExpanded] = useState(false);
@@ -355,6 +561,9 @@ export function Sidebar({
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameInitialRef = useRef<string>('');
   const sidebarCtxMenuRef = useRef<HTMLDivElement | null>(null);
+  const deliverNavRafRef = useRef<number | null>(null);
+  const deliverNavTimerRef = useRef<number | null>(null);
+  const deliverNavSeqRef = useRef(0);
   const dragDepthRef = useRef(0);
   const searchIme = useImeGuard();
   const renameIme = useImeGuard();
@@ -451,6 +660,93 @@ export function Sidebar({
     };
   }, [bots, sharedBotsOnlineCount]);
 
+  // Live unread-deliverable hydration when parent does not explicitly pass `botTodos` / `unreadDeliverableCountByBotId`.
+  // Keeps only `isUnreadDeliverableTodo` items so routine active-todo traffic triggers 0 Sidebar re-renders.
+  // Buffers live events arriving during in-flight IPC fetch and registers each listener individually to prevent leaks.
+  const shouldHydrateDeliverables =
+    unreadDeliverableCountByBotId === undefined && botTodos === undefined;
+  const prevDeliverableHostRef = useRef<string | null>(activeHostId);
+
+  useEffect(() => {
+    if (!shouldHydrateDeliverables) return;
+    if (prevDeliverableHostRef.current !== activeHostId) {
+      prevDeliverableHostRef.current = activeHostId;
+      setInternalUnreadDeliverables([]);
+    }
+    let disposed = false;
+    let hydrated = false;
+    const bufferedEvents: SidebarDeliverableBufferedEvent[] = [];
+    const unlisteners: Array<() => void> = [];
+
+    const registerOne = async <T,>(eventName: string, handler: (payload: T) => void) => {
+      try {
+        const unlisten = await subscribeEvent<T>(eventName, handler);
+        if (disposed) {
+          unlisten();
+        } else {
+          unlisteners.push(unlisten);
+        }
+      } catch {
+        // Non-Tauri / restricted test runtimes without event bridge
+      }
+    };
+
+    void registerOne<BotTodoUpdatedEvent>('todo:updated', (ev) => {
+      if (disposed || !ev?.todo) return;
+      if (!hydrated) {
+        bufferedEvents.push({ kind: 'upsert', todo: ev.todo });
+      }
+      setInternalUnreadDeliverables((prev) =>
+        patchSidebarUnreadDeliverableTodos(prev, ev.todo),
+      );
+    });
+
+    void registerOne<BotTodoDeletedEvent>('todo:deleted', (ev) => {
+      if (disposed || !ev?.todoId) return;
+      if (!hydrated) {
+        bufferedEvents.push({ kind: 'delete', todoId: ev.todoId });
+      }
+      setInternalUnreadDeliverables((prev) =>
+        removeSidebarUnreadDeliverableTodo(prev, ev.todoId),
+      );
+    });
+
+    void ipc
+      .listBotTodos({ statusFilter: 'closed', limit: 200 })
+      .then((rows) => {
+        if (disposed) return;
+        hydrated = true;
+        if (!Array.isArray(rows)) {
+          bufferedEvents.length = 0;
+          return;
+        }
+        const reconciled = reconcileHydratedUnreadDeliverables(rows, bufferedEvents);
+        bufferedEvents.length = 0;
+        setInternalUnreadDeliverables(reconciled);
+      })
+      .catch(() => {
+        hydrated = true;
+        bufferedEvents.length = 0;
+      });
+
+    return () => {
+      disposed = true;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [shouldHydrateDeliverables, bootstrapSeq, activeHostId]);
+
+  useEffect(() => {
+    return () => {
+      deliverNavSeqRef.current += 1;
+      if (deliverNavRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(deliverNavRafRef.current);
+      }
+      if (deliverNavTimerRef.current !== null) {
+        window.clearTimeout(deliverNavTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (renamingId && renameInputRef.current) {
       renameInputRef.current.focus();
@@ -532,16 +828,6 @@ export function Sidebar({
   const isSessionRunning = (p: ProjectRun) =>
     isSidebarThreadRunning(p, runningThreadIds, childStatsByParent);
 
-  // 「待处理」strictly tracks sessions requiring user decision / reply / approval.
-  // Settled failed/timed-out threads keep their error icon in「全部」without polluting「待处理」.
-  const isSessionAttention = (p: ProjectRun) => isSessionDecision(p);
-
-  const matchesStatusFilter = (p: ProjectRun) => {
-    if (statusFilter === 'all') return true;
-    if (statusFilter === 'running') return isSessionRunning(p);
-    return isSessionAttention(p);
-  };
-
   const matchesThreadQuery = (p: ProjectRun) => {
     const engine = resolveThreadEngine(p);
     const engineName = engine ? (ENGINE_META[engine]?.name ?? engine) : '';
@@ -573,6 +859,51 @@ export function Sidebar({
       }),
     [resolvedBots, visibleProjects, threadFlags],
   );
+
+  const effectiveBotTodosForDeliverables = botTodos ?? internalUnreadDeliverables;
+
+  const unreadDeliverableIndex = useMemo(
+    () =>
+      buildSidebarUnreadDeliverableIndex({
+        bots: resolvedBots,
+        todos: effectiveBotTodosForDeliverables,
+        externalCountByBotId: unreadDeliverableCountByBotId,
+        botHomeThreadById,
+        isArchived,
+      }),
+    [
+      resolvedBots,
+      effectiveBotTodosForDeliverables,
+      unreadDeliverableCountByBotId,
+      botHomeThreadById,
+      threadFlags,
+    ],
+  );
+
+  const combinedAttentionBotIds = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (unreadDeliverableIndex.botIds.size === 0) return decisionBotIds;
+    const merged = new Set<string>(decisionBotIds ?? []);
+    unreadDeliverableIndex.botIds.forEach((id) => merged.add(id));
+    return merged;
+  }, [decisionBotIds, unreadDeliverableIndex.botIds]);
+
+  const combinedAttentionThreadIds = useMemo<ReadonlySet<string> | undefined>(() => {
+    if (unreadDeliverableIndex.homeThreadIds.size === 0) return decisionThreadIds;
+    const merged = new Set<string>(decisionThreadIds ?? []);
+    unreadDeliverableIndex.homeThreadIds.forEach((id) => merged.add(id));
+    return merged;
+  }, [decisionThreadIds, unreadDeliverableIndex.homeThreadIds]);
+
+  // 「待处理」tracks both sessions requiring user decision / reply / approval and Bot home threads
+  // carrying unread completed deliverables (`deliverableUnread`), so completed work never sinks.
+  const isSessionAttention = (p: ProjectRun) =>
+    isSessionDecision(p) || unreadDeliverableIndex.homeThreadIds.has(p.id);
+
+  const matchesStatusFilter = (p: ProjectRun) => {
+    if (statusFilter === 'all') return true;
+    if (statusFilter === 'running') return isSessionRunning(p);
+    return isSessionAttention(p);
+  };
 
   // Auto-expand a collapsed Bot (or lower section) when the user navigates into or creates one of its sessions.
   // Keep read-only lookup collections in a render-synced ref so streaming ticks never re-schedule this effect.
@@ -681,8 +1012,8 @@ export function Sidebar({
     ? effectiveRunningBotIds
     : undefined;
   const gatedRunningThreadIds = isRunningStatusFiltered ? runningThreadIds : undefined;
-  const gatedDecisionThreadIds = isAttentionStatusFiltered ? decisionThreadIds : undefined;
-  const gatedDecisionBotIds = isAttentionStatusFiltered ? decisionBotIds : undefined;
+  const gatedDecisionThreadIds = isAttentionStatusFiltered ? combinedAttentionThreadIds : undefined;
+  const gatedDecisionBotIds = isAttentionStatusFiltered ? combinedAttentionBotIds : undefined;
   const gatedFailedThreadIds = isAttentionStatusFiltered ? failedThreadIds : undefined;
   const gatedUnresolvedDecisionThreadIds = isAttentionStatusFiltered
     ? unresolvedDecisionThreadIds
@@ -759,8 +1090,8 @@ export function Sidebar({
         isArchived,
         isSessionRunning,
         isSessionAttention,
-        decisionBotIds,
-        decisionThreadIds,
+        decisionBotIds: combinedAttentionBotIds,
+        decisionThreadIds: combinedAttentionThreadIds,
       }),
     [
       resolvedBots,
@@ -773,8 +1104,9 @@ export function Sidebar({
       registeredBotHandleKeys,
       threadFlags,
       runningThreadIds,
-      decisionBotIds,
-      decisionThreadIds,
+      combinedAttentionBotIds,
+      combinedAttentionThreadIds,
+      unreadDeliverableIndex.homeThreadIds,
       failedThreadIds,
       unresolvedDecisionThreadIds,
       childStatsByParent,
@@ -958,6 +1290,189 @@ export function Sidebar({
       onSetMainView('bots');
     }
     onCloseMobile();
+  };
+
+  const handleOpenBotTodoPanel = (
+    bot: SharedBotRecord,
+    targetFilter: 'deliverable' | 'decision',
+  ) => {
+    const homeTid = botHomeThreadById.get(bot.id)?.id ?? bot.threadId ?? null;
+    const latestTodoRef = unreadDeliverableIndex.latestTodoRefByBotId.get(bot.id) ?? null;
+
+    if (homeTid) {
+      setRightStageThreadMemoryActiveTab(homeTid, 'todo');
+    }
+    handleOpenBotHomeChat(bot);
+
+    if (targetFilter === 'deliverable' && onOpenBotDeliverables) {
+      onOpenBotDeliverables(bot, latestTodoRef);
+      return;
+    }
+
+    if (typeof document === 'undefined' || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+
+    const navSeq = ++deliverNavSeqRef.current;
+    if (deliverNavRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(deliverNavRafRef.current);
+      deliverNavRafRef.current = null;
+    }
+    if (deliverNavTimerRef.current !== null) {
+      window.clearTimeout(deliverNavTimerRef.current);
+      deliverNavTimerRef.current = null;
+    }
+
+    const MAX_ATTEMPTS = 16;
+    const targetPillSelector =
+      targetFilter === 'deliverable'
+        ? '.bt-filter-pill-deliverable'
+        : '.bt-filter-pill-decision';
+    let didExpandStage = false;
+    let didOpenLauncher = false;
+    let didClickLauncherTodo = false;
+    let didSelectTodoTab = false;
+    let didExitDetail = false;
+    let didSelectBotScope = false;
+
+    const scheduleNext = (attempt: number) => {
+      if (deliverNavSeqRef.current !== navSeq || attempt >= MAX_ATTEMPTS) return;
+      if (attempt < 6) {
+        deliverNavRafRef.current = requestAnimationFrame(() => {
+          deliverNavRafRef.current = null;
+          step(attempt + 1);
+        });
+      } else {
+        deliverNavTimerRef.current = window.setTimeout(() => {
+          deliverNavTimerRef.current = null;
+          step(attempt + 1);
+        }, 32);
+      }
+    };
+
+    const step = (attempt: number) => {
+      if (deliverNavSeqRef.current !== navSeq) return;
+
+      const stage = document.querySelector<HTMLElement>('aside.stage-panel');
+      if (!stage) {
+        scheduleNext(attempt);
+        return;
+      }
+
+      // 1. Expand collapsed RightStage if needed
+      if (stage.getAttribute('aria-hidden') === 'true') {
+        if (!didExpandStage) {
+          const collapsedToggle = document.querySelector<HTMLButtonElement>(
+            '.stage-toggle-btn:not(.open)',
+          );
+          if (collapsedToggle) {
+            didExpandStage = true;
+            collapsedToggle.click();
+          }
+        }
+        scheduleNext(attempt);
+        return;
+      }
+
+      // 2. Ensure `事项` tab is active inside RightStage
+      const todoPanel = stage.querySelector<HTMLElement>('.bt-stage');
+      if (!todoPanel) {
+        const tabs = Array.from(
+          stage.querySelectorAll<HTMLButtonElement>('.stage-tabs-wrap button[role="tab"]'),
+        );
+        const todoTabBtn = tabs.find(
+          (btn) =>
+            (btn.getAttribute('aria-label') ?? '').startsWith('事项') ||
+            (btn.textContent ?? '').includes('事项'),
+        );
+        if (todoTabBtn) {
+          if (!didSelectTodoTab && todoTabBtn.getAttribute('aria-selected') !== 'true') {
+            didSelectTodoTab = true;
+            todoTabBtn.click();
+          }
+          scheduleNext(attempt);
+          return;
+        }
+
+        if (!didOpenLauncher) {
+          const launcherBtn = stage.querySelector<HTMLButtonElement>(
+            '.stage-launcher-anchor > button',
+          );
+          if (launcherBtn) {
+            didOpenLauncher = true;
+            launcherBtn.click();
+          }
+        } else if (!didClickLauncherTodo) {
+          const items = Array.from(
+            stage.querySelectorAll<HTMLButtonElement>('.stage-launcher button[role="menuitem"]'),
+          );
+          const todoMenuItem = items.find((btn) => (btn.textContent ?? '').includes('事项板'));
+          if (todoMenuItem) {
+            didClickLauncherTodo = true;
+            todoMenuItem.click();
+          }
+        }
+        scheduleNext(attempt);
+        return;
+      }
+
+      // 3. Always exit any open Todo detail view first (prevents cross-Bot detail deadlock)
+      const backBtn = todoPanel.querySelector<HTMLButtonElement>('.bt-back-btn');
+      if (backBtn) {
+        if (!didExitDetail) {
+          didExitDetail = true;
+          backBtn.click();
+        }
+        scheduleNext(attempt);
+        return;
+      }
+
+      // 4. Scope to the target Bot when global scope bar is rendered
+      const scopePills = Array.from(
+        todoPanel.querySelectorAll<HTMLButtonElement>('.bt-scope-bar .bt-scope-pill'),
+      );
+      const currentBotScopePill = scopePills.find((btn) =>
+        (btn.textContent ?? '').includes('当前 Bot'),
+      );
+      if (currentBotScopePill) {
+        const pillText = currentBotScopePill.textContent ?? '';
+        const matchesTargetBot = !bot.name || pillText.includes(bot.name);
+        if (!matchesTargetBot && attempt < MAX_ATTEMPTS - 2) {
+          scheduleNext(attempt);
+          return;
+        }
+        if (!didSelectBotScope && currentBotScopePill.getAttribute('aria-pressed') !== 'true') {
+          didSelectBotScope = true;
+          currentBotScopePill.click();
+          scheduleNext(attempt);
+          return;
+        }
+      } else if (attempt < 4) {
+        // Wait briefly for `activeBotId` switch to surface `.bt-scope-bar`
+        scheduleNext(attempt);
+        return;
+      }
+
+      // 5. Activate the target filter pill (`待查阅` or `待拍板`)
+      const targetPill = todoPanel.querySelector<HTMLButtonElement>(targetPillSelector);
+      if (targetPill) {
+        if (!targetPill.classList.contains('active')) {
+          targetPill.click();
+        }
+        return;
+      }
+
+      scheduleNext(attempt);
+    };
+
+    deliverNavRafRef.current = requestAnimationFrame(() => {
+      deliverNavRafRef.current = null;
+      step(0);
+    });
+  };
+
+  const handleOpenBotDeliverables = (bot: SharedBotRecord) => {
+    handleOpenBotTodoPanel(bot, 'deliverable');
   };
 
   const startInlineRename = (threadId: string, initialDraft: string) => {
@@ -1617,6 +2132,14 @@ export function Sidebar({
                           ? (todoDecisionCountByThreadId?.get(homeThreadId) ?? 0)
                           : 0;
                       const botTodoDecisionCount = todoDecisionCountByBotId?.get(bot.id) ?? 0;
+                      const botUnreadDeliverableCount =
+                        unreadDeliverableIndex.countByBotId.get(bot.id) ?? 0;
+                      const botTailBadge = resolveSidebarBotBadge(
+                        botTodoDecisionCount,
+                        botUnreadDeliverableCount,
+                      );
+                      const hasDeliverableBadge = botTailBadge?.kind === 'deliverable';
+                      const hasDecisionBadge = botTailBadge?.kind === 'decision';
                       const isHomeDecision = Boolean(
                         (homeThread && isSessionDecision(homeThread)) ||
                           homeTodoDecisionCount > 0,
@@ -1704,9 +2227,9 @@ export function Sidebar({
                           <div
                             className={`sb-bot-row-wrap ${isBotSelected ? 'active' : ''} ${
                               isBotRunning ? 'is-running' : ''
-                            } ${botTodoDecisionCount > 0 ? 'has-decision' : ''} ${
-                              onOpenBotChat ? 'has-actions' : ''
-                            } ${
+                            } ${hasDecisionBadge ? 'has-decision' : ''} ${
+                              hasDeliverableBadge ? 'has-deliverable' : ''
+                            } ${onOpenBotChat ? 'has-actions' : ''} ${
                               isChatCollapsed && (isHomeChatActive || hasActiveExtra)
                                 ? 'chat-active-collapsed'
                                 : ''
@@ -1731,72 +2254,96 @@ export function Sidebar({
                             >
                               <ChevronRight size={11} strokeWidth={1.75} />
                             </button>
-                            <button
-                              type="button"
-                              className="sb-bot-row"
-                              title={`进入 ${bot.name} 主聊天 (${bot.handle}) · ${hostShort} · ${status.label}${
-                                botTodoDecisionCount > 0
-                                  ? ` · ${botTodoDecisionCount} 项事项待拍板`
-                                  : ''
-                              }`}
-                              onClick={() => handleOpenBotHomeChat(bot)}
-                            >
-                              <span className="sb-bot-avatar" aria-hidden="true">
-                                <EntityMonogram
-                                  seed={bot.id || bot.name}
-                                  label={bot.handle || bot.name}
-                                  isSupervisor={Boolean(bot.isSupervisor)}
-                                  size={18}
-                                />
-                              </span>
-                              <span className="sb-bot-name-line">
-                                <span className="sb-bot-name">{bot.name}</span>
-                                {bot.isSupervisor && (
-                                  <span className="em-supervisor-tag">主管</span>
+                            <div className="sb-bot-main-slot">
+                              <button
+                                type="button"
+                                className="sb-bot-row"
+                                title={`进入 ${bot.name} 主聊天 (${bot.handle}) · ${hostShort} · ${status.label}${
+                                  botTailBadge ? ` · ${botTailBadge.title}` : ''
+                                }`}
+                                onClick={() => handleOpenBotHomeChat(bot)}
+                              >
+                                <span className="sb-bot-avatar" aria-hidden="true">
+                                  <EntityMonogram
+                                    seed={bot.id || bot.name}
+                                    label={bot.handle || bot.name}
+                                    isSupervisor={Boolean(bot.isSupervisor)}
+                                    size={18}
+                                  />
+                                </span>
+                                <span className="sb-bot-name-line">
+                                  <span className="sb-bot-name">{bot.name}</span>
+                                  {bot.isSupervisor && (
+                                    <span className="em-supervisor-tag">主管</span>
+                                  )}
+                                </span>
+                                {!botTailBadge && (
+                                  <span className="sb-bot-passive-tail">
+                                    {isBotRunning ? (
+                                      <span className="sb-bot-run-badge" aria-label="工作中">
+                                        <LoaderCircle className="run-icon" size={12} strokeWidth={1.85} />
+                                      </span>
+                                    ) : status.tone === 'ok' || status.tone === 'warn' ? (
+                                      <span
+                                        className={`sb-bot-status-dot ${status.tone}`}
+                                        title={status.label}
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                  </span>
                                 )}
-                              </span>
+                              </button>
+                              {onOpenBotChat && (
+                                <div className="sb-bot-actions">
+                                  <button
+                                    type="button"
+                                    className="sb-bot-new-chat-btn"
+                                    title={`与 ${bot.name} 新建独立会话`}
+                                    aria-label={`与 ${bot.name} 新建独立会话`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      expandBotChats(bot.id);
+                                      onOpenBotChat(bot, { forceNew: true });
+                                      onCloseMobile();
+                                    }}
+                                  >
+                                    <Plus size={12} strokeWidth={1.8} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {botTailBadge && (
                               <span className="sb-bot-tail">
-                                {botTodoDecisionCount > 0 ? (
-                                  <span
+                                {botTailBadge.kind === 'decision' ? (
+                                  <button
+                                    type="button"
                                     className="sb-bot-decision-badge mono"
-                                    title={`${botTodoDecisionCount} 项事项待拍板`}
-                                    aria-label={`${botTodoDecisionCount} 项事项待拍板`}
+                                    title={botTailBadge.title}
+                                    aria-label={botTailBadge.title}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenBotTodoPanel(bot, 'decision');
+                                    }}
                                   >
                                     <span className="sb-bot-decision-dot" aria-hidden="true" />
-                                    <span>
-                                      {botTodoDecisionCount > 9 ? '9+' : botTodoDecisionCount}
-                                    </span>
-                                  </span>
-                                ) : isBotRunning ? (
-                                  <span className="sb-bot-run-badge" aria-label="工作中">
-                                    <LoaderCircle className="run-icon" size={12} strokeWidth={1.85} />
-                                  </span>
-                                ) : status.tone === 'ok' || status.tone === 'warn' ? (
-                                  <span
-                                    className={`sb-bot-status-dot ${status.tone}`}
-                                    title={status.label}
-                                    aria-hidden="true"
-                                  />
-                                ) : null}
+                                    <span>{botTailBadge.text}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="sb-bot-deliverable-badge mono"
+                                    title={botTailBadge.title}
+                                    aria-label={botTailBadge.title}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenBotDeliverables(bot);
+                                    }}
+                                  >
+                                    <span className="sb-bot-deliverable-dot" aria-hidden="true" />
+                                    <span>{botTailBadge.text}</span>
+                                  </button>
+                                )}
                               </span>
-                            </button>
-                            {onOpenBotChat && (
-                              <div className="sb-bot-actions">
-                                <button
-                                  type="button"
-                                  className="sb-bot-new-chat-btn"
-                                  title={`与 ${bot.name} 新建独立会话`}
-                                  aria-label={`与 ${bot.name} 新建独立会话`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    expandBotChats(bot.id);
-                                    onOpenBotChat(bot, { forceNew: true });
-                                    onCloseMobile();
-                                  }}
-                                >
-                                  <Plus size={12} strokeWidth={1.8} />
-                                </button>
-                              </div>
                             )}
                           </div>
                           <CollapseRegion open={!isChatCollapsed}>

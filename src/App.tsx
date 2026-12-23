@@ -181,6 +181,23 @@ import {
 import { ipc, isTauriRuntime, openExternalUrl, setActiveRemoteHost, subscribeEvent } from './lib/ipc';
 import { formatMeshNetworkChannelSummary } from './lib/meshDisplay';
 import {
+  matchModelAndEffortFromQuery,
+  resolveKeelSlashCommand,
+  ruleEntriesToSkillCandidates,
+  type LocalSkillCandidate,
+  type ResolvedSlashAction,
+} from './lib/slashCommands';
+import {
+  findBlockedRemoteBotMentions,
+  formatSelectionCiteInsertion,
+  parseGitReflogCommits,
+  SELECTION_CITE_EVENTS,
+  WorkspaceFileLru,
+  type MentionCommitCandidate,
+  type MentionTerminalCandidate,
+  type SelectionCiteDetail,
+} from './lib/contextMentions';
+import {
   applyEffectiveThreadConfigOptions,
   classifyConfigOptionKind,
   filterDelegatableMentionTargets,
@@ -291,6 +308,7 @@ import type {
   BotTodoDeletedEvent,
   BotTodoRecord,
   BotTodoUpdatedEvent,
+  CodeSymbolItem,
   CreateGlobalAgentRequest,
   DelegateTaskRequest,
   DesktopMediaStatusSnapshot,
@@ -308,9 +326,11 @@ import type {
   HandoffThreadRequest,
   HookRunRecord,
   PromptDeliveryPreference,
+  QueuedMessageCard,
   QueuedSendNowMode,
   StarterPromptItem,
   ThreadQueueSnapshot,
+  WorkspaceTreeNode,
   InlineNote,
   KeelExtension,
   LivingArtifact,
@@ -801,6 +821,53 @@ export default function App() {
   const extSettingsRef = useRef(extSettings);
   extSettingsRef.current = extSettings;
   const [acpCommandsByThread, setAcpCommandsByThread] = useState<Record<string, AcpSlashCommand[]>>({});
+  const [acpCommandsByEngine, setAcpCommandsByEngine] = useState<Record<string, AcpSlashCommand[]>>({});
+  const [sessionModeByThread, setSessionModeByThread] = useState<Record<string, string>>({});
+  const sessionModeByThreadRef = useRef<Record<string, string>>({});
+  sessionModeByThreadRef.current = sessionModeByThread;
+  const [pendingAutoCompactByThread, setPendingAutoCompactByThread] = useState<
+    Record<string, { focus?: string }>
+  >({});
+  const pendingAutoCompactByThreadRef = useRef<Record<string, { focus?: string }>>({});
+  pendingAutoCompactByThreadRef.current = pendingAutoCompactByThread;
+  const [btwReplyByThread, setBtwReplyByThread] = useState<
+    Record<string, { question: string; reply: string | null; loading: boolean; error?: string | null }>
+  >({});
+  const [editingQueuedByThread, setEditingQueuedByThread] = useState<
+    Record<string, { card: QueuedMessageCard; editorId: string; draftBackup: string }>
+  >({});
+  const editingQueuedByThreadRef = useRef<
+    Record<string, { card: QueuedMessageCard; editorId: string; draftBackup: string }>
+  >({});
+  editingQueuedByThreadRef.current = editingQueuedByThread;
+  const [recentCommitsByRepo, setRecentCommitsByRepo] = useState<
+    Record<string, { fetchedAt: number; commits: MentionCommitCandidate[] }>
+  >({});
+  const recentCommitsByRepoRef = useRef<
+    Record<string, { fetchedAt: number; commits: MentionCommitCandidate[] }>
+  >({});
+  recentCommitsByRepoRef.current = recentCommitsByRepo;
+  const recentCommitsInFlightRef = useRef<Set<string>>(new Set());
+  const activeTerminalsInFlightRef = useRef<Set<string>>(new Set());
+  const activeTerminalsFetchedAtRef = useRef<Map<string, number>>(new Map());
+  const workspaceFileSearchSeqRef = useRef<number>(0);
+  const workspaceSymbolSearchSeqRef = useRef<number>(0);
+  const [terminalsByThread, setTerminalsByThread] = useState<
+    Record<string, MentionTerminalCandidate[]>
+  >({});
+  const [searchFileNodesByRepo, setSearchFileNodesByRepo] = useState<
+    Record<string, WorkspaceTreeNode[]>
+  >({});
+  const [symbolResultsByThread, setSymbolResultsByThread] = useState<
+    Record<string, Array<{ filePath: string; symbol: CodeSymbolItem }>>
+  >({});
+  const [localSkillsByRepo, setLocalSkillsByRepo] = useState<Record<string, LocalSkillCandidate[]>>({});
+  const fileLruRef = useRef<WorkspaceFileLru>(new WorkspaceFileLru(16));
+  const [fileLruVersion, setFileLruVersion] = useState(0);
+  const [modelPickerInitialSearch, setModelPickerInitialSearch] = useState('');
+  const handleCompactContextRef = useRef<(focus?: string, overrideThreadId?: string) => Promise<void>>(
+    async () => {},
+  );
   const [planEntriesByThread, setPlanEntriesByThread] = useState<Record<string, AcpPlanEntry[]>>({});
   const [nativeSubagentsByThread, setNativeSubagentsByThread] = useState<Record<string, NativeSubagentRun[]>>({});
   const [nativeSwarmRefreshNonce, setNativeSwarmRefreshNonce] = useState(0);
@@ -2573,7 +2640,16 @@ export default function App() {
 
       const u21 = await subscribeEvent<AcpCommandsUpdatedEvent>('acp:commands_updated', (ev) => {
         if (disposed || !ev?.threadId) return;
-        setAcpCommandsByThread((prev) => ({ ...prev, [ev.threadId]: ev.commands ?? [] }));
+        const cmds = ev.commands ?? [];
+        setAcpCommandsByThread((prev) => ({ ...prev, [ev.threadId]: cmds }));
+        if (ev.engine && cmds.length > 0) {
+          setAcpCommandsByEngine((prev) => ({ ...prev, [ev.engine]: cmds }));
+        }
+      });
+
+      const u21b = await subscribeEvent<{ threadId?: string; mode?: string }>('acp:mode_updated', (ev) => {
+        if (disposed || !ev?.threadId || !ev.mode) return;
+        setSessionModeByThread((prev) => ({ ...prev, [ev.threadId!]: ev.mode! }));
       });
 
       const u22 = await subscribeEvent<AcpPlanUpdatedEvent>('acp:plan_updated', (ev) => {
@@ -3528,6 +3604,20 @@ export default function App() {
         if (activeProjIdRef.current === threadId) {
           scrollFeedToBottom(false);
         }
+        // M1: Execute scheduled busy-time `/compact` automatically once turn completes
+        const scheduledCompact = pendingAutoCompactByThreadRef.current[threadId];
+        if (scheduledCompact) {
+          setPendingAutoCompactByThread((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          setTimeout(() => {
+            if (disposed) return;
+            void handleCompactContextRef.current(scheduledCompact.focus, threadId);
+          }, 80);
+        }
       });
 
       const u44 = await subscribeEvent<BotTodoUpdatedEvent>('todo:updated', (ev) => {
@@ -3559,7 +3649,7 @@ export default function App() {
 
       unlisteners.push(
         u1, u2, u3, u4, u5, u6, u7, u8, u10, u11, u12, u13, u14, u15, u16, u17, u18, u19, u20,
-        u21, u22, u24, u25, u26, u27, u28, u29, u29b, u30, u31, u32, u33, u34, u36, u37, u38,
+        u21, u21b, u22, u24, u25, u26, u27, u28, u29, u29b, u30, u31, u32, u33, u34, u36, u37, u38,
         u40, u41, u42, u43, u44, u45,
       );
       if (disposed) {
@@ -5565,6 +5655,303 @@ export default function App() {
       return;
     }
 
+    const explicitTargetThread =
+      opts?.targetThread ??
+      (opts?.targetThreadId
+        ? projectsRef.current.find((p) => p.id === opts.targetThreadId) ?? null
+        : null);
+
+    let workingProj = explicitTargetThread ?? proj;
+    const requestedRepoId =
+      opts?.targetRepoId && opts.targetRepoId !== workingProj.repo ? opts.targetRepoId : null;
+    const effectiveRepoId = requestedRepoId ?? activeRepo;
+    const effectiveTargetRepoObj =
+      reposRef.current.find((r) => r.id === effectiveRepoId) ?? activeRepoObj;
+
+    // M2 Security Guard: Pre-send hard block for remote-node `@Bot` mentions in `firewall: true` repos
+    // Preserves draft and unsent attachments cleanly without clearing Composer!
+    const localMeshNodeId =
+      meshStatus?.nodes.find((n) => n.isSelf)?.nodeId ?? null;
+    const blockedRemoteBots = findBlockedRemoteBotMentions(
+      clean,
+      sharedBotsRef.current,
+      Boolean(effectiveTargetRepoObj?.firewall),
+      localMeshNodeId,
+    );
+    if (blockedRemoteBots.length > 0) {
+      notify(
+        `当前仓库已开启本地防火墙，已拦截远端 Bot：${blockedRemoteBots.map((b) => b.handle).join('、')}（草稿已保留）`,
+        'amber',
+      );
+      return;
+    }
+
+    // M1 Pre-Materialization Slash Command Intercept:
+    // Local client commands execute BEFORE `shouldMaterializeDraft` so blank drafts never create
+    // garbage `"/xxx"` SQLite threads and unsent attachments remain 100% intact.
+    const slashAction = resolveKeelSlashCommand(clean);
+
+    const dispatchLocalSlashAction = async (action: ResolvedSlashAction): Promise<boolean> => {
+      switch (action.kind) {
+        case 'btw': {
+          if (!action.question) {
+            openRightTab('sidechat');
+            notify('请在 /btw 后输入旁路追问内容，或直接在右侧边聊输入', 'amber');
+            return true;
+          }
+          const q = action.question;
+          const tid = workingProj.id;
+          // Render ephemeral `/btw` answer strictly in the inline Composer tray without disrupting
+          // active turn or opening the disconnected RightStage sidechat pane.
+          setBtwReplyByThread((prev) => ({
+            ...prev,
+            [tid]: { question: q, reply: null, loading: true, error: null },
+          }));
+          void handleSendSideChat(q)
+            .then((reply) => {
+              setBtwReplyByThread((prev) => ({
+                ...prev,
+                [tid]: { question: q, reply, loading: false, error: null },
+              }));
+            })
+            .catch((err) => {
+              setBtwReplyByThread((prev) => ({
+                ...prev,
+                [tid]: {
+                  question: q,
+                  reply: null,
+                  loading: false,
+                  error: String(err).replace(/^Error:\s*/, ''),
+                },
+              }));
+            });
+          return true;
+        }
+        case 'clear': {
+          const tid = workingProj.id;
+          // 1. Cancel any active turn first so the live ACP session tears down cleanly
+          if (busyThreadsRef.current.has(tid)) {
+            await ipc.cancelAcpThread(tid).catch(() => {});
+            clearThreadStream(tid);
+            busyThreadsRef.current.delete(tid);
+            setBusyThreadIds(new Set(busyThreadsRef.current));
+          }
+          // 2. Enumerate & close ALL live ACP sessions bound to `tid` (idle sessions are not in activeLiveSessionId)
+          const liveSessions = await ipc.listAcpSessions().catch(() => []);
+          const sidsToClose = new Set<string>();
+          if (activeLiveSessionId) sidsToClose.add(activeLiveSessionId);
+          for (const s of liveSessions) {
+            if (s.threadId === tid && s.status !== 'closed') {
+              sidsToClose.add(s.sessionId);
+            }
+          }
+          await Promise.all(
+            Array.from(sidsToClose).map((sid) => ipc.closeAcpSession(sid).catch(() => {})),
+          );
+          const dividerItem: StreamItem = {
+            id: `ctx-clear-${Date.now()}`,
+            type: 'auto_summary',
+            headline: '上下文已清空 · 历史消息保留可见',
+            duration: nowTimeStr(),
+            steps: [],
+          };
+          markRecentStreamIds(dividerItem.id);
+          if (!isEphemeralDraft) {
+            const latestTarget = projectsRef.current.find((p) => p.id === tid);
+            if (latestTarget) {
+              const nextStream = upsertStreamItem(latestTarget.stream, dividerItem);
+              setProjects((prev) =>
+                prev.map((p) =>
+                  p.id === tid
+                    ? { ...p, acpSessionId: undefined, stream: upsertStreamItem(p.stream, dividerItem) }
+                    : p,
+                ),
+              );
+              // Persist empty string `""` outside React state updater so StrictMode never double-writes,
+              // and SQLite `COALESCE(excluded.acp_session_id, threads.acp_session_id)` clears the binding cleanly.
+              void ipc
+                .saveThread({ ...latestTarget, acpSessionId: '', stream: nextStream })
+                .catch(() => {});
+            }
+          }
+          notify(
+            attachmentsForTurn.length > 0
+              ? '上下文已清空，下轮将启动干净会话（附件已保留）'
+              : '上下文已清空，下轮将启动干净会话',
+            'emerald',
+          );
+          return true;
+        }
+        case 'plan': {
+          if (action.goal) return false; // Handled below after draft materialization
+          const tid = workingProj.id;
+          const curMode = sessionModeByThreadRef.current[tid] ?? 'default';
+          const nextMode =
+            action.modeToggle === 'on'
+              ? 'plan'
+              : action.modeToggle === 'off'
+              ? 'default'
+              : curMode === 'plan'
+              ? 'default'
+              : 'plan';
+          setSessionModeByThread((prev) => ({ ...prev, [tid]: nextMode }));
+          if (!isEphemeralDraft) {
+            await ipc.setAcpSessionMode(tid, nextMode).catch(() => {});
+          }
+          notify(
+            nextMode === 'plan'
+              ? attachmentsForTurn.length > 0
+                ? '已切换至规划模式（附件已保留）'
+                : '已切换至只读规划模式'
+              : '已退出规划模式，恢复默认执行',
+            'emerald',
+          );
+          return true;
+        }
+        case 'compact': {
+          const tid = workingProj.id;
+          if (isEphemeralDraft || workingProj.stream.length === 0) {
+            notify('当前会话暂无可压缩的历史上下文', 'amber');
+            return true;
+          }
+          if (busyThreadsRef.current.has(tid)) {
+            setPendingAutoCompactByThread((prev) => ({
+              ...prev,
+              [tid]: { focus: action.focus ?? undefined },
+            }));
+            notify('当前回复进行中，已预约在本轮结束后自动压缩上下文', 'emerald');
+            return true;
+          }
+          await handleCompactContext(action.focus ?? undefined, tid);
+          return true;
+        }
+        case 'model': {
+          const matched = matchModelAndEffortFromQuery(
+            action.query,
+            effectiveComposerConfigOptions,
+          );
+          if (matched.modelConfigId && matched.modelValue) {
+            await handleSelectAcpConfig(matched.modelConfigId, matched.modelValue);
+            if (matched.effortConfigId && matched.effortValue) {
+              await handleSelectAcpConfig(matched.effortConfigId, matched.effortValue);
+            }
+            notify(
+              matched.effortName
+                ? `已切换至 ${matched.modelName} · ${matched.effortName}`
+                : `已切换至 ${matched.modelName}`,
+              'emerald',
+            );
+            return true;
+          }
+          if (matched.effortConfigId && matched.effortValue) {
+            await handleSelectAcpConfig(matched.effortConfigId, matched.effortValue);
+            notify(`已切换思考强度至 ${matched.effortName}`, 'emerald');
+            return true;
+          }
+          setModelPickerInitialSearch(matched.openPickerWithSearch ?? action.query);
+          setAgentMenuOpen(true);
+          return true;
+        }
+        case 'fork': {
+          const lastItem = workingProj.stream[workingProj.stream.length - 1];
+          if (!lastItem) {
+            notify('当前对话尚无历史轮次可供分叉', 'amber');
+            return true;
+          }
+          await handleForkTurn(lastItem.id);
+          return true;
+        }
+        case 'rewind': {
+          const ckpts = checkpointsByThread[workingProj.id] ?? [];
+          if (ckpts.length === 0) {
+            notify('当前会话暂无可回退的轮次检查点', 'amber');
+            return true;
+          }
+          handleOpenCheckpointRestore(ckpts[0].checkpointId);
+          return true;
+        }
+        case 'new': {
+          startNewChat(effectiveRepoId);
+          return true;
+        }
+        case 'retry': {
+          if (isCurrentThreadBusy) {
+            notify('当前回复正在进行中', 'amber');
+            return true;
+          }
+          handleTurnErrorRetry();
+          return true;
+        }
+        case 'delegate': {
+          setDelegateInitialPrompt(action.goal || undefined);
+          setDelegateModalOpen(true);
+          return true;
+        }
+        case 'handoff': {
+          setHandoffInitialGoal(action.goal || undefined);
+          setHandoffModalOpen(true);
+          return true;
+        }
+        case 'group': {
+          notify(
+            action.topic
+              ? `多 AI 讨论群（议题：${action.topic}）：可通过右侧或 /swarm 发起并行协同`
+              : '多 AI 讨论群已就绪：可直接在输入框 @ 多个 Bot 并发讨论',
+            'emerald',
+          );
+          return true;
+        }
+        default:
+          return false;
+      }
+    };
+
+    if (slashAction && !slashAction.requiresMaterializedThread) {
+      if (isFromComposer) {
+        composerRef.current?.clear();
+        setComposerDraftText(sourceThreadId, '');
+        setComposerDraftSnippets(sourceThreadId, []);
+        if (!slashAction.preserveAttachments && attachmentsForTurn.length > 0) {
+          setComposerDraftAttachments(sourceThreadId, []);
+        }
+        flushComposerDrafts();
+      }
+      setMentionMenuOpen(false);
+      setAttachMenuOpen(false);
+      await dispatchLocalSlashAction(slashAction);
+      return;
+    }
+
+    // Pre-materialization `/review` (no target): abort before minting a thread if repo has no uncommitted changes
+    let prefetchedReviewFiles: ProjectRun['files'] | null = null;
+    if (slashAction?.kind === 'review' && !slashAction.target) {
+      const repoCwd = workingProj.worktreePath || effectiveTargetRepoObj?.path;
+      openRightTab('review');
+      if (!repoCwd || effectiveRepoId === GLOBAL_SPACE_ID) {
+        if (isFromComposer) {
+          composerRef.current?.clear();
+          setComposerDraftText(sourceThreadId, '');
+          setComposerDraftSnippets(sourceThreadId, []);
+          flushComposerDrafts();
+        }
+        notify('当前会话未绑定 Git 仓库，请指定具体审查内容', 'amber');
+        return;
+      }
+      const diffRes = await ipc.gitDiffSummary(repoCwd).catch(() => null);
+      if (diffRes && diffRes.files.length > 0) {
+        prefetchedReviewFiles = diffRes.files;
+      } else if (workingProj.files.length === 0) {
+        if (isFromComposer) {
+          composerRef.current?.clear();
+          setComposerDraftText(sourceThreadId, '');
+          setComposerDraftSnippets(sourceThreadId, []);
+          flushComposerDrafts();
+        }
+        notify('当前工作区无未提交改动，可指定分支范围如 /review main..HEAD', 'amber');
+        return;
+      }
+    }
+
     if (isFromComposer) {
       composerRef.current?.clear();
       setComposerDraftText(sourceThreadId, '');
@@ -5575,18 +5962,7 @@ export default function App() {
       flushComposerDrafts();
     }
 
-    const explicitTargetThread =
-      opts?.targetThread ??
-      (opts?.targetThreadId
-        ? projectsRef.current.find((p) => p.id === opts.targetThreadId) ?? null
-        : null);
-
     // Materialize ephemeral welcome draft (or empty cross-repo switch) into a real persisted thread
-    let workingProj = explicitTargetThread ?? proj;
-    const requestedRepoId = opts?.targetRepoId && opts.targetRepoId !== workingProj.repo
-      ? opts.targetRepoId
-      : null;
-    const effectiveRepoId = requestedRepoId ?? activeRepo;
     const shouldMaterializeDraft =
       !explicitTargetThread &&
       (isEphemeralDraft || (Boolean(requestedRepoId) && workingProj.stream.length === 0 && !workingProj.acpSessionId));
@@ -5612,12 +5988,17 @@ export default function App() {
         !isEphemeralDraft && workingProj.stream.length === 0 && !workingProj.acpSessionId
           ? workingProj.id
           : null;
+      const inheritedMode = sessionModeByThreadRef.current[sourceThreadId];
       const realId = `chat-${Date.now()}`;
       const titleSeed = clean || attachmentsForTurn[0]?.name || '新对话';
       const realSlug = titleSeed.length > 16 ? `${titleSeed.slice(0, 16)}…` : titleSeed;
       workingProj = createEmptyDraftThread(effectiveRepoId, realId);
       workingProj.slug = realSlug;
       workingProj.titleSource = 'auto_seed';
+      if (prefetchedReviewFiles) {
+        workingProj.files = prefetchedReviewFiles;
+        workingProj.activeFileIdx = 0;
+      }
       setProjects((prev) => [
         workingProj,
         ...(oldEmptyId ? prev.filter((p) => p.id !== oldEmptyId) : prev),
@@ -5634,77 +6015,85 @@ export default function App() {
           titleSource: 'auto_seed',
         })
         .catch(() => {});
-    }
-
-    // 1a. Slash command: /delegate
-    if (clean === '/delegate' || clean.startsWith('/delegate ')) {
-      const rest = clean.replace(/^\/delegate\s*/, '').trim();
-      setDelegateInitialPrompt(rest || undefined);
-      setDelegateModalOpen(true);
-      return;
-    }
-
-    // 1b. Slash command: /handoff
-    if (clean === '/handoff' || clean.startsWith('/handoff ')) {
-      const rest = clean.replace(/^\/handoff\s*/, '').trim();
-      setHandoffInitialGoal(rest || undefined);
-      setHandoffModalOpen(true);
-      return;
-    }
-
-    // 1b2. Slash command: /compact
-    if (clean === '/compact' || clean.startsWith('/compact ')) {
-      const focus = clean.replace(/^\/compact\s*/, '').trim();
-      await handleCompactContext(focus || undefined);
-      return;
-    }
-
-    // 1b4. Slash command: /checkpoint
-    if (clean === '/checkpoint' || clean.startsWith('/checkpoint ')) {
-      const label = clean.replace(/^\/checkpoint\s*/, '').trim() || '手动检查点';
-      const repoCwd = workingProj.worktreePath || activeRepoObj?.path;
-      if (!repoCwd || workingProj.repo === GLOBAL_SPACE_ID) {
-        notify('当前自由空间无 Git 仓库，无法创建代码检查点', 'amber');
-        return;
+      // P1-6: Carry pre-selected `/plan` mode from ephemeral draft into the newly materialized thread
+      if (inheritedMode && inheritedMode !== 'default') {
+        setSessionModeByThread((prev) => {
+          const next = { ...prev, [realId]: inheritedMode };
+          delete next[sourceThreadId];
+          return next;
+        });
+        await ipc.setAcpSessionMode(realId, inheritedMode).catch(() => {});
       }
-      try {
-        const ckpt = await ipc.checkpointCreate(repoCwd, workingProj.id, `manual-${Date.now()}`, label);
-        setCheckpointsByThread((prev) => ({
-          ...prev,
-          [workingProj.id]: [ckpt, ...(prev[workingProj.id] ?? [])],
-        }));
-        notify(`已创建检查点「${ckpt.label}」（${ckpt.filesChanged} 个文件变更）`, 'emerald');
-      } catch (err) {
-        notify(`创建检查点失败：${String(err).replace(/^Error:\s*/, '')}`, 'amber');
-      }
-      return;
     }
 
-    // 1b5. Slash command: /commit
-    if (clean === '/commit' || clean.startsWith('/commit ')) {
-      const repoCwd = workingProj.worktreePath || activeRepoObj?.path;
-      if (!repoCwd || workingProj.repo === GLOBAL_SPACE_ID) {
-        notify('当前线程未绑定本地 Git 仓库', 'amber');
-        return;
-      }
-      setGitPopoverOpen(true);
-      return;
+    // Sync fresh PTY ringbuffer snapshots into thread `ptyLogs` (NOT `stream_json`) when idle & `@terminal` referenced
+    if (
+      !busyThreadsRef.current.has(workingProj.id) &&
+      /(?:^|[^a-zA-Z0-9._+-])@(?:terminal|term|pty)(?::|\b)/i.test(clean)
+    ) {
+      await syncActivePtySnapshotsToThread(workingProj);
     }
 
-    // 1b6. Slash command: /review
-    if (clean === '/review' || clean.startsWith('/review ')) {
-      const target = clean.replace(/^\/review\s*/, '').trim();
+    // Prompt-sending slash commands (`/review`, `/plan <goal>`, `/skill:<name>`, `/swarm`)
+    if (slashAction?.kind === 'review') {
       openRightTab('review');
-      if (!target) {
-        void handleRefreshGitDiff();
+      if (!slashAction.target) {
+        if (prefetchedReviewFiles && !shouldMaterializeDraft) {
+          updateProj((p) => ({ ...p, files: prefetchedReviewFiles!, activeFileIdx: 0 }), true);
+        }
+        await dispatchAcpPromptTurn({
+          threadId: workingProj.id,
+          repoId: workingProj.repo,
+          text: '请审查当前工作区未提交的 Git 变更（@diff），按 P0/P1/P2 分级指出性能、正确性、边界条件与安全风险，并附精确文件与行号。',
+          engine: leadEngine,
+          customAgentId: activeCustomAgent?.id ?? null,
+          attachments: attachmentsForTurn,
+          initialThread: workingProj,
+        });
         return;
       }
       await dispatchAcpPromptTurn({
         threadId: workingProj.id,
         repoId: workingProj.repo,
-        text: `请对以下范围执行代码审查，指出潜在缺陷、边界条件与回归风险：${target}`,
+        text: `请对以下范围执行代码审查，按 P0/P1/P2 分级指出性能、正确性、边界条件与回归风险：${slashAction.target}`,
         engine: leadEngine,
         customAgentId: activeCustomAgent?.id ?? null,
+        attachments: attachmentsForTurn,
+        initialThread: workingProj,
+      });
+      return;
+    }
+
+    if (slashAction?.kind === 'plan' && slashAction.goal) {
+      setSessionModeByThread((prev) => ({ ...prev, [workingProj.id]: 'plan' }));
+      await ipc.setAcpSessionMode(workingProj.id, 'plan').catch(() => {});
+      const threadCmds = acpCommandsByThread[workingProj.id] ?? acpCommandsByEngine[leadEngine] ?? [];
+      const supportsNativePlan = threadCmds.some(
+        (c) => c.name.replace(/^\/+/, '').toLowerCase() === 'plan',
+      );
+      await dispatchAcpPromptTurn({
+        threadId: workingProj.id,
+        repoId: workingProj.repo,
+        text: supportsNativePlan ? `/plan ${slashAction.goal}` : slashAction.goal,
+        engine: leadEngine,
+        customAgentId: activeCustomAgent?.id ?? null,
+        attachments: attachmentsForTurn,
+        initialThread: workingProj,
+      });
+      return;
+    }
+
+    if (slashAction?.kind === 'skill') {
+      const skillText = slashAction.args
+        ? `/skill:${slashAction.skillName} ${slashAction.args}`
+        : `/skill:${slashAction.skillName}`;
+      await dispatchAcpPromptTurn({
+        threadId: workingProj.id,
+        repoId: workingProj.repo,
+        text: skillText,
+        engine: leadEngine,
+        customAgentId: activeCustomAgent?.id ?? null,
+        attachments: attachmentsForTurn,
         initialThread: workingProj,
       });
       return;
@@ -5712,8 +6101,8 @@ export default function App() {
 
     // 1c. Slash command: /swarm
     let passThroughNativeSwarm = false;
-    if (/^\/swarm(?:\s|$)/i.test(clean)) {
-      const rawGoal = clean.replace(/^\/swarm\s*/i, '').trim();
+    if (slashAction?.kind === 'swarm') {
+      const rawGoal = slashAction.goal ?? '';
       const useNativeSwarm = supportsNativeSwarmFor(
         workingProj.id,
         leadEngine,
@@ -6022,7 +6411,7 @@ export default function App() {
       threadId: `side:${proj.id}`,
       engine: leadEngine,
       text,
-      cwd: activeRepoObj?.path ?? null,
+      cwd: proj.worktreePath || activeRepoObj?.path || null,
       customAgentId: activeCustomAgent?.id ?? null,
     });
     if (resp.assistantItem.type === 'assistant') {
@@ -6515,7 +6904,8 @@ export default function App() {
     void ipc.desktopSetKeepAwake(shouldHold).catch(() => {});
   }, [extSettings.keepAwakeWhileRunning, busyThreadIds.size, runningThreadIds.size]);
 
-  // Fetch per-thread ACP slash commands, plan entries, checkpoints & repo file tree
+  // Fetch per-thread + engine-level ACP slash commands (prefills new draft sessions),
+  // pre-scan local/workspace skills (`/skill:<name>`), plan entries, checkpoints & repo tree
   useEffect(() => {
     let cancelled = false;
     void ipc
@@ -6523,6 +6913,7 @@ export default function App() {
       .then((cmds) => {
         if (!cancelled && cmds.length > 0) {
           setAcpCommandsByThread((prev) => ({ ...prev, [proj.id]: cmds }));
+          setAcpCommandsByEngine((prev) => ({ ...prev, [leadEngine]: cmds }));
         }
       })
       .catch(() => {});
@@ -6549,6 +6940,18 @@ export default function App() {
     }
 
     const baseRepoPath = resolveSafeWorkspaceScanPath(proj.repo, activeRepoObj?.path);
+    const skillCacheKey = baseRepoPath ?? '__global__';
+    if (!localSkillsByRepo[skillCacheKey]) {
+      void ipc
+        .listRulesAndSkills(baseRepoPath ?? null)
+        .then((inv) => {
+          if (cancelled) return;
+          const mapped = ruleEntriesToSkillCandidates(inv.skills);
+          setLocalSkillsByRepo((prev) => ({ ...prev, [skillCacheKey]: mapped }));
+        })
+        .catch(() => {});
+    }
+
     if (baseRepoPath && !workspaceFilesByRepo[baseRepoPath]) {
       void ipc
         .workspaceListTree(baseRepoPath, 4, 400)
@@ -6566,6 +6969,298 @@ export default function App() {
       cancelled = true;
     };
   }, [proj.id, proj.repo, proj.worktreePath, leadEngine, activeRepoObj?.path]);
+
+  // Listen to Wave 3A `SelectionCite` custom events to insert cited text/file-ranges into Composer
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleSelectionCite = (ev: Event) => {
+      const composer = composerRef.current;
+      if (!composer) return;
+      const detail = (ev as CustomEvent<SelectionCiteDetail>).detail;
+      if (!detail) return;
+      const insertion = formatSelectionCiteInsertion(detail);
+      if (!insertion) return;
+      // Claim cancelable `keel:cite-to-composer` events so SelectionCiteToolbar does not also
+      // fall through to its direct DOM bridge and double-insert the citation.
+      if (ev.cancelable) {
+        ev.preventDefault();
+      }
+      composer.appendText(insertion, '\n');
+      requestAnimationFrame(() => composerRef.current?.focus());
+    };
+    for (const evtName of SELECTION_CITE_EVENTS) {
+      window.addEventListener(evtName, handleSelectionCite);
+    }
+    return () => {
+      for (const evtName of SELECTION_CITE_EVENTS) {
+        window.removeEventListener(evtName, handleSelectionCite);
+      }
+    };
+  }, []);
+
+  // Refs for stable Composer mention callbacks (keeps React.memo(<Composer />) effective)
+  const openPreviewFilesRef = useRef(openPreviewFiles);
+  openPreviewFilesRef.current = openPreviewFiles;
+  const activePreviewFileIdRef = useRef(activePreviewFileId);
+  activePreviewFileIdRef.current = activePreviewFileId;
+  const checkpointsByThreadRef = useRef(checkpointsByThread);
+  checkpointsByThreadRef.current = checkpointsByThread;
+  const projPtyMountedRef = useRef(proj.ptyMounted);
+  projPtyMountedRef.current = proj.ptyMounted;
+
+  // M2: Sync active PTY scrollback snapshots into thread `ptyLogs` before sending `@terminal`
+  // Strictly skips busy threads (never races with `stream_json`), strips ANSI, caps tail <= 16KB / 200 lines,
+  // and stores under a single key (zero duplicate array bloat).
+  const syncActivePtySnapshotsToThread = useCallback(
+    async (targetThread: ProjectRun) => {
+      if (busyThreadsRef.current.has(targetThread.id) || targetThread.id.startsWith('draft-')) {
+        return;
+      }
+      try {
+        const list = await ipc.ptyList().catch(() => []);
+        const matchingKeys = list
+          .filter((p) => p.sessionKey.startsWith(`${targetThread.id}:`) || p.sessionKey === targetThread.id)
+          .map((p) => p.sessionKey);
+        for (const [k, mounted] of Object.entries(targetThread.ptyMounted ?? {})) {
+          if (mounted) {
+            const fullKey = k.includes(':') ? k : `${targetThread.id}:${k}`;
+            if (!matchingKeys.includes(fullKey)) matchingKeys.push(fullKey);
+          }
+        }
+        if (matchingKeys.length === 0) return;
+        const nextLogs: Record<string, string[]> = { ...(targetThread.ptyLogs ?? {}) };
+        let updated = false;
+        const MAX_PTY_BYTES = 16 * 1024;
+        for (const key of matchingKeys.slice(0, 4)) {
+          const snap = await ipc.ptySnapshot(key).catch(() => null);
+          if (snap && snap.trim()) {
+            const cleaned = snap.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+            const tailRaw = cleaned.length > MAX_PTY_BYTES ? cleaned.slice(-MAX_PTY_BYTES) : cleaned;
+            const lines = tailRaw.split(/\r?\n/).slice(-200);
+            nextLogs[key] = lines;
+            updated = true;
+          }
+        }
+        if (updated && !busyThreadsRef.current.has(targetThread.id)) {
+          const latest = projectsRef.current.find((p) => p.id === targetThread.id) ?? targetThread;
+          const patched: ProjectRun = { ...latest, ptyLogs: nextLogs };
+          setProjects((prev) => prev.map((p) => (p.id === targetThread.id ? patched : p)));
+          await ipc.saveThread(patched).catch(() => {});
+        }
+      } catch {
+        // Non-fatal; backend will fall back to existing `ptyLogs`
+      }
+    },
+    [],
+  );
+
+  // M2: Debounced 25k-file backend search (`workspace_search_files`) with monotonic stale-response guard
+  const handleSearchWorkspaceFiles = useCallback(
+    (query: string) => {
+      const baseRepoPath = resolveSafeWorkspaceScanPath(
+        proj.repo,
+        proj.worktreePath || activeRepoObj?.path,
+      );
+      if (!baseRepoPath) return;
+      const reqSeq = ++workspaceFileSearchSeqRef.current;
+      void ipc
+        .workspaceSearchFiles(baseRepoPath, query, 60)
+        .then((nodes) => {
+          if (reqSeq !== workspaceFileSearchSeqRef.current) return;
+          setSearchFileNodesByRepo((prev) => ({ ...prev, [baseRepoPath]: nodes }));
+        })
+        .catch(() => {});
+    },
+    [proj.repo, proj.worktreePath, activeRepoObj?.path],
+  );
+
+  // M2: Symbol lookup (`workspace_file_symbols`) with monotonic stale-response guard & stable ref deps
+  const handleSearchWorkspaceSymbols = useCallback(
+    (targetFilePath: string | null, _query: string) => {
+      const baseRepoPath = resolveSafeWorkspaceScanPath(
+        proj.repo,
+        proj.worktreePath || activeRepoObj?.path,
+      );
+      const activePreview = openPreviewFilesRef.current.find(
+        (f) => f.id === activePreviewFileIdRef.current,
+      );
+      const rawPath = targetFilePath || activePreview?.data?.path || activePreview?.requestPath || null;
+      if (!rawPath) return;
+      const resolvedPath =
+        baseRepoPath && !rawPath.startsWith('/') && !rawPath.startsWith('~')
+          ? `${baseRepoPath.replace(/\/+$/, '')}/${rawPath.replace(/^\/+/, '')}`
+          : rawPath;
+      const relDisplay =
+        baseRepoPath && resolvedPath.startsWith(baseRepoPath)
+          ? resolvedPath.slice(baseRepoPath.length).replace(/^\/+/, '')
+          : rawPath;
+      const reqSeq = ++workspaceSymbolSearchSeqRef.current;
+      const targetTid = proj.id;
+      void ipc
+        .workspaceFileSymbols(resolvedPath, baseRepoPath ?? null)
+        .then((syms) => {
+          if (reqSeq !== workspaceSymbolSearchSeqRef.current) return;
+          setSymbolResultsByThread((prev) => ({
+            ...prev,
+            [targetTid]: syms.map((symbol) => ({ filePath: relDisplay, symbol })),
+          }));
+        })
+        .catch(() => {});
+    },
+    [proj.id, proj.repo, proj.worktreePath, activeRepoObj?.path],
+  );
+
+  // M2: Lazy-load recent 20 Git commits on demand (in-flight dedup, 30s TTL cache, truncation-safe reflog)
+  const handleRequestRecentCommits = useCallback(() => {
+    const repoCwd = proj.worktreePath || activeRepoObj?.path;
+    if (!repoCwd || proj.repo === GLOBAL_SPACE_ID) return;
+    const cached = recentCommitsByRepoRef.current[repoCwd];
+    if (cached && Date.now() - cached.fetchedAt < 30_000 && cached.commits.length > 0) return;
+    if (recentCommitsInFlightRef.current.has(repoCwd)) return;
+    recentCommitsInFlightRef.current.add(repoCwd);
+    const targetTid = proj.id;
+    const mainRepoPath = activeRepoObj?.path;
+
+    void (async () => {
+      try {
+        const merged: MentionCommitCandidate[] = [];
+        const seen = new Set<string>();
+        const pushUnique = (c: MentionCommitCandidate) => {
+          const short = (c.shortSha || c.sha.slice(0, 7)).toLowerCase();
+          if (!short || /^0+$/.test(short) || seen.has(short)) return;
+          seen.add(short);
+          merged.push({ ...c, shortSha: short });
+        };
+
+        // 1. Read non-truncated reflog (if `.git/logs/HEAD` > 512KB head-truncated, fall back to smaller
+        //    per-branch reflog `.git/logs/refs/heads/<branch>` + live branch HEADs so we NEVER serve ancient history)
+        const tryParseReflog = async (reflogPath: string, baseDir: string): Promise<boolean> => {
+          const res = await ipc.readLocalFile(reflogPath, baseDir).catch(() => null);
+          if (res?.content && !res.truncated) {
+            for (const c of parseGitReflogCommits(res.content, 20)) {
+              pushUnique(c);
+            }
+            return merged.length > 0;
+          }
+          return false;
+        };
+
+        let parsedFreshReflog = await tryParseReflog('.git/logs/HEAD', repoCwd);
+        if (!parsedFreshReflog) {
+          // Worktree `.git` file (`gitdir: ...`) or per-branch reflog fallback
+          let gitDirBase: string | null = null;
+          const dotGit = await ipc.readLocalFile('.git', repoCwd).catch(() => null);
+          const gitdirMatch = dotGit?.content ? /gitdir:\s*(.+)/i.exec(dotGit.content) : null;
+          if (gitdirMatch?.[1]) {
+            gitDirBase = gitdirMatch[1].trim();
+            parsedFreshReflog = await tryParseReflog(`${gitDirBase}/logs/HEAD`, repoCwd);
+          }
+          if (!parsedFreshReflog) {
+            const headRes = await ipc
+              .readLocalFile(gitDirBase ? `${gitDirBase}/HEAD` : '.git/HEAD', repoCwd)
+              .catch(() => null);
+            const refMatch = headRes?.content ? /^ref:\s*(refs\/heads\/[^\s]+)/m.exec(headRes.content) : null;
+            if (refMatch?.[1]) {
+              const branchRef = refMatch[1].trim();
+              parsedFreshReflog = await tryParseReflog(`.git/logs/${branchRef}`, repoCwd);
+              if (!parsedFreshReflog && mainRepoPath && mainRepoPath !== repoCwd) {
+                parsedFreshReflog = await tryParseReflog(`.git/logs/${branchRef}`, mainRepoPath);
+              }
+            }
+          }
+        }
+
+        // 2. Always supplement with live branch HEADs (current branch first) & recent checkpoints
+        const branches = await ipc.gitListBranches(repoCwd).catch(() => []);
+        const sortedBranches = [...branches].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
+        for (const b of sortedBranches) {
+          if (b.headOid && b.lastCommitSubject) {
+            pushUnique({
+              sha: b.headOid,
+              shortSha: b.headOid.slice(0, 7),
+              message: `${b.lastCommitSubject} (${b.name})`,
+            });
+          }
+        }
+        for (const ckpt of checkpointsByThreadRef.current[targetTid] ?? []) {
+          if (ckpt.commitOid) {
+            pushUnique({
+              sha: ckpt.commitOid,
+              shortSha: ckpt.commitOid.slice(0, 7),
+              message: ckpt.label,
+              date: ckpt.createdAt?.slice(0, 10),
+            });
+          }
+        }
+
+        setRecentCommitsByRepo((prev) => ({
+          ...prev,
+          [repoCwd]: { fetchedAt: Date.now(), commits: merged.slice(0, 20) },
+        }));
+      } finally {
+        recentCommitsInFlightRef.current.delete(repoCwd);
+      }
+    })();
+  }, [proj.id, proj.repo, proj.worktreePath, activeRepoObj?.path]);
+
+  // M2: Populate active PTY terminal candidates + 1-line tail preview (3s TTL + in-flight dedup)
+  const handleRequestActiveTerminals = useCallback(() => {
+    const tid = proj.id;
+    const lastFetched = activeTerminalsFetchedAtRef.current.get(tid) ?? 0;
+    if (Date.now() - lastFetched < 3_000) return;
+    if (activeTerminalsInFlightRef.current.has(tid)) return;
+    activeTerminalsInFlightRef.current.add(tid);
+    const fallbackCwd = proj.worktreePath || activeRepoObj?.path || undefined;
+
+    void (async () => {
+      try {
+        const list = await ipc.ptyList().catch(() => []);
+        const matching = list.filter(
+          (p) => p.sessionKey.startsWith(`${tid}:`) || p.sessionKey === tid,
+        );
+        const candidates: MentionTerminalCandidate[] = [];
+        for (const info of matching) {
+          const snap = await ipc.ptySnapshot(info.sessionKey).catch(() => null);
+          const cleanLines = (snap ?? '')
+            .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const lastLine = cleanLines[cleanLines.length - 1] ?? '';
+          const slot = info.sessionKey.includes(':')
+            ? info.sessionKey.slice(info.sessionKey.indexOf(':') + 1)
+            : info.sessionKey;
+          candidates.push({
+            id: slot,
+            label: slot === 'main' ? 'Shell #1 (main)' : `Shell (${slot})`,
+            cwd: info.cwd,
+            preview: lastLine.slice(0, 96) || info.cwd,
+            byteSize: snap ? Math.min(16 * 1024, snap.length) : 0,
+          });
+        }
+        // Fallback to `proj.ptyMounted` keys when running in browser preview
+        if (candidates.length === 0) {
+          for (const [k, mounted] of Object.entries(projPtyMountedRef.current ?? {})) {
+            if (!mounted) continue;
+            const slot = k.includes(':') ? k.slice(k.indexOf(':') + 1) : k;
+            if (candidates.some((c) => c.id === slot)) continue;
+            candidates.push({
+              id: slot,
+              label: slot === 'main' ? 'Shell #1 (main)' : `Shell (${slot})`,
+              cwd: fallbackCwd,
+              preview: '活跃终端会话',
+            });
+          }
+        }
+        activeTerminalsFetchedAtRef.current.set(tid, Date.now());
+        setTerminalsByThread((prev) => ({ ...prev, [tid]: candidates }));
+      } finally {
+        activeTerminalsInFlightRef.current.delete(tid);
+      }
+    })();
+  }, [proj.id, proj.worktreePath, activeRepoObj?.path]);
+
+  // Wave 3B: Queued message backfill editing callbacks moved below `visibleQueuedCards` to avoid TDZ.
 
   const handleOpenExternalUrl = useCallback(
     (url: string) => {
@@ -6653,17 +7348,34 @@ export default function App() {
   );
 
   const handleCompactContext = useCallback(
-    async (focus?: string) => {
-      if (busyThreadsRef.current.has(proj.id)) {
-        notify('当前回复尚未完成，请等待结束后再压缩上下文', 'amber');
+    async (focus?: string, overrideThreadId?: string) => {
+      const targetTid = overrideThreadId ?? proj.id;
+      const targetProj = overrideThreadId
+        ? projectsRef.current.find((p) => p.id === targetTid)
+        : projectsRef.current.find((p) => p.id === targetTid) ?? proj;
+      if (!targetProj || targetProj.id.startsWith('draft-') || targetProj.stream.length === 0) {
+        if (!overrideThreadId) {
+          notify('当前会话暂无可压缩的历史上下文', 'amber');
+        }
         return;
       }
-      setCompactingThreadId(proj.id);
+      if (busyThreadsRef.current.has(targetTid)) {
+        setPendingAutoCompactByThread((prev) => ({
+          ...prev,
+          [targetTid]: { focus: focus?.trim() || undefined },
+        }));
+        notify('当前回复尚未完成，已预约本轮结束后自动压缩上下文', 'emerald');
+        return;
+      }
+      setCompactingThreadId(targetTid);
       try {
+        const targetEngine = targetProj.acpEngine ?? leadEngine;
+        const targetCustomAgentId = targetTid === proj.id ? (activeCustomAgent?.id ?? null) : null;
         const trimmedFocus = focus?.trim();
-        const threadCommands = acpCommandsByThread[proj.id] ?? [];
+        const threadCommands =
+          acpCommandsByThread[targetTid] ?? acpCommandsByEngine[targetEngine] ?? [];
         const supportsNativeCompact =
-          (!activeCustomAgent && (leadEngine === 'AGY' || leadEngine === 'CLAUDE')) ||
+          (!targetCustomAgentId && (targetEngine === 'AGY' || targetEngine === 'CLAUDE')) ||
           threadCommands.some(
             (cmd) => cmd.name.replace(/^\/+/, '').trim().toLowerCase() === 'compact',
           );
@@ -6675,19 +7387,20 @@ export default function App() {
           ? `请重点围绕「${trimmedFocus}」压缩总结目前对话的关键上下文、已完成修改、未决问题与下一步计划，以便在更精简的上下文窗口中继续推进。`
           : '请压缩总结目前对话的关键上下文、已完成修改、未决问题与下一步计划，以便在更精简的上下文窗口中继续推进。';
         await dispatchAcpPromptTurn({
-          threadId: proj.id,
-          repoId: proj.repo,
+          threadId: targetProj.id,
+          repoId: targetProj.repo,
           text: promptText,
-          engine: leadEngine,
-          customAgentId: activeCustomAgent?.id ?? null,
-          initialThread: proj,
+          engine: targetEngine,
+          customAgentId: targetCustomAgentId,
+          initialThread: targetProj,
         });
       } finally {
-        setCompactingThreadId((cur) => (cur === proj.id ? null : cur));
+        setCompactingThreadId((cur) => (cur === targetTid ? null : cur));
       }
     },
-    [acpCommandsByThread, activeCustomAgent, leadEngine, proj],
+    [acpCommandsByEngine, acpCommandsByThread, activeCustomAgent, leadEngine, proj],
   );
+  handleCompactContextRef.current = handleCompactContext;
 
   const handleAlwaysAllowPermission = useCallback(
     async (ev: AcpPermissionRequestEvent) => {
@@ -7197,8 +7910,21 @@ export default function App() {
   const handleClearThreadQueue = useCallback(
     async (threadId: string) => {
       try {
+        const activeEdit = editingQueuedByThreadRef.current[threadId];
         const snap = await ipc.clearThreadQueue(threadId);
         applyQueueSnapshot(threadId, snap);
+        if (activeEdit) {
+          setEditingQueuedByThread((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          setComposerDraftText(threadId, activeEdit.draftBackup);
+          if (activeResolvedProjIdRef.current === threadId) {
+            composerRef.current?.setDraft(activeEdit.draftBackup);
+          }
+        }
       } catch (err) {
         notify(String(err).replace(/^Error:\s*/, '') || '清空队列失败', 'amber');
       }
@@ -7209,8 +7935,21 @@ export default function App() {
   const handleDeleteQueuedCard = useCallback(
     async (threadId: string, messageId: string) => {
       try {
+        const activeEdit = editingQueuedByThreadRef.current[threadId];
         const snap = await ipc.deleteQueuedMessage(threadId, messageId);
         applyQueueSnapshot(threadId, snap);
+        if (activeEdit && activeEdit.card.id === messageId) {
+          setEditingQueuedByThread((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+          setComposerDraftText(threadId, activeEdit.draftBackup);
+          if (activeResolvedProjIdRef.current === threadId) {
+            composerRef.current?.setDraft(activeEdit.draftBackup);
+          }
+        }
       } catch (err) {
         notify(String(err).replace(/^Error:\s*/, '') || '移除排队消息失败', 'amber');
       }
@@ -7283,18 +8022,6 @@ export default function App() {
     },
     [applyQueueSnapshot],
   );
-
-  const handleRecoverQueuedEditConflict = useCallback((draftText: string, reason: string) => {
-    const tid = activeResolvedProjIdRef.current;
-    if (draftText.trim()) {
-      const existing = composerRef.current?.getDraft() ?? getComposerDraftText(tid);
-      const next = existing.trim() ? `${existing}\n\n${draftText}` : draftText;
-      setComposerDraftText(tid, next);
-      composerRef.current?.setDraft(next);
-      setTimeout(() => composerRef.current?.focus(), 20);
-    }
-    notify(reason, 'amber');
-  }, []);
 
   // Global Agents & Memory Scope Handlers
   const handleCreateGlobalAgent = async (req: CreateGlobalAgentRequest) => {
@@ -7957,6 +8684,317 @@ export default function App() {
         (c) => c.state === 'waiting' && !c.holdReason && !c.editingBy,
       ) ?? null,
     [visibleQueuedCards],
+  );
+
+  // Wave 3B: Queued message backfill editing in main Composer (declared after queue helpers & visibleQueuedCards)
+  const handleStartEditQueuedInComposer = useCallback(
+    async (card: QueuedMessageCard) => {
+      if (card.state === 'dispatched') return;
+      const tid = proj.id;
+      const prevEdit = editingQueuedByThreadRef.current[tid];
+      if (prevEdit && prevEdit.card.id === card.id) {
+        composerRef.current?.focus();
+        return;
+      }
+      if (prevEdit) {
+        await handleManageQueuedEditLease(tid, prevEdit.card.id, prevEdit.editorId, 'release').catch(
+          () => {},
+        );
+      }
+      const editorId = `cmp-ed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const leaseRes = await handleManageQueuedEditLease(
+        tid,
+        card.id,
+        editorId,
+        'acquire',
+        card.bodyFingerprint,
+      ).catch(() => ({ ok: false, reason: 'error' as string | null }));
+      if (!leaseRes.ok) {
+        if (prevEdit) {
+          setEditingQueuedByThread((prev) => {
+            if (!prev[tid]) return prev;
+            const next = { ...prev };
+            delete next[tid];
+            return next;
+          });
+          setComposerDraftText(tid, prevEdit.draftBackup);
+          composerRef.current?.setDraft(prevEdit.draftBackup);
+        }
+        if (leaseRes.reason === 'already_sent') {
+          notify('这条排队消息已被自动发出，无法再编辑', 'amber');
+        }
+        return;
+      }
+      const draftBackup =
+        prevEdit?.draftBackup ?? composerRef.current?.getDraft() ?? getComposerDraftText(tid);
+      setEditingQueuedByThread((prev) => ({
+        ...prev,
+        [tid]: { card, editorId, draftBackup },
+      }));
+      composerRef.current?.setDraft(card.text);
+      requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    [handleManageQueuedEditLease, proj.id],
+  );
+
+  const handleStartEditLatestQueued = useCallback((): boolean => {
+    const editable = visibleQueuedCards.filter((c) => c.state !== 'dispatched');
+    const latest = editable[editable.length - 1];
+    if (!latest) return false;
+    void handleStartEditQueuedInComposer(latest);
+    return true;
+  }, [handleStartEditQueuedInComposer, visibleQueuedCards]);
+
+  const handleCancelEditingQueued = useCallback(() => {
+    const tid = proj.id;
+    const active = editingQueuedByThreadRef.current[tid];
+    if (!active) return;
+    setEditingQueuedByThread((prev) => {
+      const next = { ...prev };
+      delete next[tid];
+      return next;
+    });
+    composerRef.current?.setDraft(active.draftBackup);
+    requestAnimationFrame(() => composerRef.current?.focus());
+    void handleManageQueuedEditLease(tid, active.card.id, active.editorId, 'release').catch(
+      () => {},
+    );
+  }, [handleManageQueuedEditLease, proj.id]);
+
+  const handleSaveEditingQueued = useCallback(
+    async (nextText: string) => {
+      const tid = proj.id;
+      const active = editingQueuedByThreadRef.current[tid];
+      if (!active) return;
+      const clean = nextText.trim();
+      if (!clean && (active.card.attachments?.length ?? 0) === 0) {
+        notify('排队消息内容不能为空', 'amber');
+        return;
+      }
+      const res = await handleSaveQueuedEdit(
+        tid,
+        active.card.id,
+        active.card.bodyFingerprint,
+        nextText,
+        active.card.attachments ?? [],
+        active.editorId,
+      );
+      setEditingQueuedByThread((prev) => {
+        const next = { ...prev };
+        delete next[tid];
+        return next;
+      });
+      if (res.updated) {
+        setComposerDraftText(tid, active.draftBackup);
+        composerRef.current?.setDraft(active.draftBackup);
+        notify('已保存排队消息修改', 'emerald');
+      } else {
+        const reason =
+          res.conflictReason === 'already_sent'
+            ? '这条消息刚刚已被发出，已将你的修改保留在输入框中'
+            : '排队消息在编辑期间发生了变更，已将你的修改保留在输入框中';
+        // Merge `active.draftBackup` + `nextText` directly without re-reading `composerRef` (prevents double-paste)
+        const backup = active.draftBackup.trim();
+        const edited = nextText.trim();
+        const recovered =
+          backup && edited && backup !== edited
+            ? `${active.draftBackup}\n\n${nextText}`
+            : nextText || active.draftBackup;
+        setComposerDraftText(tid, recovered);
+        composerRef.current?.setDraft(recovered);
+        notify(reason, 'amber');
+      }
+      requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    [handleSaveQueuedEdit, proj.id],
+  );
+
+  // Silent background lease renewal (45s) while editing a queued card in Composer (zero UI timer; prevents 120s TTL drop)
+  const activeEditingCardId = editingQueuedByThread[proj.id]?.card.id ?? null;
+  useEffect(() => {
+    if (!activeEditingCardId) return undefined;
+    const tid = proj.id;
+    let disposed = false;
+    const timer = window.setInterval(() => {
+      const active = editingQueuedByThreadRef.current[tid];
+      if (!active || active.card.id !== activeEditingCardId) return;
+      void handleManageQueuedEditLease(
+        tid,
+        active.card.id,
+        active.editorId,
+        'renew',
+        active.card.bodyFingerprint,
+      )
+        .then((res) => {
+          if (disposed || res.ok) return;
+          setEditingQueuedByThread((prev) => {
+            if (!prev[tid]) return prev;
+            const next = { ...prev };
+            delete next[tid];
+            return next;
+          });
+          notify('排队消息锁定已失效，已保留当前输入内容', 'amber');
+        })
+        .catch(() => {});
+    }, 45_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activeEditingCardId, handleManageQueuedEditLease, proj.id]);
+
+  // Release any active queued edit lease AND restore original draft cleanly when leaving a thread or unmounting
+  useEffect(() => {
+    const tid = proj.id;
+    return () => {
+      const active = editingQueuedByThreadRef.current[tid];
+      if (active) {
+        setComposerDraftText(tid, active.draftBackup);
+        setEditingQueuedByThread((prev) => {
+          if (!prev[tid]) return prev;
+          const next = { ...prev };
+          delete next[tid];
+          return next;
+        });
+        void handleManageQueuedEditLease(tid, active.card.id, active.editorId, 'release').catch(
+          () => {},
+        );
+      }
+    };
+  }, [proj.id, handleManageQueuedEditLease]);
+
+  // Stable memoized mention/slash props for React.memo(<Composer />)
+  const activeComposerAcpCommands = useMemo(
+    () =>
+      (acpCommandsByThread[proj.id]?.length ?? 0) > 0
+        ? acpCommandsByThread[proj.id]
+        : acpCommandsByEngine[leadEngine] ?? [],
+    [acpCommandsByEngine, acpCommandsByThread, leadEngine, proj.id],
+  );
+  const activeSafeScanRepoPath = useMemo(
+    () => resolveSafeWorkspaceScanPath(proj.repo, activeRepoObj?.path),
+    [proj.repo, activeRepoObj?.path],
+  );
+  const activeSafeSearchRepoPath = useMemo(
+    () => resolveSafeWorkspaceScanPath(proj.repo, proj.worktreePath || activeRepoObj?.path),
+    [proj.repo, proj.worktreePath, activeRepoObj?.path],
+  );
+  const activeComposerLocalSkills = useMemo(
+    () => localSkillsByRepo[activeSafeScanRepoPath ?? '__global__'] ?? [],
+    [activeSafeScanRepoPath, localSkillsByRepo],
+  );
+  const activeComposerSearchFileNodes = useMemo(
+    () => (activeSafeSearchRepoPath ? searchFileNodesByRepo[activeSafeSearchRepoPath] : undefined),
+    [activeSafeSearchRepoPath, searchFileNodesByRepo],
+  );
+  const activeOpenRightStagePaths = useMemo(() => {
+    const root = proj.worktreePath || activeRepoObj?.path || '';
+    const set = new Set<string>();
+    for (const f of openPreviewFiles) {
+      const candidatePath = f.data?.path || f.requestPath || '';
+      if (!candidatePath) continue;
+      const rel = root && candidatePath.startsWith(root)
+        ? candidatePath.slice(root.length).replace(/^\/+/, '')
+        : candidatePath;
+      if (rel) set.add(rel);
+    }
+    return set;
+  }, [openPreviewFiles, proj.worktreePath, activeRepoObj?.path]);
+  const activeRecentLruPaths = useMemo(() => {
+    void fileLruVersion;
+    const repoKey = proj.worktreePath || activeRepoObj?.path || proj.repo;
+    return fileLruRef.current.getSet(repoKey);
+  }, [fileLruVersion, proj.worktreePath, activeRepoObj?.path, proj.repo]);
+  const activeComposerCommits = useMemo(
+    () => recentCommitsByRepo[proj.worktreePath || activeRepoObj?.path || '']?.commits ?? [],
+    [recentCommitsByRepo, proj.worktreePath, activeRepoObj?.path],
+  );
+  const activeComposerTerminals = useMemo(
+    () => terminalsByThread[proj.id] ?? [],
+    [terminalsByThread, proj.id],
+  );
+  const activeLocalMeshNodeId = useMemo(
+    () => meshStatus?.nodes.find((n) => n.isSelf)?.nodeId ?? null,
+    [meshStatus?.nodes],
+  );
+  const handleTouchFileLruStable = useCallback(
+    (relPath: string) => {
+      const repoKey = proj.worktreePath || activeRepoObj?.path || proj.repo;
+      fileLruRef.current.touch(repoKey, relPath);
+      setFileLruVersion((v) => v + 1);
+    },
+    [proj.worktreePath, activeRepoObj?.path, proj.repo],
+  );
+  const handleExecuteSlashNowStable = useCallback(
+    (cmdText: string) => {
+      void sendPromptRef.current?.(cmdText, { fromComposer: true });
+    },
+    [],
+  );
+  const handleTogglePlanModeStable = useCallback(() => {
+    const cur = sessionModeByThreadRef.current[proj.id] ?? 'default';
+    const nextMode = cur === 'plan' ? 'default' : 'plan';
+    setSessionModeByThread((prev) => ({ ...prev, [proj.id]: nextMode }));
+    if (!isEphemeralDraft) {
+      void ipc.setAcpSessionMode(proj.id, nextMode).catch(() => {});
+    }
+    notify(nextMode === 'plan' ? '已切换至规划模式' : '已退出规划模式', 'emerald');
+  }, [isEphemeralDraft, proj.id]);
+  const activeBtwReply = btwReplyByThread[proj.id] ?? null;
+  const activeBtwTray = useMemo(() => {
+    if (!activeBtwReply) return undefined;
+    const tid = proj.id;
+    return (
+      <div className="composer-tray btw-tray" role="status" aria-live="polite">
+        <div className="tray-copy column">
+          <span className="tray-title">/btw 旁路问答 · {activeBtwReply.question}</span>
+          <span className="tray-sub">
+            {activeBtwReply.loading
+              ? '边聊智能体思考中（不打断主线）…'
+              : activeBtwReply.error
+              ? `边聊失败：${activeBtwReply.error}`
+              : activeBtwReply.reply}
+          </span>
+        </div>
+        <div className="tray-actions">
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={() => openRightTab('sidechat')}
+          >
+            打开边聊
+          </button>
+          <button
+            type="button"
+            className="icon-btn sm"
+            aria-label="关闭旁路回答"
+            onClick={() =>
+              setBtwReplyByThread((prev) => {
+                if (!prev[tid]) return prev;
+                const next = { ...prev };
+                delete next[tid];
+                return next;
+              })
+            }
+          >
+            <X size={13} strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+    );
+  }, [activeBtwReply, proj.id]);
+  const handleCancelPendingAutoCompactStable = useCallback(() => {
+    setPendingAutoCompactByThread((prev) => {
+      if (!prev[proj.id]) return prev;
+      const next = { ...prev };
+      delete next[proj.id];
+      return next;
+    });
+    notify('已取消自动压缩预约', 'emerald');
+  }, [proj.id]);
+  const handleModelPickerInitialSearchConsumedStable = useCallback(
+    () => setModelPickerInitialSearch(''),
+    [],
   );
   const currentSteeringCapability =
     currentQueueSnapshot?.steeringCapability ??
@@ -11172,7 +12210,7 @@ export default function App() {
                           onOpenTodo={handleOpenTodoRef}
                         />
 
-                        {/* Pending queued user messages rendered directly in the conversation feed */}
+                        {/* Pending queued user messages rendered directly in the conversation feed (Wave 3B: <= 3 dashed bubbles, backfill edit in main Composer) */}
                         <QueuedMessagesFeed
                           threadId={proj.id}
                           snapshot={currentQueueSnapshot}
@@ -11185,7 +12223,6 @@ export default function App() {
                           isBusy={isCurrentThreadBusy}
                           modKey={windowChrome.modKey}
                           repoPath={activeRepoObj?.path ?? null}
-                          feedRef={feedRef}
                           highlightHeadCardId={
                             composerModPreview.targetHeadCard && headEligibleQueuedCard
                               ? headEligibleQueuedCard.id
@@ -11196,6 +12233,7 @@ export default function App() {
                               ? `${windowChrome.modKey}↵ ${composerModPreview.actionLabel}`
                               : null
                           }
+                          editingCardId={editingQueuedByThread[proj.id]?.card.id ?? null}
                           steerStatuses={steerStatusesByThread[proj.id]}
                           onOpenFile={handleOpenLocalFile}
                           onPreviewImage={setPreviewImageAtt}
@@ -11205,9 +12243,7 @@ export default function App() {
                           onClearQueue={handleClearThreadQueue}
                           onDeleteCard={handleDeleteQueuedCard}
                           onMoveCard={handleMoveQueuedCard}
-                          onManageEditLease={handleManageQueuedEditLease}
-                          onSaveEdit={handleSaveQueuedEdit}
-                          onRecoverConflictToComposer={handleRecoverQueuedEditConflict}
+                          onRequestEditInComposer={handleStartEditQueuedInComposer}
                         />
                       </>
                     }
@@ -11371,9 +12407,39 @@ export default function App() {
                     setHandoffInitialGoal(undefined);
                     setHandoffModalOpen(true);
                   }}
-                  acpCommands={acpCommandsByThread[proj.id] ?? []}
+                  acpCommands={activeComposerAcpCommands}
+                  localSkills={activeComposerLocalSkills}
                   workspaceFiles={activeRepoWorkspaceFiles}
+                  searchFileNodes={activeComposerSearchFileNodes}
+                  openRightStagePaths={activeOpenRightStagePaths}
+                  recentLruPaths={activeRecentLruPaths}
                   diffFiles={proj.files}
+                  recentCommits={activeComposerCommits}
+                  terminals={activeComposerTerminals}
+                  todos={botTodos}
+                  symbolResults={symbolResultsByThread[proj.id]}
+                  activeStandaloneBotId={activeChatBot?.id ?? null}
+                  activeStandaloneBotHandle={activeChatBot?.handle ?? null}
+                  repoFirewall={activeRepoFirewall}
+                  localNodeId={activeLocalMeshNodeId}
+                  onSearchFilesQuery={handleSearchWorkspaceFiles}
+                  onSearchSymbols={handleSearchWorkspaceSymbols}
+                  onRequestCommits={handleRequestRecentCommits}
+                  onRequestTerminals={handleRequestActiveTerminals}
+                  onTouchFileLru={handleTouchFileLruStable}
+                  onOpenTodo={handleOpenTodoRef}
+                  onExecuteSlashNow={handleExecuteSlashNowStable}
+                  editingQueuedCard={editingQueuedByThread[proj.id]?.card ?? null}
+                  onStartEditLatestQueued={handleStartEditLatestQueued}
+                  onSaveEditingQueued={handleSaveEditingQueued}
+                  onCancelEditingQueued={handleCancelEditingQueued}
+                  sessionMode={sessionModeByThread[proj.id] ?? 'default'}
+                  onTogglePlanMode={handleTogglePlanModeStable}
+                  pendingAutoCompact={pendingAutoCompactByThread[proj.id] ?? null}
+                  onCancelPendingAutoCompact={handleCancelPendingAutoCompactStable}
+                  modelPickerInitialSearch={modelPickerInitialSearch}
+                  onModelPickerInitialSearchConsumed={handleModelPickerInitialSearchConsumedStable}
+                  extraTrays={activeBtwTray}
                   planEntries={planEntriesByThread[proj.id] ?? []}
                   onDismissPlan={() =>
                     setPlanEntriesByThread((prev) => ({ ...prev, [proj.id]: [] }))

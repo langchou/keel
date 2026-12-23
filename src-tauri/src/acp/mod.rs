@@ -1,6 +1,7 @@
 pub mod agy_env;
 pub mod client;
 pub mod config;
+pub mod context_mentions;
 pub mod engine_catalog;
 pub mod hooks_runner;
 pub mod memory_policy;
@@ -436,14 +437,47 @@ impl AcpRouter {
         }
         .ok_or_else(|| anyhow!("No active busy ACP session for thread '{thread_id}'"))?;
 
+        let steer_cwd = {
+            let info = managed.info.read().await;
+            let trimmed = info.cwd.trim();
+            if !trimmed.is_empty() {
+                Some(PathBuf::from(trimmed))
+            } else {
+                None
+            }
+        };
+        let steer_mentions = if text.contains('@') {
+            let text_owned = text.to_string();
+            let thread_id_owned = thread_id.to_string();
+            let store_clone = self.store.clone();
+            tokio::task::spawn_blocking(move || {
+                let thread_snapshot = store_clone.get_thread(&thread_id_owned).ok().flatten();
+                let current_repo_id = thread_snapshot.as_ref().map(|t| t.repo.as_str());
+                let pty_logs_ref = thread_snapshot.as_ref().map(|t| &t.pty_logs);
+                context_mentions::expand(context_mentions::ExpandMentionsContext {
+                    text: &text_owned,
+                    workspace_root: steer_cwd.as_deref(),
+                    thread_id: &thread_id_owned,
+                    current_repo_id,
+                    thread_pty_logs: pty_logs_ref,
+                    store: Some(&store_clone),
+                })
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            context_mentions::ExpandedContextMentions::default()
+        };
         let loaded_images = load_image_blocks_with_manifest(attachments);
-        let enriched = compose_enriched_prompt_with_loaded_images(
+        let enriched = compose_enriched_prompt_with_loaded_images_and_snapshot(
             text,
             None,
             &[],
             attachments,
             None,
             Some(&loaded_images),
+            &steer_mentions.attached_paths,
+            steer_mentions.snapshot_block.as_deref(),
         );
         managed
             .client
@@ -1249,7 +1283,9 @@ impl AcpRouter {
             });
             let engine_matches = inferred_engine.map(|e| e == engine).unwrap_or(true);
             if engine_matches {
-                t.acp_session_id.clone()
+                t.acp_session_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
             } else {
                 None
             }
@@ -1956,14 +1992,44 @@ impl AcpRouter {
             || used_native_system_prompt
             || persona_fingerprint.is_some_and(|fp| managed.client.has_injected_persona_hash(fp));
 
+        // 4a2. Expand `@file` / `@folder` / `@diff` / `@commit` / `@terminal` / `@todo` context
+        //      mentions strictly in-memory for this RPC turn (never persisted into `stream_json`).
+        let expanded_mentions = if !is_context_reset_cmd && req.text.contains('@') {
+            let text_owned = req.text.clone();
+            let cwd_owned = if effective_cwd.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(&effective_cwd))
+            };
+            let thread_id_owned = req.thread_id.clone();
+            let current_repo_owned = thread_snapshot.as_ref().map(|t| t.repo.clone());
+            let pty_logs_owned = thread_snapshot.as_ref().map(|t| t.pty_logs.clone());
+            let store_clone = self.store.clone();
+            tokio::task::spawn_blocking(move || {
+                context_mentions::expand(context_mentions::ExpandMentionsContext {
+                    text: &text_owned,
+                    workspace_root: cwd_owned.as_deref(),
+                    thread_id: &thread_id_owned,
+                    current_repo_id: current_repo_owned.as_deref(),
+                    thread_pty_logs: pty_logs_owned.as_ref(),
+                    store: Some(&store_clone),
+                })
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            context_mentions::ExpandedContextMentions::default()
+        };
         let enriched_prompt = if used_native_system_prompt {
-            compose_enriched_prompt_with_loaded_images(
+            compose_enriched_prompt_with_loaded_images_and_snapshot(
                 &req.text,
                 None,
                 &injected_memories,
                 &req.attachments,
                 None,
                 Some(&loaded_images),
+                &expanded_mentions.attached_paths,
+                expanded_mentions.snapshot_block.as_deref(),
             )
         } else {
             let bot_persona_for_prompt = if persona_already_injected {
@@ -1986,13 +2052,15 @@ impl AcpRouter {
                 orchestration_hint.as_deref(),
                 fallback_guardrail,
             ]);
-            compose_enriched_prompt_with_loaded_images(
+            compose_enriched_prompt_with_loaded_images_and_snapshot(
                 &req.text,
                 agent_for_prompt,
                 &injected_memories,
                 &req.attachments,
                 combined_hint.as_deref(),
                 Some(&loaded_images),
+                &expanded_mentions.attached_paths,
+                expanded_mentions.snapshot_block.as_deref(),
             )
         };
         let enriched_prompt = if let Some(ref handoff) = engine_handoff {
@@ -2214,13 +2282,15 @@ impl AcpRouter {
             let rebuilt_base = if rebuilt_used_native_prompt || is_context_reset_cmd {
                 // Fresh session natively injected `turn1_system_prompt` via `systemPrompt.append`
                 // (or this is a `/clear`/`/reset`/`/compact` command); omit inline persona prefix.
-                compose_enriched_prompt_with_loaded_images(
+                compose_enriched_prompt_with_loaded_images_and_snapshot(
                     &req.text,
                     None,
                     &injected_memories,
                     &req.attachments,
                     None,
                     Some(&loaded_images),
+                    &expanded_mentions.attached_paths,
+                    expanded_mentions.snapshot_block.as_deref(),
                 )
             } else {
                 // Rebuilt non-native session starts clean, so include persistent persona once.
@@ -2229,7 +2299,7 @@ impl AcpRouter {
                     orchestration_hint.as_deref(),
                     macos_tcc_guardrail,
                 ]);
-                compose_enriched_prompt_with_loaded_images(
+                compose_enriched_prompt_with_loaded_images_and_snapshot(
                     &req.text,
                     if bot_chat_ctx.is_some() {
                         None
@@ -2240,6 +2310,8 @@ impl AcpRouter {
                     &req.attachments,
                     combined_hint.as_deref(),
                     Some(&loaded_images),
+                    &expanded_mentions.attached_paths,
+                    expanded_mentions.snapshot_block.as_deref(),
                 )
             };
             let rebuilt_prompt = if let Some(ref handoff) = engine_handoff {
@@ -6115,16 +6187,19 @@ fn compose_enriched_prompt(
     attachments: &[crate::types::PromptAttachment],
     orchestration_hint: Option<&str>,
 ) -> String {
-    compose_enriched_prompt_with_loaded_images(
+    compose_enriched_prompt_with_loaded_images_and_snapshot(
         user_text,
         agent,
         memories,
         attachments,
         orchestration_hint,
         None,
+        &[],
+        None,
     )
 }
 
+#[allow(dead_code)]
 fn compose_enriched_prompt_with_loaded_images(
     user_text: &str,
     agent: Option<&GlobalAgent>,
@@ -6132,6 +6207,28 @@ fn compose_enriched_prompt_with_loaded_images(
     attachments: &[crate::types::PromptAttachment],
     orchestration_hint: Option<&str>,
     loaded_images: Option<&LoadedAttachmentImages>,
+) -> String {
+    compose_enriched_prompt_with_loaded_images_and_snapshot(
+        user_text,
+        agent,
+        memories,
+        attachments,
+        orchestration_hint,
+        loaded_images,
+        &[],
+        None,
+    )
+}
+
+pub(crate) fn compose_enriched_prompt_with_loaded_images_and_snapshot(
+    user_text: &str,
+    agent: Option<&GlobalAgent>,
+    memories: &[AgentMemoryItem],
+    attachments: &[crate::types::PromptAttachment],
+    orchestration_hint: Option<&str>,
+    loaded_images: Option<&LoadedAttachmentImages>,
+    mention_local_paths: &[context_mentions::AttachedMentionPath],
+    context_snapshot: Option<&str>,
 ) -> String {
     let trimmed_text = user_text.trim();
     let effective_user_text = if trimmed_text.is_empty() && !attachments.is_empty() {
@@ -6144,6 +6241,8 @@ fn compose_enriched_prompt_with_loaded_images(
         && memories.is_empty()
         && attachments.is_empty()
         && orchestration_hint.is_none()
+        && mention_local_paths.is_empty()
+        && context_snapshot.is_none()
     {
         return effective_user_text.to_string();
     }
@@ -6236,7 +6335,40 @@ fn compose_enriched_prompt_with_loaded_images(
                 lines.push(format!("- File: {}", att.path));
             }
         }
+        // Append deduplicated unnumbered `@file` / `@folder` mention paths cleanly without disturbing image manifest alignment.
+        let mut seen_att_paths: HashSet<&str> =
+            attachments.iter().map(|a| a.path.as_str()).collect();
+        for mp in mention_local_paths {
+            if !seen_att_paths.insert(mp.path.as_str()) {
+                continue;
+            }
+            if mp.is_directory {
+                lines.push(format!("- Directory: {}", mp.path));
+            } else {
+                lines.push(format!("- File: {}", mp.path));
+            }
+        }
         sections.push(lines.join("\n"));
+    } else if !mention_local_paths.is_empty() {
+        let mut lines = vec![
+            "[Attached Local Paths (paths only; read directly on demand)]".to_string(),
+        ];
+        let mut seen_paths: HashSet<&str> = HashSet::new();
+        for mp in mention_local_paths {
+            if !seen_paths.insert(mp.path.as_str()) {
+                continue;
+            }
+            if mp.is_directory {
+                lines.push(format!("- Directory: {}", mp.path));
+            } else {
+                lines.push(format!("- File: {}", mp.path));
+            }
+        }
+        sections.push(lines.join("\n"));
+    }
+
+    if let Some(snapshot) = context_snapshot.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(snapshot.to_string());
     }
 
     // Keep native slash commands (`/swarm`, `/compact`, `/plan`, ...) at byte 0 so ACP engines

@@ -1,5 +1,6 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   Brain,
   Check,
   ChevronDown,
@@ -21,12 +22,21 @@ import {
   type StreamTraceEntry,
 } from '../lib/streamStore';
 import { extractLiveThoughtSummary, summarizePlanSteps } from '../lib/subthreadLiveProgress';
-import { formatTtft } from '../lib/telemetry';
-import type { AcpPlanEntry, EngineId, ToolCallSummary } from '../types/ipc';
+import type { AcpPlanEntry, DiffFile, EngineId, ToolCallSummary } from '../types/ipc';
 import { CollapseRegion } from './motion/CollapseRegion';
+import { EntityMonogram } from './EntityMonogram';
 import { MarkdownContent } from './MarkdownContent';
-import { EngineLogo } from './VendorLogo';
-import { CollapsibleToolLogList } from './VirtualizedStreamList';
+import { ENGINE_META, EngineLogo } from './VendorLogo';
+import {
+  CollapsibleToolLogList,
+  DEFAULT_NEAR_BOTTOM_THRESHOLD,
+  clearExternalGrowthSpacer,
+  evaluateScrollFollowState,
+  getExternalFollowLock,
+  recordProgrammaticScrollTop,
+  setExternalFollowPinned,
+  useStreamScrollControllerRef,
+} from './VirtualizedStreamList';
 import '../styles/bot-todo-orca.css';
 
 interface LiveStreamViewProps {
@@ -123,6 +133,161 @@ function formatElapsed(sec: number): string {
 }
 
 /**
+ * Prevent accidental collapse/expand when the user is dragging or holding a text selection
+ * inside a disclosure header or tool row.
+ */
+export function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.getSelection()?.toString());
+}
+
+/**
+ * Detect whether a tool call modifies or creates a file so clicking the row can jump
+ * directly to the RightStage Diff / File preview.
+ * Excludes non-file meta/orchestration tools (`TodoWrite`, `write_todos`, `dispatch_*`).
+ */
+export function isFileChangeToolName(toolName?: string | null): boolean {
+  const n = (toolName ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:default_api:|functions\.|tools\.|mcp__[a-z0-9_-]+__)/, '');
+  if (!n) return false;
+  if (/^(todo_?write|write_?todos|dispatch\w*|update_?plan|update_?steps)$/.test(n)) {
+    return false;
+  }
+  return (
+    /^(edit|multi_?edit|notebook_?edit|write|patch|apply_?patch|str_replace(?:_editor)?|insert_?edit|create_?file|delete_?file|remove_?file|rename_?file|edit_?file|write_?file|write_to_file|replace_file_content|multi_replace_file_content|modify_?file|update_?file|patch_?file)$/.test(
+      n,
+    ) ||
+    /(^|[_:\-\s])(edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|patch_file|create_file|delete_file|modify_file|update_file|str_replace|notebook_?edit|multi_?edit)($|[_:\-\s])/.test(
+      n,
+    )
+  );
+}
+
+/**
+ * Clean a raw tool target string into a local file path candidate:
+ * - Decodes `file://` URLs safely (including `%20` spaces)
+ * - Strips trailing `#L10-L20`, `:10-20`, `:10:5`, `:10` line/range suffixes
+ * - Allows legitimate spaces inside paths while rejecting shell command strings
+ */
+export function extractToolFilePath(target?: string | null): string | null {
+  if (!target) return null;
+  const firstLine = target.trim().split('\n')[0]?.trim() ?? '';
+  if (!firstLine) return null;
+  if (/^https?:\/\//i.test(firstLine)) return null;
+  const unquoted = firstLine.replace(/^['"`]|['"`]$/g, '').trim();
+  let stripped = unquoted;
+  if (/^file:\/\//i.test(stripped)) {
+    stripped = stripped.replace(/^file:\/\//i, '');
+    try {
+      stripped = decodeURIComponent(stripped);
+    } catch {
+      // keep raw path if malformed percent-encoding
+    }
+  }
+  stripped = stripped
+    .replace(/#L\d+(?:-L?\d+)?$/i, '')
+    .replace(/:\d+(?:-\d+|:\d+)?$/, '')
+    .trim();
+  if (!stripped) return null;
+  if (/[|&;<>`$]/.test(stripped)) return null;
+  if (/^(?:--?[a-z]|(?:git|npm|pnpm|yarn|cargo|cd|ls|cat|rg|grep|find|node|python3?|bash|sh|zsh|curl)\s)/i.test(stripped)) {
+    return null;
+  }
+  if (!stripped.includes('/') && !stripped.includes('\\') && !/\.[a-z0-9]{1,10}$/i.test(stripped)) {
+    return null;
+  }
+  return stripped;
+}
+
+function normalizePathSlashes(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+/**
+ * Match a tool target path against `projFiles` (git diff entries) so clicking a file-edit
+ * tool row opens the exact file in the RightStage Diff panel when modified.
+ * Basename fallback is only used when `target` is a bare filename (no directory segments)
+ * so cross-directory homonyms (e.g. `packages/foo/index.ts` vs `packages/bar/index.ts`)
+ * never jump to the wrong Diff entry.
+ */
+export function findMatchingDiffFileIndex(
+  target: string | null | undefined,
+  projFiles?: readonly DiffFile[] | null,
+  repoPath?: string | null,
+): number {
+  if (!projFiles || projFiles.length === 0) return -1;
+  const rawPath = extractToolFilePath(target);
+  if (!rawPath) return -1;
+
+  let candidate = normalizePathSlashes(rawPath);
+  if (repoPath) {
+    const normRepo = normalizePathSlashes(repoPath);
+    if (candidate.startsWith(`${normRepo}/`)) {
+      candidate = candidate.slice(normRepo.length + 1);
+    }
+  }
+
+  for (let i = 0; i < projFiles.length; i += 1) {
+    const fNorm = normalizePathSlashes(projFiles[i].path);
+    if (fNorm === candidate) return i;
+  }
+  for (let i = 0; i < projFiles.length; i += 1) {
+    const fNorm = normalizePathSlashes(projFiles[i].path);
+    if (candidate.endsWith(`/${fNorm}`) || fNorm.endsWith(`/${candidate}`)) {
+      return i;
+    }
+  }
+  // Only fall back to unique basename matching when caller passed a bare filename without dirs
+  if (!candidate.includes('/')) {
+    let uniqueIdx = -1;
+    let matches = 0;
+    for (let i = 0; i < projFiles.length; i += 1) {
+      const fBase = normalizePathSlashes(projFiles[i].path).split('/').pop() ?? '';
+      if (fBase === candidate) {
+        uniqueIdx = i;
+        matches += 1;
+      }
+    }
+    if (matches === 1) return uniqueIdx;
+  }
+  return -1;
+}
+
+/**
+ * Settled turn auto-collapse gate (Spec W3-AC1):
+ * collapse to a 1-line `WorkGroupDisclosure` when a settled assistant turn has body text
+ * AND either chain-of-thought or `>= 2` tool calls.
+ */
+export function shouldCollapseTurnToWorkGroup(params: {
+  hasDisplayText: boolean;
+  hasThought: boolean;
+  toolCount: number;
+}): boolean {
+  return params.hasDisplayText && (params.hasThought || params.toolCount >= 2);
+}
+
+export function formatWorkGroupSummary(params: {
+  hasThought: boolean;
+  thoughtSec?: number;
+  toolCount: number;
+}): string {
+  const parts: string[] = [];
+  if (params.hasThought) {
+    parts.push(
+      params.thoughtSec && params.thoughtSec > 0
+        ? `已思考 ${formatElapsed(params.thoughtSec)}`
+        : '思考过程',
+    );
+  }
+  if (params.toolCount > 0) {
+    parts.push(`执行 ${params.toolCount} 项操作`);
+  }
+  return parts.join(' · ') || '思考过程';
+}
+
+/**
  * Extract the latest concise reasoning heading (e.g. `**Checking layout**` or `### Plan`)
  * so active thinking feels alive like Claude Desktop without dumping raw wall-of-text.
  */
@@ -143,9 +308,10 @@ function extractThoughtHeadline(thought: string): string | null {
 }
 
 /**
- * Claude Desktop–aligned borderless chain-of-thought disclosure:
- * - Static 14px Brain when settled, single-layer LoaderCircle while active.
- * - Collapsed by default (`open = false`); clicking reveals a quiet left-hairline reasoning drawer.
+ * Borderless chain-of-thought disclosure aligned with t3code WorkLog:
+ * - Static 14px Brain icon (zero spinning/animated icons, zero inline TTFT).
+ * - Active shimmer sweeps with discrete `steps(24)` and unmounts immediately on settle.
+ * - Collapsed by default (`open = false`); selection-guarded clicks prevent copy mishaps.
  */
 export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
   thought,
@@ -154,7 +320,6 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
   stepProgressLabel,
   statusLabel,
   elapsedSec,
-  ttftMs,
 }: {
   thought?: string | null;
   isActive?: boolean;
@@ -190,7 +355,6 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
 
   const showStepProgress = isActive && Boolean(stepProgressLabel?.trim());
   const showLiveTimer = isActive && typeof elapsedSec === 'number' && elapsedSec > 0;
-  const showLiveTtft = isActive && typeof ttftMs === 'number' && ttftMs >= 0;
 
   return (
     <div className={`thought-disclosure ${open ? 'open' : ''} ${isActive ? 'active' : 'settled'}`}>
@@ -199,30 +363,28 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
         className={`thought-trigger ${hasThought ? '' : 'static'}`}
         tabIndex={hasThought ? undefined : -1}
         aria-expanded={hasThought ? open : undefined}
-        onClick={hasThought ? () => setOpen((prev) => !prev) : undefined}
+        onClick={
+          hasThought
+            ? () => {
+                if (window.getSelection()?.toString()) return;
+                setOpen((prev) => !prev);
+              }
+            : undefined
+        }
       >
-        {isActive ? (
-          <LoaderCircle
-            size={14}
-            strokeWidth={1.75}
-            className="run-icon thought-status-icon active"
-            aria-hidden="true"
-          />
-        ) : (
-          <Brain
-            size={14}
-            strokeWidth={1.75}
-            className="thought-status-icon settled"
-            aria-hidden="true"
-          />
-        )}
+        <Brain
+          size={14}
+          strokeWidth={1.75}
+          className={`thought-status-icon ${isActive ? 'active' : 'settled'}`}
+          aria-hidden="true"
+        />
         <span
           className={`thought-trigger-label ${isActive ? 'thought-shimmer' : ''}`}
           title={baseLabel}
         >
           <span className="thought-label-base">{baseLabel}</span>
           {isActive && (
-            <span className="thought-label-glow" aria-hidden="true">
+            <span className="thought-label-shimmer" aria-hidden="true">
               {baseLabel}
             </span>
           )}
@@ -234,11 +396,6 @@ export const ThoughtDisclosure = React.memo(function ThoughtDisclosure({
         )}
         {showLiveTimer && (
           <span className="thought-trigger-time">{formatElapsed(elapsedSec)}</span>
-        )}
-        {showLiveTtft && (
-          <span className="thought-trigger-ttft" title={`首字延迟 ${Math.round(ttftMs)}ms`}>
-            TTFT {formatTtft(ttftMs)}
-          </span>
         )}
         {hasThought && (
           <ChevronRight size={13} strokeWidth={1.65} className="thought-chev" />
@@ -329,22 +486,184 @@ export function traceLogToToolCalls(log: StreamTraceEntry[], activeToolName: str
   });
 }
 
+interface ToolCallListBodyProps {
+  calls: readonly ToolCallSummary[];
+  expanded: Record<string, boolean>;
+  onToggleDetail: (callId: string) => void;
+  projFiles?: readonly DiffFile[];
+  repoPath?: string;
+  onSelectDiffFile?: (fileIdx: number) => void;
+  onOpenFile?: (localPath: string) => void;
+}
+
+const ToolCallListBody = React.memo(function ToolCallListBody({
+  calls,
+  expanded,
+  onToggleDetail,
+  projFiles,
+  repoPath,
+  onSelectDiffFile,
+  onOpenFile,
+}: ToolCallListBodyProps) {
+  return (
+    <CollapsibleToolLogList
+      entries={calls}
+      visibleCount={12}
+      className="tool-call-list"
+      ariaLabel="工具调用记录"
+      renderEntry={(call) => {
+        const hasDetail = Boolean(call.summary?.trim());
+        const isOpen = Boolean(expanded[call.id]);
+        const filePath = isFileChangeToolName(call.toolName)
+          ? extractToolFilePath(call.target)
+          : null;
+        const diffIdx =
+          filePath && onSelectDiffFile
+            ? findMatchingDiffFileIndex(call.target, projFiles, repoPath)
+            : -1;
+        const canJumpToFile = Boolean(
+          filePath && ((diffIdx >= 0 && onSelectDiffFile) || onOpenFile),
+        );
+        const isInteractive = canJumpToFile || hasDetail;
+
+        const handleRowClick = () => {
+          if (window.getSelection()?.toString()) return;
+          if (canJumpToFile) {
+            if (diffIdx >= 0 && onSelectDiffFile) {
+              onSelectDiffFile(diffIdx);
+              return;
+            }
+            if (filePath && onOpenFile) {
+              onOpenFile(filePath);
+              return;
+            }
+          }
+          if (hasDetail) {
+            onToggleDetail(call.id);
+          }
+        };
+
+        return (
+          <div
+            className={`tool-call-item ${call.status} ${isOpen ? 'open' : ''} ${
+              canJumpToFile ? 'is-file-jump' : ''
+            }`}
+            role="listitem"
+          >
+            <div className="tool-call-row-wrap">
+              <button
+                type="button"
+                className={`tool-call-row ${isInteractive ? '' : 'static'}`}
+                aria-expanded={!canJumpToFile && hasDetail ? isOpen : undefined}
+                tabIndex={isInteractive ? undefined : -1}
+                title={
+                  canJumpToFile
+                    ? diffIdx >= 0
+                      ? `在右侧 Diff 视图查看 ${filePath}`
+                      : `在右侧预览文件 ${filePath}`
+                    : undefined
+                }
+                onClick={isInteractive ? handleRowClick : undefined}
+              >
+                <span className="tool-call-icon" aria-hidden="true">
+                  <ToolKindGlyph toolName={call.toolName} />
+                </span>
+                <span className="tool-call-name" title={call.toolName}>
+                  {call.toolName}
+                </span>
+                {call.target && (
+                  <span className="tool-call-target mono" title={call.target}>
+                    {call.target}
+                  </span>
+                )}
+                <span className="tool-call-tail">
+                  {call.durationMs != null && call.durationMs > 0 && (
+                    <span className="tool-call-dur mono">
+                      {call.durationMs >= 1000
+                        ? `${(call.durationMs / 1000).toFixed(1)}s`
+                        : `${Math.round(call.durationMs)}ms`}
+                    </span>
+                  )}
+                  {canJumpToFile && (
+                    <ArrowUpRight
+                      size={11.5}
+                      strokeWidth={1.75}
+                      className="tool-call-jump-ico"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {call.status === 'running' ? (
+                    <LoaderCircle
+                      size={12}
+                      strokeWidth={1.7}
+                      className="run-icon tool-call-state running"
+                    />
+                  ) : call.status === 'error' ? (
+                    <CircleAlert size={12} strokeWidth={1.7} className="tool-call-state error" />
+                  ) : (
+                    <Check size={12} strokeWidth={1.8} className="tool-call-state done" />
+                  )}
+                  {!canJumpToFile && hasDetail && (
+                    <ChevronRight size={11} strokeWidth={1.6} className="tool-call-chev" />
+                  )}
+                </span>
+              </button>
+              {canJumpToFile && hasDetail && (
+                <button
+                  type="button"
+                  className="tool-call-detail-toggle"
+                  aria-expanded={isOpen}
+                  aria-label={isOpen ? '收起工具输出' : '展开工具输出'}
+                  title={isOpen ? '收起工具输出' : '展开工具输出'}
+                  onClick={() => {
+                    if (window.getSelection()?.toString()) return;
+                    onToggleDetail(call.id);
+                  }}
+                >
+                  <ChevronRight size={11} strokeWidth={1.65} className="tool-call-chev" />
+                </button>
+              )}
+            </div>
+            {hasDetail && (
+              <CollapseRegion open={isOpen}>
+                <div className="tool-call-detail mono">{call.summary}</div>
+              </CollapseRegion>
+            )}
+          </div>
+        );
+      }}
+    />
+  );
+});
+
 export const ToolCallRows = React.memo(function ToolCallRows({
   calls,
   totalCount,
   defaultOpen = false,
   activeLabel,
   recentLabel,
+  projFiles,
+  repoPath,
+  onSelectDiffFile,
+  onOpenFile,
 }: {
   calls?: ToolCallSummary[] | null;
   totalCount?: number;
   defaultOpen?: boolean;
   activeLabel?: string | null;
   recentLabel?: string | null;
+  projFiles?: readonly DiffFile[];
+  repoPath?: string;
+  onSelectDiffFile?: (fileIdx: number) => void;
+  onOpenFile?: (localPath: string) => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const handleToggleDetail = useCallback((callId: string) => {
+    setExpanded((prev) => ({ ...prev, [callId]: !prev[callId] }));
+  }, []);
 
   const summary = useMemo(() => {
     if (!calls || calls.length === 0) {
@@ -403,7 +722,10 @@ export const ToolCallRows = React.memo(function ToolCallRows({
         className="tool-disclosure-trigger"
         aria-expanded={open}
         title={open ? '收起详细操作记录' : '展开查看详细操作记录'}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (window.getSelection()?.toString()) return;
+          setOpen((prev) => !prev);
+        }}
       >
         <span
           className={`tool-disclosure-icon ${
@@ -445,67 +767,131 @@ export const ToolCallRows = React.memo(function ToolCallRows({
 
       <CollapseRegion open={open}>
         <div ref={panelRef} className="tool-disclosure-panel">
-          <CollapsibleToolLogList
-            entries={calls}
-            visibleCount={12}
-            className="tool-call-list"
-            ariaLabel="工具调用记录"
-            renderEntry={(call) => {
-              const hasDetail = Boolean(call.summary?.trim());
-              const isOpen = Boolean(expanded[call.id]);
-              return (
-                <div className={`tool-call-item ${call.status} ${isOpen ? 'open' : ''}`} role="listitem">
-                  <button
-                    type="button"
-                    className={`tool-call-row ${hasDetail ? '' : 'static'}`}
-                    aria-expanded={hasDetail ? isOpen : undefined}
-                    tabIndex={hasDetail ? undefined : -1}
-                    onClick={
-                      hasDetail
-                        ? () => setExpanded((prev) => ({ ...prev, [call.id]: !prev[call.id] }))
-                        : undefined
-                    }
-                  >
-                    <span className="tool-call-icon" aria-hidden="true">
-                      <ToolKindGlyph toolName={call.toolName} />
-                    </span>
-                    <span className="tool-call-name" title={call.toolName}>
-                      {call.toolName}
-                    </span>
-                    {call.target && (
-                      <span className="tool-call-target mono" title={call.target}>
-                        {call.target}
-                      </span>
-                    )}
-                    <span className="tool-call-tail">
-                      {call.durationMs != null && call.durationMs > 0 && (
-                        <span className="tool-call-dur mono">
-                          {call.durationMs >= 1000
-                            ? `${(call.durationMs / 1000).toFixed(1)}s`
-                            : `${Math.round(call.durationMs)}ms`}
-                        </span>
-                      )}
-                      {call.status === 'running' ? (
-                        <LoaderCircle size={12} strokeWidth={1.7} className="run-icon tool-call-state running" />
-                      ) : call.status === 'error' ? (
-                        <CircleAlert size={12} strokeWidth={1.7} className="tool-call-state error" />
-                      ) : (
-                        <Check size={12} strokeWidth={1.8} className="tool-call-state done" />
-                      )}
-                      {hasDetail && (
-                        <ChevronRight size={11} strokeWidth={1.6} className="tool-call-chev" />
-                      )}
-                    </span>
-                  </button>
-                  {hasDetail && (
-                    <CollapseRegion open={isOpen}>
-                      <div className="tool-call-detail mono">{call.summary}</div>
-                    </CollapseRegion>
-                  )}
-                </div>
-              );
-            }}
+          <ToolCallListBody
+            calls={calls}
+            expanded={expanded}
+            onToggleDetail={handleToggleDetail}
+            projFiles={projFiles}
+            repoPath={repoPath}
+            onSelectDiffFile={onSelectDiffFile}
+            onOpenFile={onOpenFile}
           />
+        </div>
+      </CollapseRegion>
+    </div>
+  );
+});
+
+/**
+ * Settled-turn WorkLog summary (t3code WorkGroupDisclosure):
+ * Collapses a completed turn's chain-of-thought and tool calls into a single quiet line
+ * by default (`defaultOpen = false`), revealing a `max-height: min(288px, 50dvh)` faded
+ * drawer when expanded. All triggers guard `window.getSelection()` to prevent copy mishaps.
+ */
+export const WorkGroupDisclosure = React.memo(function WorkGroupDisclosure({
+  thought,
+  thoughtSec,
+  calls,
+  defaultOpen = false,
+  projFiles,
+  repoPath,
+  onSelectDiffFile,
+  onOpenFile,
+}: {
+  thought?: string | null;
+  thoughtSec?: number;
+  calls?: ToolCallSummary[] | null;
+  defaultOpen?: boolean;
+  projFiles?: readonly DiffFile[];
+  repoPath?: string;
+  onSelectDiffFile?: (fileIdx: number) => void;
+  onOpenFile?: (localPath: string) => void;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const handleToggleDetail = useCallback((callId: string) => {
+    setExpanded((prev) => ({ ...prev, [callId]: !prev[callId] }));
+  }, []);
+
+  const cleanThought = thought?.trim() ?? '';
+  const hasThought = cleanThought.length > 0;
+  const toolList = calls ?? [];
+  const toolCount = toolList.length;
+
+  const { errorCount, totalDurationMs } = useMemo(() => {
+    let errs = 0;
+    let dur = 0;
+    for (const c of toolList) {
+      if (c.status === 'error') errs += 1;
+      if (typeof c.durationMs === 'number' && c.durationMs > 0) dur += c.durationMs;
+    }
+    return { errorCount: errs, totalDurationMs: dur };
+  }, [toolList]);
+
+  if (!hasThought && toolCount === 0) return null;
+
+  const summaryLabel = formatWorkGroupSummary({
+    hasThought,
+    thoughtSec,
+    toolCount,
+  });
+
+  return (
+    <div
+      className={`tool-disclosure work-group-disclosure ${open ? 'open' : ''} settled`}
+      data-work-group="true"
+    >
+      <button
+        type="button"
+        className="tool-disclosure-trigger"
+        aria-expanded={open}
+        title={open ? '收起思考与操作过程' : '展开查看思考与操作过程'}
+        onClick={() => {
+          if (window.getSelection()?.toString()) return;
+          setOpen((prev) => !prev);
+        }}
+      >
+        <span
+          className={`tool-disclosure-icon ${errorCount > 0 ? 'error' : ''}`}
+          aria-hidden="true"
+        >
+          {errorCount > 0 ? (
+            <CircleAlert size={14} strokeWidth={1.75} />
+          ) : hasThought ? (
+            <Brain size={14} strokeWidth={1.75} />
+          ) : (
+            <Wrench size={14} strokeWidth={1.75} />
+          )}
+        </span>
+        <span className="tool-disclosure-summary">{summaryLabel}</span>
+        {errorCount > 0 && (
+          <span className="tool-disclosure-err">· {errorCount} 项异常</span>
+        )}
+        {!thoughtSec && totalDurationMs > 0 && (
+          <span className="tool-disclosure-dur">
+            {totalDurationMs >= 1000
+              ? `${(totalDurationMs / 1000).toFixed(1)}s`
+              : `${Math.round(totalDurationMs)}ms`}
+          </span>
+        )}
+        <ChevronRight size={13} strokeWidth={1.65} className="tool-disclosure-chev" />
+      </button>
+
+      <CollapseRegion open={open}>
+        <div className="tool-disclosure-panel work-group-panel">
+          {hasThought && <div className="work-group-thought">{cleanThought}</div>}
+          {toolCount > 0 && (
+            <ToolCallListBody
+              calls={toolList}
+              expanded={expanded}
+              onToggleDetail={handleToggleDetail}
+              projFiles={projFiles}
+              repoPath={repoPath}
+              onSelectDiffFile={onSelectDiffFile}
+              onOpenFile={onOpenFile}
+            />
+          )}
         </div>
       </CollapseRegion>
     </div>
@@ -557,8 +943,8 @@ export const LiveStreamView = React.memo(function LiveStreamView({
   const lastFrameMsRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
   const sessionIdRef = useRef<string | null>(snap?.sessionId ?? null);
-  const isPinnedRef = useRef<boolean>(true);
-  const lastAutoScrollTopRef = useRef<number>(-1);
+  const prevActiveRef = useRef<boolean>(Boolean(snap) || isBusy);
+  const scrollControllerRef = useStreamScrollControllerRef();
 
   useEffect(() => {
     if (isBusy) {
@@ -751,44 +1137,82 @@ export const LiveStreamView = React.memo(function LiveStreamView({
     [snap?.toolLog, snap?.toolName],
   );
 
-  // Track whether the feed is pinned to bottom; immediately yield control if the user scrolls up.
+  // Single-source-of-truth external follow lock:
+  // - Clears any leftover new-turn growth spacer when streaming settles/cancels/fails.
+  // - Detects main-feed ownership via `StreamScrollControllerContext` (zero React 19
+  //   parent-ref timing races in production builds) OR `lock.hasScrollController`.
+  // - Only binds standalone `wheel`/`scroll` listeners when mounted outside `VirtualizedStreamList`
+  //   (e.g. `ChildThreadStagePanel`), deducting `growthSpacerPx` as defense-in-depth.
   useEffect(() => {
-    const el = feedRef?.current;
+    const el = feedRef?.current ?? null;
+    if (prevActiveRef.current && !isActive && el) {
+      clearExternalGrowthSpacer(el);
+    }
+    prevActiveRef.current = isActive;
+
     if (!el || !isActive) return undefined;
 
-    const syncPin = () => {
-      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (
-        lastAutoScrollTopRef.current >= 0 &&
-        el.scrollTop < lastAutoScrollTopRef.current - 4
-      ) {
-        isPinnedRef.current = false;
-        lastAutoScrollTopRef.current = -1;
+    const lock = getExternalFollowLock(el);
+    const managedByVirtualList =
+      Boolean(
+        scrollControllerRef &&
+          (scrollControllerRef === feedRef || scrollControllerRef.current === el),
+      ) || Boolean(lock?.hasScrollController);
+    if (managedByVirtualList) return undefined;
+
+    if (lock) {
+      const effectiveScrollHeight = Math.max(0, el.scrollHeight - lock.growthSpacerPx);
+      const dist = effectiveScrollHeight - el.scrollTop - el.clientHeight;
+      lock.pinned = dist <= DEFAULT_NEAR_BOTTOM_THRESHOLD;
+      lock.lastInstantTop = lock.pinned ? el.scrollTop : -1;
+      lock.lastObservedTop = el.scrollTop;
+    }
+
+    const handleWheel = (ev: WheelEvent) => {
+      if (ev.deltaY < 0) {
+        if (el.scrollHeight <= el.clientHeight && el.scrollTop <= 0) return;
+        setExternalFollowPinned(el, false);
+        clearExternalGrowthSpacer(el);
+      }
+    };
+
+    const handleStandaloneScroll = () => {
+      const curLock = getExternalFollowLock(el);
+      if (!curLock || curLock.hasScrollController) return;
+      evaluateScrollFollowState({
+        lock: curLock,
+        nextTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        nearBottomThreshold: DEFAULT_NEAR_BOTTOM_THRESHOLD,
+      });
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: true });
+    el.addEventListener('scroll', handleStandaloneScroll, { passive: true });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('scroll', handleStandaloneScroll);
+    };
+  }, [feedRef, scrollControllerRef, threadId, isActive]);
+
+  // Synchronously follow streaming tail growth before paint using the shared external lock.
+  useLayoutEffect(() => {
+    const el = feedRef?.current;
+    if (!isActive || !el) return;
+    const lock = getExternalFollowLock(el);
+    if (!lock || !lock.pinned) return;
+    if (lock.topAnchorKey) {
+      const contentBottom = el.scrollHeight - lock.growthSpacerPx;
+      if (contentBottom <= lock.topAnchorTargetTop + el.clientHeight) {
         return;
       }
-      isPinnedRef.current = distFromBottom < 96;
-      if (!isPinnedRef.current) {
-        lastAutoScrollTopRef.current = -1;
-      }
-    };
-
-    isPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-    lastAutoScrollTopRef.current = isPinnedRef.current ? el.scrollTop : -1;
-    el.addEventListener('scroll', syncPin, { passive: true });
-    return () => {
-      el.removeEventListener('scroll', syncPin);
-    };
-  }, [feedRef, threadId, isActive]);
-
-  // Synchronously follow streaming tail growth before paint (zero 1-frame scroll lag).
-  useLayoutEffect(() => {
-    if (!isActive || !isPinnedRef.current) return;
-    const el = feedRef?.current;
-    if (!el) return;
+      clearExternalGrowthSpacer(el);
+    }
     const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
     if (targetTop - el.scrollTop > 1) {
       el.scrollTop = targetTop;
-      lastAutoScrollTopRef.current = el.scrollTop;
+      recordProgrammaticScrollTop(el, el.scrollTop);
     }
   }, [feedRef, isActive, displayedText, liveToolCalls.length, snap?.phase]);
 
@@ -854,11 +1278,15 @@ export const LiveStreamView = React.memo(function LiveStreamView({
       ? '正在分析下一步'
       : '思考中';
 
-  const liveTtftMs = snap?.ttftMs ?? null;
   const recentToolCalls = liveToolCalls.slice(-5);
   const thoughtExcerpt = extractLiveThoughtSummary(thoughtText, 180);
   const progressHeadline =
     priorityFocusLabel || extractThoughtHeadline(thoughtText) || statusLabel;
+  const engineDisplayName = ENGINE_META[effectiveEngine]?.name ?? effectiveEngine;
+  const isCustomBotAuthor =
+    Boolean(effectiveAuthor) &&
+    effectiveAuthor !== effectiveEngine &&
+    effectiveAuthor !== engineDisplayName;
 
   return (
     <div
@@ -867,15 +1295,12 @@ export const LiveStreamView = React.memo(function LiveStreamView({
       aria-live="polite"
     >
       <div className="msg-agent-head">
-        <span className="agent-plate sm">
+        {isCustomBotAuthor ? (
+          <EntityMonogram seed={effectiveAuthor} label={effectiveAuthor} size={16} />
+        ) : (
           <EngineLogo engine={effectiveEngine} size={14} />
-        </span>
-        <span className="msg-author">{effectiveAuthor}</span>
-        {!isThinkingActive && liveTtftMs != null && (
-          <span className="live-ttft-meta" title={`首字延迟 ${Math.round(liveTtftMs)}ms`}>
-            TTFT {formatTtft(liveTtftMs)}
-          </span>
         )}
+        <span className="msg-author">{effectiveAuthor}</span>
         <button
           type="button"
           className="link-btn danger msg-head-action"
@@ -893,24 +1318,18 @@ export const LiveStreamView = React.memo(function LiveStreamView({
             className="slp-head"
             aria-expanded={progressExpanded}
             title={progressExpanded ? '收起实时进度明细' : '展开实时进度明细'}
-            onClick={() => setProgressExpanded((v) => !v)}
+            onClick={() => {
+              if (window.getSelection()?.toString()) return;
+              setProgressExpanded((v) => !v);
+            }}
           >
             <div className="slp-head-left">
-              {isThinkingActive ? (
-                <LoaderCircle
-                  size={14}
-                  strokeWidth={1.75}
-                  className="run-icon thought-status-icon active"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Brain
-                  size={14}
-                  strokeWidth={1.75}
-                  className="thought-status-icon settled"
-                  aria-hidden="true"
-                />
-              )}
+              <Brain
+                size={14}
+                strokeWidth={1.75}
+                className={`thought-status-icon ${isThinkingActive ? 'active' : 'settled'}`}
+                aria-hidden="true"
+              />
               <span className="slp-headline" title={progressHeadline}>
                 {progressHeadline}
               </span>
@@ -925,11 +1344,6 @@ export const LiveStreamView = React.memo(function LiveStreamView({
             </div>
             <div className="slp-head-right mono">
               {elapsedSec > 0 && <span>{formatElapsed(elapsedSec)}</span>}
-              {liveTtftMs != null && liveTtftMs >= 0 && (
-                <span className="slp-ttft" title={`首字延迟 ${Math.round(liveTtftMs)}ms`}>
-                  TTFT {formatTtft(liveTtftMs)}
-                </span>
-              )}
               <span className="slp-toggle-label">
                 {progressExpanded ? (
                   <ChevronDown size={13} strokeWidth={1.7} />
@@ -1053,6 +1467,7 @@ export const LiveStreamView = React.memo(function LiveStreamView({
                       defaultOpen
                       activeLabel={snap?.activeActivityLabel}
                       recentLabel={isThinkingActive ? snap?.lastActivityLabel : null}
+                      onOpenFile={onOpenFile}
                     />
                   )}
                 </div>
@@ -1093,7 +1508,7 @@ export const LiveStreamView = React.memo(function LiveStreamView({
         </div>
       ) : (
         <>
-          {/* Stable Claude Desktop–style thinking & live focus indicator (never unmounts on sessionId upgrade) */}
+          {/* Stable borderless thinking & live focus indicator (static 14px icon, zero inline TTFT) */}
           <ThoughtDisclosure
             thought={thoughtText}
             isActive={isThinkingActive}
@@ -1101,15 +1516,16 @@ export const LiveStreamView = React.memo(function LiveStreamView({
             stepProgressLabel={planSummary.progressLabel}
             statusLabel={statusLabel}
             elapsedSec={thoughtElapsedSec}
-            ttftMs={liveTtftMs}
           />
 
           {liveToolCalls.length > 0 && (
             <ToolCallRows
               calls={liveToolCalls}
               totalCount={effectiveTotalTools}
+              defaultOpen
               activeLabel={snap?.activeActivityLabel}
               recentLabel={isThinkingActive ? snap?.lastActivityLabel : null}
+              onOpenFile={onOpenFile}
             />
           )}
         </>

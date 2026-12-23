@@ -38,6 +38,7 @@ import type {
 import { BotCreateModal } from './BotCreateModal';
 import { BotDetailPane } from './BotDetailPane';
 import { EntityMonogram } from './EntityMonogram';
+import { KeelEmptyState } from './KeelEmptyState';
 import { ENGINE_META, EngineLogo } from './VendorLogo';
 import '../styles/bots-orca.css';
 
@@ -434,21 +435,31 @@ export function UnifiedBotsView({
                 <span>正在同步网格中的 Bots…</span>
               </div>
             ) : filteredBots.length === 0 ? (
-              <div className="bots-rail-empty">
-                <span>{unifiedBots.length === 0 ? '还没有任何 Bot' : '没有匹配的 Bot'}</span>
-                {unifiedBots.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    onClick={() => {
-                      setQuery('');
-                      setHostFilter('all');
-                    }}
-                  >
-                    清除筛选
-                  </button>
-                )}
-              </div>
+              <KeelEmptyState
+                compact
+                icon={<BotMessageSquare size={18} strokeWidth={1.65} />}
+                title={unifiedBots.length === 0 ? '还没有任何 Bot' : '没有匹配的 Bot'}
+                description={
+                  unifiedBots.length === 0
+                    ? '按需创建专职或主管 Bot。'
+                    : '调整关键词或机器筛选条件。'
+                }
+                actions={
+                  unifiedBots.length > 0
+                    ? [
+                        {
+                          id: 'clear-bots-filter',
+                          label: '清除筛选',
+                          icon: <X size={13} strokeWidth={1.7} />,
+                          onClick: () => {
+                            setQuery('');
+                            setHostFilter('all');
+                          },
+                        },
+                      ]
+                    : undefined
+                }
+              />
             ) : (
               filteredBots.map((bot) => {
                 const selected = selectedBot?.id === bot.id;
@@ -609,32 +620,28 @@ export function UnifiedBotsView({
             </div>
 
             <div className="bots-detail-empty">
-              <BotMessageSquare size={26} strokeWidth={1.5} color="var(--ink-muted)" />
-              <h3 className="bots-detail-empty-title">还没有创建 Bot</h3>
-              <p className="bots-detail-empty-sub">
-                Bot 不会默认创建，你可以按需新建自己的专属助手——配置人设、记忆、AI 供应商和定时任务，并随时与它 1 对 1 独立对话。
-              </p>
-              <div className="bots-detail-empty-actions">
-                <button
-                  type="button"
-                  className="btn primary sm"
-                  onClick={() => openCreateModal()}
-                >
-                  <Plus size={13} strokeWidth={1.7} />
-                  <span>新建 Bot</span>
-                </button>
-                {BOT_TEMPLATES.slice(0, 4).map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    className="btn secondary sm"
-                    onClick={() => openCreateModal(tpl.id)}
-                  >
-                    <Plus size={13} strokeWidth={1.6} />
-                    <span>{tpl.label}模板</span>
-                  </button>
-                ))}
-              </div>
+              <KeelEmptyState
+                icon={<BotMessageSquare size={18} strokeWidth={1.65} />}
+                title="还没有创建 Bot"
+                description="Bot 不会默认创建，你可以按需新建专属助手，配置人设、记忆、AI 供应商与定时任务并 1 对 1 独立对话。"
+                actions={[
+                  {
+                    id: 'create-new-bot',
+                    label: '新建 Bot',
+                    description: '从零配置专属助手',
+                    icon: <Plus size={14} strokeWidth={1.75} />,
+                    primary: true,
+                    onClick: () => openCreateModal(),
+                  },
+                  ...BOT_TEMPLATES.slice(0, 3).map((tpl) => ({
+                    id: `tpl-${tpl.id}`,
+                    label: `${tpl.label}模板`,
+                    description: tpl.defaultHandle,
+                    icon: <Plus size={14} strokeWidth={1.65} />,
+                    onClick: () => openCreateModal(tpl.id),
+                  })),
+                ]}
+              />
             </div>
           </div>
         )}
