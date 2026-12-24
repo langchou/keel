@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -16,11 +16,14 @@ import {
   Lock,
   Package,
   RotateCw,
+  Server,
   ShieldCheck,
 } from 'lucide-react';
 import { APP_BUILD_VERSION } from '../../lib/appVersion';
+import { formatDaemonRuntimeSummary } from '../../lib/daemonUiModel';
 import { useImeGuard } from '../../lib/ime';
-import { openExternalUrl } from '../../lib/ipc';
+import { ipc, openExternalUrl } from '../../lib/ipc';
+import { getDaemonRuntime } from '../../lib/transport';
 import { isSameVersion, toSafeHttpUrl, type ReadyUpdateState } from '../../lib/updaterFlow';
 import type {
   AppSettings,
@@ -216,7 +219,50 @@ export function UpdateSection({
   );
   const [showToken, setShowToken] = useState(false);
   const [savingSource, setSavingSource] = useState(false);
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
   const sourceIme = useImeGuard();
+
+  const daemonRuntime = getDaemonRuntime();
+  const daemonSnapshot = useSyncExternalStore(
+    daemonRuntime.subscribeSnapshot,
+    daemonRuntime.getSnapshot,
+    daemonRuntime.getSnapshot,
+  );
+  const embeddedKernelFallback = Boolean(settings.embeddedKernelFallback);
+  const canRestartDaemon =
+    daemonSnapshot.mode === 'daemon' && Boolean(daemonSnapshot.daemonStatus?.running);
+
+  useEffect(() => {
+    void daemonRuntime.refreshStatus().catch(() => {});
+  }, [daemonRuntime]);
+
+  const handleRestartDaemon = async () => {
+    if (restartingDaemon) return;
+    setRestartingDaemon(true);
+    try {
+      const next = await ipc.hostDaemonDrainRestart(false);
+      if (next.draining) {
+        onNotify?.(
+          next.activeTurns > 0
+            ? `后台引擎已进入排空模式，将在当前 ${next.activeTurns} 个任务结束后自动切换`
+            : '后台引擎已进入排空模式，即将自动切换',
+          'emerald',
+        );
+      } else {
+        onNotify?.(
+          next.pid ? `后台引擎已重启（PID ${next.pid}）` : '后台引擎已完成重启',
+          'emerald',
+        );
+      }
+    } catch (err) {
+      onNotify?.(
+        `重启后台引擎失败：${String(err).replace(/^Error:\s*/, '')}`,
+        'amber',
+      );
+    } finally {
+      setRestartingDaemon(false);
+    }
+  };
 
   useEffect(() => {
     setBranchDraft(ext.defaultBaseBranch);
@@ -898,6 +944,67 @@ export function UpdateSection({
                 )}
               </div>
             </form>
+          </div>
+
+          <div className="ks-card">
+            <div className="ks-row">
+              <div className="ks-engine-head-left">
+                <span className="ks-engine-tile">
+                  <Server size={15} strokeWidth={1.6} />
+                </span>
+                <div className="ks-row-copy">
+                  <span className="ks-row-label">后台内核运行态</span>
+                  <span className="ks-row-desc mono">
+                    {formatDaemonRuntimeSummary(daemonSnapshot)}
+                  </span>
+                </div>
+              </div>
+              <div className="ks-row-control">
+                <button
+                  type="button"
+                  className="btn secondary xs"
+                  disabled={restartingDaemon || !canRestartDaemon}
+                  title={
+                    canRestartDaemon
+                      ? '排空当前任务并重启独立常驻 keeld 后台引擎'
+                      : daemonSnapshot.mode === 'daemon'
+                      ? '后台引擎正在重连中，请稍候再试'
+                      : '当前处于单进程内嵌模式，无需单独重启后台引擎'
+                  }
+                  onClick={() => void handleRestartDaemon()}
+                >
+                  <RotateCw size={12} strokeWidth={1.6} />
+                  <span>{restartingDaemon ? '重启中…' : '重启后台引擎'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="ks-row">
+              <div className="ks-row-copy">
+                <span className="ks-row-label">回退单进程内嵌内核模式（重启生效）</span>
+                <span className="ks-row-desc">
+                  默认由独立 keeld 后台常驻，关窗销毁界面不中断任务；开启后退回单进程模式。
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={embeddedKernelFallback}
+                aria-label="回退单进程内嵌内核模式（重启生效）"
+                className={`ks-switch ${embeddedKernelFallback ? 'on' : ''}`}
+                onClick={() => {
+                  const next = !embeddedKernelFallback;
+                  void onUpdateSettings(
+                    { ...settings, embeddedKernelFallback: next },
+                    next
+                      ? '已开启单进程内嵌内核模式，重启 Keel 后生效'
+                      : '已恢复独立常驻 keeld 守护模式，重启 Keel 后生效',
+                  );
+                }}
+              >
+                <span className="ks-switch-thumb" />
+              </button>
+            </div>
           </div>
 
           {diagnosticsNode}

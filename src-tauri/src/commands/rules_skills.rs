@@ -1,8 +1,10 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 const MAX_RULE_SKILL_BYTES: usize = 1024 * 1024; // 1 MiB
@@ -884,6 +886,7 @@ pub(crate) fn collect_repo_roots(
     roots
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_rules_and_skills(
     repo_path: Option<String>,
@@ -896,14 +899,16 @@ pub async fn list_rules_and_skills(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn read_rule_or_skill(
     state: State<'_, AppState>,
     path: String,
     repo_path: Option<String>,
 ) -> Result<RuleOrSkillDocument, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_security_rules::read_rule_or_skill_cmd(
-        &state.kernel,
+        kernel,
         path,
         repo_path,
     )
@@ -911,6 +916,7 @@ pub async fn read_rule_or_skill(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn save_rule_or_skill(
     state: State<'_, AppState>,
@@ -918,8 +924,9 @@ pub async fn save_rule_or_skill(
     content: String,
     repo_path: Option<String>,
 ) -> Result<RuleOrSkillDocument, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_security_rules::save_rule_or_skill_cmd(
-        &state.kernel,
+        kernel,
         path,
         content,
         repo_path,
@@ -1163,34 +1170,37 @@ pub fn delete_lifecycle_hook_in_dir(data_dir: &Path, id: &str) -> Result<bool, S
     Ok(affected > 0)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_lifecycle_hooks(
     state: State<'_, AppState>,
     repo_id: Option<String>,
 ) -> Result<Vec<LifecycleHookRecord>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_lifecycle_hooks_in_dir(&data_dir, repo_id.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn upsert_lifecycle_hook(
     state: State<'_, AppState>,
     req: UpsertLifecycleHookRequest,
 ) -> Result<LifecycleHookRecord, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || upsert_lifecycle_hook_in_dir(&data_dir, req))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn delete_lifecycle_hook(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || delete_lifecycle_hook_in_dir(&data_dir, &id))
         .await
         .map_err(|e| e.to_string())?

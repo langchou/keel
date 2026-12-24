@@ -458,6 +458,7 @@ pub async fn system_open_permission_settings(permission_id: String) -> Result<bo
 
 #[tauri::command]
 pub fn system_relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    crate::host_shell::window_lifecycle::mark_explicit_quit();
     app.restart();
 }
 

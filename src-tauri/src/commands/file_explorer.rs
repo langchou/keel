@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::workspace::gitignore::GitIgnoreMatcher;
 use crate::workspace::path_guard::{TccPathFilter, WalkTccGuard};
@@ -6,6 +7,7 @@ use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 const DEFAULT_MAX_DEPTH: usize = 5;
@@ -723,6 +725,7 @@ pub(crate) fn write_workspace_file_sync(
     write_workspace_file_confined(path, content, &[canonical_root])
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_list_tree(
     state: State<'_, AppState>,
@@ -730,8 +733,9 @@ pub async fn workspace_list_tree(
     max_depth: Option<usize>,
     max_entries: Option<usize>,
 ) -> Result<WorkspaceTreeResponse, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::workspace_list_tree_cmd(
-        &state.kernel,
+        kernel,
         root_path,
         max_depth,
         max_entries,
@@ -740,6 +744,7 @@ pub async fn workspace_list_tree(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_search_files(
     state: State<'_, AppState>,
@@ -747,8 +752,9 @@ pub async fn workspace_search_files(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<WorkspaceTreeNode>, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::workspace_search_files_cmd(
-        &state.kernel,
+        kernel,
         root_path,
         query,
         limit,
@@ -757,6 +763,7 @@ pub async fn workspace_search_files(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_write_file(
     state: State<'_, AppState>,
@@ -773,6 +780,7 @@ pub async fn workspace_write_file(
 /// Structured sibling of `workspace_write_file` returning both `bytesWritten` and the post-write
 /// `"<mtime_ns>-<size>"` `etag` so callers using `expectedEtag` can chain consecutive saves
 /// without an extra racy re-read.
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_write_file_with_etag(
     state: State<'_, AppState>,
@@ -781,8 +789,9 @@ pub async fn workspace_write_file_with_etag(
     repo_root: Option<String>,
     expected_etag: Option<String>,
 ) -> Result<WorkspaceWriteResult, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::workspace_write_file_with_etag_cmd(
-        &state.kernel,
+        kernel,
         path,
         content,
         repo_root,

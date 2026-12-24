@@ -11031,6 +11031,124 @@
     flex-shrink: 0;
   }
 
+  /* ── TitleBar Non-Intrusive `keeld` Reconnect & DrainMode Capsule ── */
+  .daemon-status-pill {
+    height: 24px;
+    max-width: min(440px, 44vw);
+    padding: 0 8px 0 9px;
+    border-radius: var(--r-pill);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--surface-panel);
+    color: var(--ink-secondary);
+    border: 1px solid var(--line-soft);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  .daemon-status-pill.reconnecting {
+    background: var(--surface-panel);
+    color: var(--ink-secondary);
+    border-color: var(--line-mid);
+  }
+
+  .daemon-status-pill.draining {
+    background: var(--surface-panel);
+    color: var(--ink-primary);
+    border-color: color-mix(in srgb, var(--warn) 34%, var(--line-soft));
+  }
+
+  .daemon-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .daemon-status-pill.reconnecting .daemon-status-dot {
+    background: var(--warn);
+  }
+
+  .daemon-status-pill.draining .daemon-status-dot {
+    background: var(--warn);
+  }
+
+  .daemon-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .daemon-status-action {
+    height: 18px;
+    padding: 0 7px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--line-mid);
+    background: var(--surface-recessed);
+    color: var(--ink-primary);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 120ms var(--ease-fast), border-color 120ms var(--ease-fast);
+  }
+
+  .daemon-status-action:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--line-strong);
+  }
+
+  .daemon-status-action:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .daemon-switch-modal-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .daemon-switch-modal-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .daemon-switch-modal-desc {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.58;
+    color: var(--ink-secondary);
+  }
+
+  .daemon-switch-modal-err {
+    padding: 8px 10px;
+    border-radius: var(--r-ctl);
+    border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line-soft));
+    background: var(--danger-bg);
+    color: var(--danger-ink);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .daemon-switch-modal-foot {
+    padding: 10px 16px 14px;
+    border-top: 1px solid var(--line-soft);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
   /* ── Update Restart Confirmation & What's New Modals ── */
   .update-modal-card {
     max-height: 78vh;

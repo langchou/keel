@@ -1,10 +1,14 @@
 import {
+  HostCapabilityUnavailableError,
   getActiveTransport,
+  getDaemonRuntime,
   getHostShellBridge,
   hasCustomActiveTransport,
   isDesktopTauriRuntime,
   isHostOnlyCommand,
   isUsingDaemonTransport,
+  type DaemonRuntimeSnapshot,
+  type HostDaemonStatus,
   type PtyWatchHandlers,
   type TransportCallOptions,
   type TransportUnlistenFn,
@@ -525,6 +529,8 @@ const LOCAL_ONLY_EVENTS = new Set([
   'remote:host_replay_gap',
   'remote:host_removed',
   'transport:replay_gap',
+  'host:daemon_state_changed',
+  'acp:pending_approvals_hydrated',
   'p2p:devices_updated',
   'updater:progress',
   'mesh:desktop-frame',
@@ -535,6 +541,9 @@ const LOCAL_ONLY_EVENTS = new Set([
   'tray:new_thread',
   'tray:check_update',
   'tray:pending_focus',
+  'keel-self-debug-status',
+  'keel-self-debug-log',
+  'keel:auth_deep_link',
   'account:changed',
   // External Extension Microkernel (7)
   'ext:registry_updated',
@@ -618,7 +627,69 @@ export async function watchPty(
   on: PtyWatchHandlers,
 ): Promise<UnlistenFn> {
   if (hasLiveBackendTransport()) {
-    return getActiveTransport().watchPty(sessionKey, on);
+    const transport = getActiveTransport();
+    const unLocal = await transport.watchPty(sessionKey, {
+      onOutput: (data) => {
+        if (activeRemoteHostId === null) {
+          on.onOutput(data);
+        }
+      },
+      onExit: on.onExit
+        ? (exitCode) => {
+            if (activeRemoteHostId === null) {
+              on.onExit?.(exitCode);
+            }
+          }
+        : undefined,
+      onLagged: on.onLagged
+        ? (ev) => {
+            if (activeRemoteHostId === null) {
+              on.onLagged?.(ev);
+            }
+          }
+        : undefined,
+    });
+    let unRemote: UnlistenFn;
+    try {
+      unRemote = await transport.subscribe<{
+        hostId: string;
+        seq: number;
+        event: string;
+        payload: {
+          sessionKey?: string;
+          data?: string;
+          exitCode?: number | null;
+          droppedBytes?: number;
+          droppedFrames?: number;
+        };
+      }>('remote:host_event', (ev) => {
+        if (
+          activeRemoteHostId === null ||
+          ev.hostId !== activeRemoteHostId ||
+          ev.payload?.sessionKey !== sessionKey
+        ) {
+          return;
+        }
+        if (ev.event === 'pty:output' && typeof ev.payload.data === 'string') {
+          on.onOutput(ev.payload.data);
+        } else if (ev.event === 'pty:exit') {
+          on.onExit?.(ev.payload.exitCode ?? null);
+        } else if (ev.event === 'pty:lagged') {
+          on.onLagged?.({
+            sessionKey,
+            droppedBytes: ev.payload.droppedBytes,
+            droppedFrames: ev.payload.droppedFrames,
+          });
+        }
+      });
+    } catch (err) {
+      unLocal();
+      throw err;
+    }
+    return () => {
+      unLocal();
+      unRemote();
+    };
   }
   const unOut = await subscribeEvent<PtyOutputEvent>('pty:output', (ev) => {
     if (ev.sessionKey === sessionKey) on.onOutput(ev.data);
@@ -642,6 +713,25 @@ export async function watchPty(
 
 export async function openExternalUrl(rawUrl: string): Promise<void> {
   return getHostShellBridge().openExternalUrl(rawUrl);
+}
+
+function createBrowserFallbackDaemonStatus(): HostDaemonStatus {
+  return {
+    mode: 'embedded',
+    running: false,
+    pid: null,
+    version: APP_BUILD_VERSION,
+    protocolVersion: 1,
+    httpBaseUrl: null,
+    wsUrl: null,
+    authToken: null,
+    draining: false,
+    pendingUpgradeVersion: null,
+    activeTurns: 0,
+    activePtys: 0,
+    latestSeq: 0,
+    socketPath: null,
+  };
 }
 
 /* ── Browser Preview Account HTTP Fallback Helpers ── */
@@ -4616,6 +4706,15 @@ export const ipc = {
     if (hasLiveBackendTransport()) return invoke<void>('respond_acp_permission', { requestId, optionId });
   },
 
+  async getPendingApprovals(threadId?: string | null): Promise<AcpPermissionRequestEvent[]> {
+    if (hasLiveBackendTransport()) {
+      return invoke<AcpPermissionRequestEvent[]>('get_pending_approvals', {
+        threadId: threadId ?? null,
+      });
+    }
+    return [];
+  },
+
   async closeAcpSession(sessionId: string): Promise<void> {
     if (hasLiveBackendTransport()) return invoke<void>('close_acp_session', { sessionId });
     browserSessions.delete(sessionId);
@@ -5424,6 +5523,52 @@ export const ipc = {
       return invoke<void>('clear_runtime_logs');
     }
     browserDiagnosticLogs.length = 0;
+  },
+
+  /* ── Phase 2 `keeld` Daemon Supervision (HostShell Bridge via DaemonRuntime) ── */
+
+  async hostDaemonStatus(): Promise<HostDaemonStatus> {
+    try {
+      return await getDaemonRuntime().requestStatus();
+    } catch (err) {
+      if (err instanceof HostCapabilityUnavailableError) {
+        return createBrowserFallbackDaemonStatus();
+      }
+      throw err;
+    }
+  },
+
+  async hostDaemonEnsure(): Promise<HostDaemonStatus> {
+    try {
+      return await getDaemonRuntime().requestEnsure();
+    } catch (err) {
+      if (err instanceof HostCapabilityUnavailableError) {
+        return createBrowserFallbackDaemonStatus();
+      }
+      throw err;
+    }
+  },
+
+  async hostDaemonDrainRestart(force = false): Promise<HostDaemonStatus> {
+    try {
+      return await getDaemonRuntime().requestDrainRestart(force);
+    } catch (err) {
+      if (err instanceof HostCapabilityUnavailableError) {
+        return createBrowserFallbackDaemonStatus();
+      }
+      throw err;
+    }
+  },
+
+  async hostDaemonStop(force = false): Promise<void> {
+    try {
+      await getDaemonRuntime().requestStop(force);
+    } catch (err) {
+      if (err instanceof HostCapabilityUnavailableError) {
+        return;
+      }
+      throw err;
+    }
   },
 
   async toggleDevtools(): Promise<boolean> {
@@ -9727,4 +9872,6 @@ export type {
   ExtSettingsChangedEvent,
   ExtOriginApprovalNeededEvent,
   ExtNavigateEvent,
+  HostDaemonStatus,
+  DaemonRuntimeSnapshot,
 };

@@ -6,7 +6,7 @@ use anyhow::{anyhow, Result};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -303,6 +303,7 @@ impl ManagedSelfDebug {
 /// Manages sandboxed self-debug child processes, piped stdout/stderr logs, and self-check results.
 pub struct SelfDebugManager {
     events: Arc<dyn EventSink>,
+    host_data_dir: Option<PathBuf>,
     instances: Arc<Mutex<Vec<Arc<ManagedSelfDebug>>>>,
     last_self_check: Arc<Mutex<Option<SelfCheckResult>>>,
 }
@@ -311,9 +312,15 @@ impl SelfDebugManager {
     pub fn new(events: Arc<dyn EventSink>) -> Self {
         Self {
             events,
+            host_data_dir: None,
             instances: Arc::new(Mutex::new(Vec::new())),
             last_self_check: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn with_host_data_dir(mut self, dir: PathBuf) -> Self {
+        self.host_data_dir = Some(dir);
+        self
     }
 
     pub fn launch(
@@ -536,12 +543,17 @@ impl SelfDebugManager {
             .cloned()
             .ok_or_else(|| anyhow!("未找到自举实例: {instance_id}"))?;
 
-        let pid = target.snapshot_info().pid;
+        let snap_before = target.snapshot_info();
+        let pid = snap_before.pid;
         if let Ok(mut guard) = target.info.lock() {
             guard.status = "exited".to_string();
         }
 
         terminate_managed_child(&target, pid);
+        shutdown_isolated_debug_daemon_for_host(
+            snap_before.data_dir.as_deref(),
+            self.host_data_dir.as_deref(),
+        );
         target.push_log("system", &format!("已手动停止沙箱实例 (PID {pid})"), &self.events);
 
         let snap = target.snapshot_info();
@@ -558,8 +570,12 @@ impl SelfDebugManager {
             .map(|list| list.clone())
             .unwrap_or_default();
         for inst in snapshot {
-            let pid = inst.snapshot_info().pid;
-            terminate_managed_child(&inst, pid);
+            let info = inst.snapshot_info();
+            terminate_managed_child(&inst, info.pid);
+            shutdown_isolated_debug_daemon_for_host(
+                info.data_dir.as_deref(),
+                self.host_data_dir.as_deref(),
+            );
         }
     }
 
@@ -581,6 +597,83 @@ impl Drop for SelfDebugManager {
     fn drop(&mut self) {
         self.stop_all();
     }
+}
+
+/// Shut down ONLY the isolated self-debug `keeld` instance belonging to `debug_data_dir`,
+/// strictly failing closed if `target_path` is relative, if primary `data_dir` cannot be resolved,
+/// if `target_path` or its `run/` subdir aliases the host's primary `data_dir`, or if both resolve
+/// to the same `keeld` PID.
+pub fn shutdown_isolated_debug_daemon(debug_data_dir: Option<&str>) -> bool {
+    shutdown_isolated_debug_daemon_for_host(debug_data_dir, None)
+}
+
+pub fn shutdown_isolated_debug_daemon_for_host(
+    debug_data_dir: Option<&str>,
+    host_data_dir: Option<&Path>,
+) -> bool {
+    let Some(raw) = debug_data_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let target_path = Path::new(raw);
+    if !target_path.is_absolute() {
+        tracing::warn!(
+            target = %target_path.display(),
+            "Refusing to shut down self-debug keeld with non-absolute data_dir"
+        );
+        return false;
+    }
+
+    // Fail closed if primary data_dir cannot be determined.
+    let primary_dir = match host_data_dir
+        .map(Path::to_path_buf)
+        .or_else(|| crate::store::migration::resolve_default_data_dir().ok())
+    {
+        Some(dir) => dir,
+        None => {
+            tracing::warn!(
+                target = %target_path.display(),
+                "Refusing to shut down self-debug keeld because primary data_dir could not be resolved"
+            );
+            return false;
+        }
+    };
+
+    let same_path_or_run = |a: &Path, b: &Path| -> bool {
+        if a == b {
+            return true;
+        }
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(ca), Ok(cb)) => ca == cb,
+            _ => false,
+        }
+    };
+    if same_path_or_run(target_path, &primary_dir)
+        || same_path_or_run(&target_path.join("run"), &primary_dir.join("run"))
+    {
+        tracing::warn!(
+            target = %target_path.display(),
+            primary = %primary_dir.display(),
+            "Refusing to shut down host primary keeld from SelfDebugManager"
+        );
+        return false;
+    }
+
+    // Additional PID safety check: never target a discovery file whose PID equals the primary daemon.
+    if let (Ok(Some(target_disc)), Ok(Some(primary_disc))) = (
+        crate::daemon::lock_and_discovery::read_discovery(target_path),
+        crate::daemon::lock_and_discovery::read_discovery(&primary_dir),
+    ) {
+        if target_disc.pid == primary_disc.pid {
+            tracing::warn!(
+                pid = target_disc.pid,
+                target = %target_path.display(),
+                "Refusing to shut down keeld PID shared with host primary daemon"
+            );
+            return false;
+        }
+    }
+
+    crate::daemon::shutdown_daemon_in_dir_sync(target_path, true)
 }
 
 fn terminate_managed_child(target: &ManagedSelfDebug, pid: u32) {

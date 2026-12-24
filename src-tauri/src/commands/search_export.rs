@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::store::build_safe_fts_query;
 use crate::types::{DiffFile, LivingArtifact, StreamItem};
@@ -7,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 const DEFAULT_SEARCH_LIMIT: usize = 50;
@@ -738,16 +740,18 @@ pub fn search_all_messages_in_dir(
     Ok(hits)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn rebuild_message_search_index(
     state: State<'_, AppState>,
 ) -> Result<RebuildSearchIndexResult, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || rebuild_message_search_index_in_dir(&data_dir))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn search_all_messages(
     state: State<'_, AppState>,
@@ -755,7 +759,7 @@ pub async fn search_all_messages(
     repo: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<MessageSearchHit>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         search_all_messages_in_dir(&data_dir, &query, repo.as_deref(), limit)
     })
@@ -855,6 +859,7 @@ pub fn list_thread_flags_in_dir(data_dir: &Path) -> Result<Vec<ThreadFlagsRecord
     Ok(out)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn set_thread_flags(
     state: State<'_, AppState>,
@@ -862,7 +867,7 @@ pub async fn set_thread_flags(
     pinned: Option<bool>,
     archived: Option<bool>,
 ) -> Result<ThreadFlagsRecord, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         set_thread_flags_in_dir(&data_dir, &thread_id, pinned, archived)
     })
@@ -870,11 +875,12 @@ pub async fn set_thread_flags(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_thread_flags(
     state: State<'_, AppState>,
 ) -> Result<Vec<ThreadFlagsRecord>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_thread_flags_in_dir(&data_dir))
         .await
         .map_err(|e| e.to_string())?
@@ -1435,13 +1441,14 @@ pub fn export_thread_document_in_dir(
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn export_thread_document(
     state: State<'_, AppState>,
     thread_id: String,
     format: String,
 ) -> Result<ExportedThreadDocument, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         export_thread_document_in_dir(&data_dir, &thread_id, &format)
     })

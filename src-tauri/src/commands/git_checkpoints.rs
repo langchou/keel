@@ -1,8 +1,11 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
+#[cfg(feature = "desktop-gui")]
 use crate::workspace::checkpoint;
 use crate::workspace::diff;
 use crate::workspace::git;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 pub use crate::workspace::checkpoint::{
@@ -89,6 +92,7 @@ pub(crate) async fn worktree_merge_back_in_dir(
 
 /* ── A. Per-Turn Hidden Git Checkpoints & Restore ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn checkpoint_create(
     repo_path: String,
@@ -105,6 +109,7 @@ pub async fn checkpoint_create(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn checkpoint_list(
     repo_path: String,
@@ -119,6 +124,7 @@ pub async fn checkpoint_list(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn checkpoint_preview_restore(
     repo_path: String,
@@ -133,6 +139,7 @@ pub async fn checkpoint_preview_restore(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn checkpoint_restore(
     repo_path: String,
@@ -150,6 +157,7 @@ pub async fn checkpoint_restore(
 
 /* ── B. Scoped Git Diff, Stage/Unstage/Discard (File & Hunk), Commit, Branch & Push ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_diff_scoped(
     state: State<'_, AppState>,
@@ -157,10 +165,11 @@ pub async fn git_diff_scoped(
     scope: String,
     base_branch: Option<String>,
 ) -> Result<ScopedGitDiffResponse, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     git_diff_scoped_in_dir(Some(data_dir), repo_path, scope, base_branch).await
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_stage_file(repo_path: String, rel_path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || git::stage_file(&repo_path, &rel_path))
@@ -169,6 +178,7 @@ pub async fn git_stage_file(repo_path: String, rel_path: String) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_unstage_file(repo_path: String, rel_path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || git::unstage_file(&repo_path, &rel_path))
@@ -177,6 +187,7 @@ pub async fn git_unstage_file(repo_path: String, rel_path: String) -> Result<(),
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_stage_hunk(repo_path: String, patch_text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || git::stage_hunk(&repo_path, &patch_text))
@@ -185,6 +196,7 @@ pub async fn git_stage_hunk(repo_path: String, patch_text: String) -> Result<(),
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_unstage_hunk(repo_path: String, patch_text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || git::unstage_hunk(&repo_path, &patch_text))
@@ -193,6 +205,7 @@ pub async fn git_unstage_hunk(repo_path: String, patch_text: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_discard_file(
     repo_path: String,
@@ -206,6 +219,7 @@ pub async fn git_discard_file(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_discard_hunk(repo_path: String, patch_text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || git::discard_hunk(&repo_path, &patch_text))
@@ -214,6 +228,7 @@ pub async fn git_discard_hunk(repo_path: String, patch_text: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_commit_staged(
     repo_path: String,
@@ -227,6 +242,7 @@ pub async fn git_commit_staged(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_list_branches(repo_path: String) -> Result<Vec<GitBranchInfo>, String> {
     tokio::task::spawn_blocking(move || git::list_branches(&repo_path))
@@ -235,6 +251,7 @@ pub async fn git_list_branches(repo_path: String) -> Result<Vec<GitBranchInfo>, 
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_checkout_branch(
     repo_path: String,
@@ -248,6 +265,7 @@ pub async fn git_checkout_branch(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_push_current_branch(
     repo_path: String,
@@ -265,6 +283,7 @@ pub async fn git_push_current_branch(
 
 /* ── G. Worktree Rich Status, Merge Back & Prune ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_rich_status(repo_path: String) -> Result<Vec<WorktreeRichStatus>, String> {
     tokio::task::spawn_blocking(move || git::worktree_rich_status(&repo_path))
@@ -273,6 +292,7 @@ pub async fn worktree_rich_status(repo_path: String) -> Result<Vec<WorktreeRichS
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_merge_back(
     state: State<'_, AppState>,
@@ -280,10 +300,11 @@ pub async fn worktree_merge_back(
     branch: String,
     target_branch: Option<String>,
 ) -> Result<WorktreeMergeResult, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     worktree_merge_back_in_dir(Some(data_dir), repo_path, branch, target_branch).await
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_prune(repo_path: String) -> Result<WorktreePruneResult, String> {
     tokio::task::spawn_blocking(move || git::worktree_prune(&repo_path))
@@ -318,6 +339,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop-gui")]
     #[test]
     fn test_tauri_generate_handler_compiles_for_all_git_checkpoint_commands() {
         let _builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![

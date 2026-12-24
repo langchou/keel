@@ -10,7 +10,7 @@ use tauri::State;
 /// 1. List all built-in, directory, local_link, and archive extensions with grant & origin state.
 #[tauri::command]
 pub async fn ext_list(state: State<'_, AppState>) -> Result<Vec<ExtensionDescriptor>, String> {
-    dispatch_extensions::ext_list_cmd(&state.kernel)
+    dispatch_extensions::ext_list_cmd(state.embedded_kernel()?)
         .await
         .map_err(|e| e.to_string())
 }
@@ -21,7 +21,7 @@ pub async fn ext_toggle(
     state: State<'_, AppState>,
     req: ExtToggleRequest,
 ) -> Result<ExtensionDescriptor, String> {
-    dispatch_extensions::ext_toggle_cmd(&state.kernel, req)
+    dispatch_extensions::ext_toggle_cmd(state.embedded_kernel()?, req)
         .await
         .map_err(|e| e.to_string())
 }
@@ -32,7 +32,7 @@ pub async fn ext_link_dev_dir(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<ExtensionDescriptor, String> {
-    dispatch_extensions::ext_link_dev_dir_cmd(&state.kernel, path)
+    dispatch_extensions::ext_link_dev_dir_cmd(state.embedded_kernel()?, path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -43,7 +43,7 @@ pub async fn ext_install_archive(
     state: State<'_, AppState>,
     archive_path: String,
 ) -> Result<ExtensionDescriptor, String> {
-    dispatch_extensions::ext_install_archive_cmd(&state.kernel, archive_path)
+    dispatch_extensions::ext_install_archive_cmd(state.embedded_kernel()?, archive_path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -54,7 +54,7 @@ pub async fn ext_reload(
     state: State<'_, AppState>,
     ext_id: String,
 ) -> Result<ExtReloadResult, String> {
-    dispatch_extensions::ext_reload_cmd(&state.kernel, ext_id)
+    dispatch_extensions::ext_reload_cmd(state.embedded_kernel()?, ext_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -65,7 +65,7 @@ pub async fn ext_remove(
     state: State<'_, AppState>,
     req: ExtRemoveRequest,
 ) -> Result<ExtRemoveResult, String> {
-    dispatch_extensions::ext_remove_cmd(&state.kernel, req)
+    dispatch_extensions::ext_remove_cmd(state.embedded_kernel()?, req)
         .await
         .map_err(|e| e.to_string())
 }
@@ -76,7 +76,7 @@ pub async fn ext_approve_origin(
     state: State<'_, AppState>,
     req: ExtApproveOriginRequest,
 ) -> Result<ExtensionGrantRecord, String> {
-    dispatch_extensions::ext_approve_origin_cmd(&state.kernel, req)
+    dispatch_extensions::ext_approve_origin_cmd(state.embedded_kernel()?, req)
         .await
         .map_err(|e| e.to_string())
 }
@@ -87,7 +87,7 @@ pub async fn ext_read_bundle(
     state: State<'_, AppState>,
     req: ExtReadBundleRequest,
 ) -> Result<ExtBundlePayload, String> {
-    dispatch_extensions::ext_read_bundle_cmd(&state.kernel, req)
+    dispatch_extensions::ext_read_bundle_cmd(state.embedded_kernel()?, req)
         .await
         .map_err(|e| e.to_string())
 }
@@ -100,5 +100,5 @@ pub async fn ext_host_call(
     req: ExtHostCallRequest,
 ) -> Result<ExtHostCallResponse, String> {
     let _ = app;
-    Ok(dispatch_extensions::ext_host_call_cmd(&state.kernel, req).await)
+    Ok(dispatch_extensions::ext_host_call_cmd(state.embedded_kernel()?, req).await)
 }

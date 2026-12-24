@@ -1,7 +1,7 @@
 {
   "name": "keel",
   "private": true,
-  "version": "0.4.28",
+  "version": "0.4.29",
   "description": "Keel — Lightweight Cross-Platform Personal ADE (Tauri v2 + Rust Microkernel + ACP + React 19)",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {

@@ -1,7 +1,10 @@
 import type {
   DesktopNotificationResult,
   DesktopNotifyStatus,
+  HostDaemonStatus,
 } from '../../types/ipc.ts';
+
+export type { HostDaemonStatus };
 
 export type TransportUnlistenFn = () => void;
 
@@ -48,6 +51,23 @@ export interface ReplayGapEvent {
   oldestAvailableSeq?: number;
   latestSeq?: number;
   reason?: string;
+}
+
+export interface DaemonRuntimeSnapshot {
+  initialized: boolean;
+  initializing: boolean;
+  mode: 'daemon' | 'embedded';
+  activeTransportKind: TransportKind;
+  connectionState: TransportConnectionState;
+  reconnecting: boolean;
+  draining: boolean;
+  pendingUpgradeVersion: string | null;
+  activeTurns: number;
+  activePtys: number;
+  daemonStatus: HostDaemonStatus | null;
+  lastError: string | null;
+  lastSwitchAt: number | null;
+  generation: number;
 }
 
 export interface KeelTransport {

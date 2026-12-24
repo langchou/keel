@@ -457,6 +457,8 @@ export interface AppSettings {
   updateIncludePrerelease?: boolean;
   pushWebhookUrl?: string | null;
   queueFollowUpsWhileBusy?: boolean;
+  /** Phase 2 escape hatch: fall back to single-process embedded kernel on next restart (default false). */
+  embeddedKernelFallback?: boolean;
 }
 
 export interface EngineInfo {
@@ -3206,4 +3208,23 @@ export interface AcpLiveTurnSnapshot {
   totalToolCalls: number;
   recentToolEvents: AcpLiveTurnToolEvent[];
   planEntries: AcpPlanEntry[];
+}
+
+/* ── Phase 2 `keeld` Daemon Supervision Contract (Frozen with M2-A) ── */
+
+export interface HostDaemonStatus {
+  mode: 'daemon' | 'embedded';
+  running: boolean;
+  pid?: number | null;
+  version: string;
+  protocolVersion: number;
+  httpBaseUrl?: string | null;
+  wsUrl?: string | null;
+  authToken?: string | null;
+  draining: boolean;
+  pendingUpgradeVersion?: string | null;
+  activeTurns: number;
+  activePtys: number;
+  latestSeq: number;
+  socketPath?: string | null;
 }

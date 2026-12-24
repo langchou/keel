@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -624,34 +626,37 @@ pub fn evaluate_permission_rule(
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_permission_rules(
     state: State<'_, AppState>,
     repo_id: Option<String>,
 ) -> Result<Vec<PermissionRule>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_permission_rules_in_dir(&data_dir, repo_id.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn upsert_permission_rule(
     state: State<'_, AppState>,
     req: UpsertPermissionRuleRequest,
 ) -> Result<PermissionRule, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || upsert_permission_rule_in_dir(&data_dir, req))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn delete_permission_rule(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || delete_permission_rule_in_dir(&data_dir, &id))
         .await
         .map_err(|e| e.to_string())?
@@ -1691,12 +1696,13 @@ pub(crate) fn default_external_mcp_config_paths() -> Vec<PathBuf> {
     ]
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_external_mcp_servers(
     state: State<'_, AppState>,
     bot_id: Option<String>,
 ) -> Result<Vec<ExternalMcpServerRecord>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         list_external_mcp_servers_in_dir(&data_dir, bot_id.as_deref())
     })
@@ -1704,42 +1710,46 @@ pub async fn list_external_mcp_servers(
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn upsert_external_mcp_server(
     state: State<'_, AppState>,
     req: UpsertExternalMcpServerRequest,
 ) -> Result<ExternalMcpServerRecord, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || upsert_external_mcp_server_in_dir(&data_dir, req))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn delete_external_mcp_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || delete_external_mcp_server_in_dir(&data_dir, &id))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn probe_external_mcp_server(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ExternalMcpProbeResult, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     probe_external_mcp_server_in_dir(&data_dir, &id).await
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn import_external_mcp_configs(
     state: State<'_, AppState>,
 ) -> Result<ExternalMcpImportResult, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         let paths = default_external_mcp_config_paths();
         import_external_mcp_configs_from_paths(&data_dir, &paths)
@@ -2185,22 +2195,24 @@ pub fn update_extended_settings_in_dir(
     Ok(next)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn get_extended_settings(
     state: State<'_, AppState>,
 ) -> Result<ExtendedAppSettings, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || load_extended_settings(&data_dir))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn update_extended_settings(
     state: State<'_, AppState>,
     settings: Value,
 ) -> Result<ExtendedAppSettings, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || update_extended_settings_in_dir(&data_dir, settings))
         .await
         .map_err(|e| e.to_string())?

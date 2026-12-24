@@ -44,6 +44,8 @@ use tokio::sync::{watch, Mutex, RwLock};
 struct McpInjectionConfig {
     url: Option<String>,
     bridge_binary: Option<String>,
+    auth_token: Option<String>,
+    data_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -541,6 +543,18 @@ impl AcpRouter {
     /// Synchronously configure the embedded Orchestrator MCP Hub URL and bridge binary path
     /// injected into every spawned ACP session's `session/new` `mcpServers`.
     pub fn set_mcp_hub_url(&self, url: String, bridge_bin: Option<String>) {
+        self.set_mcp_hub_daemon_config(url, bridge_bin, None, None);
+    }
+
+    /// Configure the Orchestrator MCP Hub endpoint along with `keeld`'s `0600` Bearer token
+    /// (for native HTTP MCP authentication) and `data_dir` (for `keel-mcp-bridge` UDS discovery).
+    pub fn set_mcp_hub_daemon_config(
+        &self,
+        url: String,
+        bridge_bin: Option<String>,
+        auth_token: Option<String>,
+        data_dir: Option<String>,
+    ) {
         self.mcp_tx.send_replace(McpInjectionConfig {
             url: if url.trim().is_empty() {
                 None
@@ -548,6 +562,8 @@ impl AcpRouter {
                 Some(url)
             },
             bridge_binary: bridge_bin.filter(|s| !s.trim().is_empty()),
+            auth_token: auth_token.filter(|s| !s.trim().is_empty()),
+            data_dir: data_dir.filter(|s| !s.trim().is_empty()),
         });
     }
 
@@ -561,6 +577,215 @@ impl AcpRouter {
             }
         }
         active
+    }
+
+    /// Count live ACP sessions currently executing an active turn.
+    pub async fn active_turn_count(&self) -> usize {
+        let sessions = self.sessions.read().await;
+        let mut busy = 0usize;
+        for session in sessions.values() {
+            if session.client.is_closed() {
+                continue;
+            }
+            if session.client.is_busy()
+                || session.client.active_turn_id().await.is_some()
+                || session.info.read().await.status == "busy"
+            {
+                busy += 1;
+            }
+        }
+        busy
+    }
+
+    /// Reap idle non-`agy` ACP sessions whose idle duration meets or exceeds `idle_ttl`.
+    ///
+    /// Exemptions:
+    /// - `EngineId::Agy` sessions (managed by the dedicated multiplexed warm daemon pool).
+    /// - Any session with an active turn (`is_busy`, `active_turn_id`, `in_flight_steers`, or `status == "busy"`).
+    /// - Any session (or thread) with a pending permission/approval in `pending_permissions`
+    ///   or `PendingApprovalsRegistry`.
+    pub async fn reap_idle_non_agy_sessions(
+        &self,
+        idle_ttl: Duration,
+        pending_approvals: Option<&crate::control_plane::PendingApprovalsRegistry>,
+    ) -> Vec<String> {
+        let mut exempt_sessions: HashSet<String> = HashSet::new();
+        let mut exempt_threads: HashSet<String> = HashSet::new();
+        {
+            let perms = self.pending_permissions.read().await;
+            for p in perms.values() {
+                exempt_sessions.insert(p.session_id.clone());
+            }
+        }
+        if let Some(reg) = pending_approvals {
+            for ev in reg.list(None) {
+                exempt_sessions.insert(ev.session_id);
+                exempt_threads.insert(ev.thread_id);
+            }
+        }
+
+        // Snapshot candidates without holding the `sessions` write lock across async calls.
+        let snapshot: Vec<(String, Arc<ManagedSession>)> = {
+            let sessions = self.sessions.read().await;
+            sessions
+                .iter()
+                .map(|(sid, m)| (sid.clone(), m.clone()))
+                .collect()
+        };
+
+        let mut candidate_ids: Vec<(String, bool)> = Vec::new();
+        for (sid, managed) in snapshot {
+            if managed.client.is_closed() {
+                candidate_ids.push((sid, true));
+                continue;
+            }
+            if managed.client.engine == EngineId::Agy {
+                continue;
+            }
+            if managed.client.is_busy()
+                || managed.client.in_flight_steer_count() > 0
+                || managed.client.active_turn_id().await.is_some()
+            {
+                continue;
+            }
+            if exempt_sessions.contains(&sid) || exempt_threads.contains(&managed.thread_id) {
+                continue;
+            }
+            let info_busy = managed.info.read().await.status == "busy";
+            if info_busy {
+                continue;
+            }
+            if managed.client.idle_duration() >= idle_ttl {
+                candidate_ids.push((sid, false));
+            }
+        }
+
+        if candidate_ids.is_empty() {
+            return Vec::new();
+        }
+
+        // Re-check under the `sessions` write lock before removing so a turn or pending approval
+        // that just arrived between snapshot and removal is NEVER reaped (zero TOCTOU race).
+        let mut removed: Vec<(String, Arc<ManagedSession>, bool)> = Vec::new();
+        {
+            let mut sessions = self.sessions.write().await;
+            let live_perm_sessions: Option<HashSet<String>> = self
+                .pending_permissions
+                .try_read()
+                .ok()
+                .map(|perms| perms.values().map(|p| p.session_id.clone()).collect());
+            let mut live_reg_sessions: HashSet<String> = HashSet::new();
+            let mut live_reg_threads: HashSet<String> = HashSet::new();
+            if let Some(reg) = pending_approvals {
+                for ev in reg.list(None) {
+                    live_reg_sessions.insert(ev.session_id);
+                    live_reg_threads.insert(ev.thread_id);
+                }
+            }
+            for (sid, already_closed) in candidate_ids {
+                let should_remove = match sessions.get(&sid) {
+                    Some(m) => {
+                        if already_closed || m.client.is_closed() {
+                            true
+                        } else {
+                            let info_busy = m
+                                .info
+                                .try_read()
+                                .map(|i| i.status == "busy")
+                                .unwrap_or(true);
+                            let has_live_perm = match &live_perm_sessions {
+                                Some(set) => set.contains(&sid),
+                                // Fail-safe: if pending_permissions is write-locked, skip reaping.
+                                None => true,
+                            };
+                            let has_live_reg_approval = live_reg_sessions.contains(&sid)
+                                || live_reg_threads.contains(&m.thread_id);
+                            m.client.engine != EngineId::Agy
+                                && !m.client.is_busy()
+                                && !m.client.has_active_turn_id_nonblocking()
+                                && m.client.in_flight_steer_count() == 0
+                                && !info_busy
+                                && !has_live_perm
+                                && !has_live_reg_approval
+                                && m.client.idle_duration() >= idle_ttl
+                        }
+                    }
+                    None => false,
+                };
+                if should_remove {
+                    if let Some(m) = sessions.remove(&sid) {
+                        removed.push((sid, m, already_closed));
+                    }
+                }
+            }
+        }
+
+        if removed.is_empty() {
+            return Vec::new();
+        }
+
+        {
+            let mut pending = self.pending_session_configs.write().await;
+            for (sid, _, _) in &removed {
+                pending.remove(sid);
+            }
+        }
+
+        let mut reaped_ids = Vec::new();
+        for (sid, managed, already_closed) in removed {
+            managed.info.write().await.status = "closed".to_string();
+            if !already_closed && !managed.client.is_closed() {
+                let _ = managed.client.close("idle_ttl_reaped").await;
+                let closed_ev = AcpSessionClosedEvent {
+                    session_id: sid.clone(),
+                    thread_id: managed.thread_id.clone(),
+                    engine: managed.client.engine,
+                    reason: "idle_ttl_reaped".to_string(),
+                };
+                if let Ok(payload) = serde_json::to_value(closed_ev) {
+                    self.events.emit_json("acp:session_closed", payload);
+                }
+                tracing::info!(
+                    session_id = %sid,
+                    thread_id = %managed.thread_id,
+                    engine = %managed.client.engine.as_str(),
+                    idle_ttl_secs = idle_ttl.as_secs(),
+                    "Reaped idle non-agy ACP session"
+                );
+                reaped_ids.push(sid);
+            }
+        }
+        reaped_ids
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn register_session_for_reaper_test(
+        &self,
+        session_id: &str,
+        session_key: &str,
+        thread_id: &str,
+        client: Arc<AcpStdioClient>,
+    ) {
+        let info = AcpSessionInfo {
+            session_id: session_id.to_string(),
+            engine: client.engine,
+            thread_id: thread_id.to_string(),
+            cwd: client.cwd.clone(),
+            status: "ready".to_string(),
+            pid: client.pid,
+            acp_session_id: Some(client.acp_session_id.clone()),
+            is_simulated: false,
+        };
+        let managed = Arc::new(ManagedSession {
+            session_key: session_key.to_string(),
+            thread_id: thread_id.to_string(),
+            info: RwLock::new(info),
+            client,
+        });
+        self.sessions
+            .write()
+            .await
+            .insert(session_id.to_string(), managed);
     }
 
     pub async fn probe_engines(&self) -> Vec<EngineInfo> {
@@ -727,8 +952,14 @@ impl AcpRouter {
         mcp_url: Option<&str>,
         pool_key: &str,
     ) -> Result<(Arc<AcpDaemonTransport>, DaemonOpGuard)> {
-        let effective_env = registry::merge_acp_env(env);
+        let mut effective_env = registry::merge_acp_env(env);
         let keel_data_dir = agy_env::resolve_keel_data_dir(settings);
+        if !effective_env.contains_key("KEEL_DATA_DIR") {
+            let dir_str = keel_data_dir.display().to_string();
+            if !dir_str.trim().is_empty() {
+                effective_env.insert("KEEL_DATA_DIR".to_string(), dir_str);
+            }
+        }
         let user_overrode = user_explicitly_overrode_agy_dirs(settings);
         let computed_pool_env = if !user_overrode {
             Some(agy_env::compute_agy_app_data_env(&keel_data_dir, pool_key))
@@ -896,6 +1127,38 @@ impl AcpRouter {
             let mut pending = self.pending_session_configs.write().await;
             for sid in closed_sids {
                 pending.remove(&sid);
+            }
+        }
+    }
+
+    /// Gracefully shut down ALL warm `agy` daemons AND every remaining non-`agy` ACP session
+    /// (used by `keeld` on shutdown so zero child agent processes outlive the daemon).
+    pub async fn shutdown_all_sessions(&self) {
+        self.shutdown_daemons().await;
+        let remaining: Vec<(String, Arc<ManagedSession>)> = {
+            let mut sessions = self.sessions.write().await;
+            sessions.drain().collect()
+        };
+        if remaining.is_empty() {
+            return;
+        }
+        {
+            let mut pending = self.pending_session_configs.write().await;
+            for (sid, _) in &remaining {
+                pending.remove(sid);
+            }
+        }
+        for (_, managed) in remaining {
+            managed.info.write().await.status = "closed".to_string();
+            if !managed.client.is_closed() {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(800),
+                    managed.client.close("daemon_shutdown"),
+                )
+                .await;
+                if !managed.client.is_closed() {
+                    managed.client.transport().force_kill_sync();
+                }
             }
         }
     }
@@ -1390,6 +1653,16 @@ impl AcpRouter {
                 cwd: effective_cwd.clone(),
                 mcp_url: session_mcp_url.clone(),
                 bridge_binary: session_bridge_bin.clone(),
+                mcp_auth_token: if is_toolless_ephemeral {
+                    None
+                } else {
+                    mcp_cfg.auth_token.clone()
+                },
+                mcp_data_dir: if is_toolless_ephemeral {
+                    None
+                } else {
+                    mcp_cfg.data_dir.clone()
+                },
                 resume_acp_session_id: resume_acp_session_id.clone(),
                 handshake_timeout: Duration::from_secs(15),
                 initial_config_overrides: initial_config_overrides.clone(),
@@ -1470,13 +1743,23 @@ impl AcpRouter {
                 initial_config_overrides,
             };
 
-            AcpStdioClient::spawn_and_handshake_with_caches(
+            AcpStdioClient::spawn_and_handshake_with_mcp_context(
                 launch_cfg,
                 initial_mode,
                 sys_prompt_owned,
                 Vec::new(),
                 false,
                 extra_mcp_servers,
+                if is_toolless_ephemeral {
+                    None
+                } else {
+                    mcp_cfg.auth_token.clone()
+                },
+                if is_toolless_ephemeral {
+                    None
+                } else {
+                    mcp_cfg.data_dir.clone()
+                },
                 self.store.clone(),
                 self.events.clone(),
                 self.pending_permissions.clone(),
@@ -4540,6 +4823,9 @@ impl AcpRouter {
                 if info.status == "closed" || managed.client.is_closed() {
                     dead.push(sid.clone());
                 } else if candidate.is_none() {
+                    // Refresh monotonic idle timestamp while holding `sessions.read()` so a
+                    // concurrent idle reaper pass cannot evict the session before the turn starts.
+                    managed.client.touch_activity();
                     candidate = Some((sid.clone(), managed.clone()));
                 }
             }
@@ -4989,13 +5275,15 @@ impl AcpRouter {
         let prefer_http_mcp = engine == EngineId::Agy;
         let extra_mcp_servers = load_enabled_external_mcp_servers(&self.store);
         let forked_client = match transport
-            .fork_session(
+            .fork_session_with_mcp_context(
                 &source_acp_sid,
                 new_session_id.clone(),
                 dst_tid.to_string(),
                 cwd.clone(),
                 mcp_cfg.url.as_deref(),
                 mcp_cfg.bridge_binary.as_deref(),
+                mcp_cfg.auth_token.as_deref(),
+                mcp_cfg.data_dir.as_deref(),
                 prefer_http_mcp,
                 &extra_mcp_servers,
                 Duration::from_secs(15),
@@ -5023,13 +5311,15 @@ impl AcpRouter {
                     )
                     .await?;
                 fresh
-                    .fork_session(
+                    .fork_session_with_mcp_context(
                         &source_acp_sid,
                         new_session_id.clone(),
                         dst_tid.to_string(),
                         cwd.clone(),
                         mcp_cfg.url.as_deref(),
                         mcp_cfg.bridge_binary.as_deref(),
+                        mcp_cfg.auth_token.as_deref(),
+                        mcp_cfg.data_dir.as_deref(),
                         prefer_http_mcp,
                         &extra_mcp_servers,
                         Duration::from_secs(15),
@@ -5301,6 +5591,8 @@ impl AcpRouter {
                 cwd: cwd.to_string(),
                 mcp_url: None,
                 bridge_binary: None,
+                mcp_auth_token: None,
+                mcp_data_dir: None,
                 resume_acp_session_id: None,
                 handshake_timeout: Duration::from_secs(8),
                 initial_config_overrides: Vec::new(),

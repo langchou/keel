@@ -1,4 +1,5 @@
 use crate::acp::AcpRouter;
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::store::Store;
 use crate::traits::{EventSink, StoreApi};
@@ -2686,6 +2687,7 @@ fn count_scheduled_local_bots(store: &Store) -> usize {
 
 enum SchedulerTaskHandle {
     Tokio(tokio::task::JoinHandle<()>),
+    #[cfg(feature = "desktop-gui")]
     Tauri(tauri::async_runtime::JoinHandle<()>),
 }
 
@@ -2693,6 +2695,7 @@ impl SchedulerTaskHandle {
     fn abort(&self) {
         match self {
             Self::Tokio(h) => h.abort(),
+            #[cfg(feature = "desktop-gui")]
             Self::Tauri(h) => h.abort(),
         }
     }
@@ -2829,14 +2832,25 @@ impl DesktopBotScheduler {
         };
 
         let handle = if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
-            SchedulerTaskHandle::Tokio(rt_handle.spawn(fut))
+            Some(SchedulerTaskHandle::Tokio(rt_handle.spawn(fut)))
         } else {
-            // Works cleanly when invoked from Tauri `.setup(|app| ...)` outside an async block.
-            SchedulerTaskHandle::Tauri(tauri::async_runtime::spawn(fut))
+            #[cfg(feature = "desktop-gui")]
+            {
+                // Works cleanly when invoked from Tauri `.setup(|app| ...)` outside an async block.
+                Some(SchedulerTaskHandle::Tauri(tauri::async_runtime::spawn(fut)))
+            }
+            #[cfg(not(feature = "desktop-gui"))]
+            {
+                tracing::warn!("DesktopBotScheduler::start called outside Tokio runtime in headless build");
+                self.running.store(false, Ordering::SeqCst);
+                None
+            }
         };
 
-        if let Ok(mut guard) = self.task_handle.lock() {
-            *guard = Some(handle);
+        if let Some(handle) = handle {
+            if let Ok(mut guard) = self.task_handle.lock() {
+                *guard = Some(handle);
+            }
         }
     }
 
@@ -3229,32 +3243,38 @@ pub(crate) async fn save_bot_disk_profile_for_store(
     Ok(res)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn bot_scheduler_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<BotSchedulerStatus, String> {
-    Ok(crate::control_plane::dispatch_mcp_bots::bot_scheduler_status_cmd(&state.kernel))
+    let kernel = state.embedded_kernel()?;
+    Ok(crate::control_plane::dispatch_mcp_bots::bot_scheduler_status_cmd(kernel))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_bot_runs(
     state: tauri::State<'_, AppState>,
     bot_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<BotRunRecord>, String> {
-    crate::control_plane::dispatch_mcp_bots::list_bot_runs_cmd(&state.kernel, bot_id, limit)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_mcp_bots::list_bot_runs_cmd(kernel, bot_id, limit)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn execute_shared_bot_live(
     state: tauri::State<'_, AppState>,
     bot_id: String,
     prompt: Option<String>,
 ) -> Result<BotRunRecord, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_mcp_bots::execute_shared_bot_live_cmd(
-        &state.kernel,
+        kernel,
         &bot_id,
         prompt,
     )
@@ -3262,14 +3282,16 @@ pub async fn execute_shared_bot_live(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn read_bot_disk_profile(
     state: tauri::State<'_, AppState>,
     bot_id: String,
     handle: Option<String>,
 ) -> Result<BotDiskProfile, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_mcp_bots::read_bot_disk_profile_cmd(
-        &state.kernel,
+        kernel,
         bot_id,
         handle,
     )
@@ -3277,6 +3299,7 @@ pub async fn read_bot_disk_profile(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn save_bot_disk_profile(
@@ -3289,8 +3312,9 @@ pub async fn save_bot_disk_profile(
     config_json: Option<String>,
     reset_circuit: Option<bool>,
 ) -> Result<BotDiskProfile, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_mcp_bots::save_bot_disk_profile_cmd(
-        &state.kernel,
+        kernel,
         bot_id,
         handle,
         soul_md,

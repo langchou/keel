@@ -3,32 +3,47 @@ pub mod acp;
 pub mod bot_scheduler;
 pub mod commands;
 pub mod control_plane;
+pub mod daemon;
 pub mod diagnostics;
 pub mod extensions;
+#[cfg(feature = "desktop-gui")]
+pub mod host_shell;
 pub mod mcp_hub;
 pub mod remote;
 pub mod security;
 pub mod starter_prompts;
+#[cfg(feature = "desktop-gui")]
 pub mod state;
 pub mod store;
 pub mod traits;
+#[cfg(feature = "desktop-gui")]
 pub mod tray_menu;
 pub mod tray_notify;
 pub mod types;
 pub mod updater;
 pub mod workspace;
 
+#[cfg(feature = "desktop-gui")]
 use crate::diagnostics::{LogRingBuffer, RingBufferLayer};
+#[cfg(feature = "desktop-gui")]
 use crate::remote::KernelServices;
+#[cfg(feature = "desktop-gui")]
 use crate::state::{AppState, TauriEventSink};
-use crate::traits::{EventSink, StoreApi};
+#[cfg(feature = "desktop-gui")]
+use crate::traits::EventSink;
+#[cfg(feature = "desktop-gui")]
 use std::sync::Arc;
+#[cfg(feature = "desktop-gui")]
 use tauri::Manager;
+#[cfg(feature = "desktop-gui")]
 use tracing_subscriber::layer::SubscriberExt;
+#[cfg(feature = "desktop-gui")]
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[cfg(feature = "desktop-gui")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    crate::daemon::ensure_rustls_provider();
     let logs = Arc::new(LogRingBuffer::default_capacity());
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "keel_lib=info".into());
@@ -41,112 +56,65 @@ pub fn run() {
     let events = Arc::new(TauriEventSink::new());
     let local_sink: Arc<dyn EventSink> = events.clone();
 
-    let kernel = KernelServices::open_default(logs.clone(), Some(local_sink))
-        .expect("failed to initialize Keel kernel");
-    let remote_manager = kernel.remote_manager.clone();
-    let account = kernel.account.clone();
-    let p2p_server = kernel.p2p_server.clone();
+    let data_dir = store::migration::resolve_default_data_dir()
+        .expect("failed to resolve Keel data directory");
+    let use_embedded = daemon::should_use_embedded_kernel(&data_dir);
+
+    let (app_state, embedded_kernel_bg) = if use_embedded {
+        let kernel = KernelServices::open_default(logs.clone(), Some(local_sink.clone()))
+            .expect("failed to initialize Keel embedded kernel");
+        let supervisor = host_shell::daemon_supervisor::DaemonSupervisor::new_embedded(
+            kernel.store.data_dir().to_path_buf(),
+            kernel.clone(),
+            local_sink,
+        );
+        let state = AppState {
+            data_dir: kernel.store.data_dir().to_path_buf(),
+            events: events.clone(),
+            logs: kernel.logs.clone(),
+            self_debug: kernel.self_debug.clone(),
+            daemon_supervisor: supervisor,
+            embedded_kernel: Some(kernel.clone()),
+        };
+        (state, Some(kernel))
+    } else {
+        let self_debug = Arc::new(
+            diagnostics::SelfDebugManager::new(local_sink.clone())
+                .with_host_data_dir(data_dir.clone()),
+        );
+        let supervisor = host_shell::daemon_supervisor::DaemonSupervisor::new_daemon(
+            data_dir.clone(),
+            local_sink,
+        );
+        let state = AppState {
+            data_dir: data_dir.clone(),
+            events: events.clone(),
+            logs: logs.clone(),
+            self_debug,
+            daemon_supervisor: supervisor,
+            embedded_kernel: None,
+        };
+        (state, None)
+    };
 
     let instance_label = diagnostics::instance_label();
     tracing::info!(
-        "Keel kernel initialized (pid={}, instance={}, data_dir={})",
+        "Keel desktop host initialized (pid={}, mode={}, instance={}, data_dir={})",
         std::process::id(),
+        if use_embedded { "embedded" } else { "daemon" },
         instance_label.as_deref().unwrap_or("primary"),
-        kernel.store.data_dir().display()
+        app_state.data_dir.display()
     );
-
-    let kernel_bg = kernel.clone();
-    let account_bg = account.clone();
-
-    let app_state = AppState {
-        data_dir: kernel.store.data_dir().to_path_buf(),
-        store: kernel.store.clone(),
-        workspace: kernel.workspace.clone(),
-        extensions: kernel.extensions.clone(),
-        acp: kernel.acp.clone(),
-        queue: kernel.queue.clone(),
-        mcp_hub: kernel.mcp_hub.clone(),
-        event_bus: kernel.event_bus.clone(),
-        logs: kernel.logs.clone(),
-        self_debug: kernel.self_debug.clone(),
-        mesh_runtime: kernel.mesh_runtime.clone(),
-        kernel,
-        events,
-        p2p_server,
-        remote_manager,
-        account,
-    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .manage(app_state)
         .setup(move |app| {
-            // Create the main window with platform-native defaults & rounded corners:
-            // - macOS: decorations(true) + Overlay title bar + hiddenTitle + centered native traffic lights + native R-corners/shadow
-            // - Windows: decorations(false) + shadow(true) preserves Win11 DWM rounded corners with integrated top-right controls
-            // - Linux: decorations(true) preserves native WM rounded corners and window controls
+            host_shell::window_lifecycle::ensure_or_create_main_window(app.handle())
+                .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+
             let state = app.state::<AppState>();
-            let initial_theme = state
-                .store
-                .get_settings()
-                .map(|s| s.theme)
-                .unwrap_or(types::ThemeId::Geist);
-            let (native_theme, initial_bg) = match initial_theme {
-                types::ThemeId::Linear => (
-                    tauri::Theme::Dark,
-                    tauri::window::Color(0x0B, 0x0C, 0x0E, 0xFF),
-                ),
-                types::ThemeId::Vesper => (
-                    tauri::Theme::Dark,
-                    tauri::window::Color(0x0A, 0x0A, 0x0A, 0xFF),
-                ),
-                types::ThemeId::Flexoki => (
-                    tauri::Theme::Dark,
-                    tauri::window::Color(0x10, 0x0F, 0x0F, 0xFF),
-                ),
-                types::ThemeId::Geist => (
-                    tauri::Theme::Light,
-                    tauri::window::Color(0xF3, 0xF3, 0xF5, 0xFF),
-                ),
-            };
-
-            let window_title = diagnostics::window_title();
-            let mut win_builder = tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title(&window_title)
-            .inner_size(1440.0, 900.0)
-            .min_inner_size(960.0, 640.0)
-            .resizable(true)
-            .shadow(true)
-            .theme(Some(native_theme))
-            .background_color(initial_bg);
-
-            #[cfg(target_os = "macos")]
-            {
-                win_builder = win_builder
-                    .decorations(true)
-                    .title_bar_style(tauri::TitleBarStyle::Overlay)
-                    .hidden_title(true)
-                    .traffic_light_position(tauri::LogicalPosition::new(14.0, 22.0))
-                    .accept_first_mouse(true);
-            }
-
-            #[cfg(target_os = "windows")]
-            {
-                win_builder = win_builder.decorations(false);
-            }
-
-            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-            {
-                win_builder = win_builder.decorations(true);
-            }
-
-            win_builder.build()?;
-
             state.events.bind(app.handle().clone());
             if let Err(err) = tray_menu::setup_system_tray(app.handle()) {
                 tracing::debug!("System tray setup skipped (non-fatal): {err}");
@@ -158,55 +126,93 @@ pub fn run() {
                 }
             }
 
-            tauri::async_runtime::spawn(async move {
+            if let Some(kernel_bg) = embedded_kernel_bg {
+                let account_bg = kernel_bg.account.clone();
                 tauri::async_runtime::spawn(async move {
-                    account_bg.refresh_on_startup().await;
-                });
-                kernel_bg.start_blind_push_observer(None);
-                match kernel_bg.start_mcp_hub().await {
-                    Ok(info) => {
-                        tracing::info!(
-                            "Keel Orchestrator MCP Hub listening at {} ({} tools)",
-                            info.url,
-                            info.tools.len()
-                        );
-                    }
-                    Err(err) => {
-                        tracing::warn!("Failed to start embedded Orchestrator MCP Hub: {err}");
-                    }
-                }
-                let acp_prewarm = kernel_bg.acp.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = tokio::task::spawn_blocking(crate::acp::registry::prewarm_shell_env)
-                        .await;
-                    acp_prewarm.prewarm_default_engine().await;
-                });
-                bot_scheduler::start_desktop_bot_scheduler(
-                    kernel_bg.store.clone(),
-                    kernel_bg.acp.clone(),
-                    kernel_bg.event_bus.clone(),
-                );
-                if kernel_bg.mesh_runtime.has_persisted_live_state() {
-                    match kernel_bg.mesh_runtime.ensure_live_mesh_node().await {
-                        Ok(node) => {
+                    tauri::async_runtime::spawn(async move {
+                        account_bg.refresh_on_startup().await;
+                    });
+                    kernel_bg.start_blind_push_observer(None);
+                    match kernel_bg.start_mcp_hub().await {
+                        Ok(info) => {
                             tracing::info!(
-                                node_id = %node.node_id().short_id(),
-                                mesh_id = %node.mesh_id().short_fingerprint(),
-                                "Keel Connect live MeshNode restored from persisted state"
+                                "Keel Orchestrator MCP Hub listening at {} ({} tools)",
+                                info.url,
+                                info.tools.len()
                             );
                         }
                         Err(err) => {
                             tracing::warn!(
-                                "Failed to restore persisted Keel Connect live MeshNode: {err}"
+                                "Failed to start embedded Orchestrator MCP Hub: {err}"
                             );
                         }
                     }
-                }
-            });
+                    let acp_prewarm = kernel_bg.acp.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ =
+                            tokio::task::spawn_blocking(crate::acp::registry::prewarm_shell_env)
+                                .await;
+                        acp_prewarm.prewarm_default_engine().await;
+                    });
+                    bot_scheduler::start_desktop_bot_scheduler(
+                        kernel_bg.store.clone(),
+                        kernel_bg.acp.clone(),
+                        kernel_bg.event_bus.clone(),
+                    );
+                    if kernel_bg.mesh_runtime.has_persisted_live_state() {
+                        match kernel_bg.mesh_runtime.ensure_live_mesh_node().await {
+                            Ok(node) => {
+                                tracing::info!(
+                                    node_id = %node.node_id().short_id(),
+                                    mesh_id = %node.mesh_id().short_fingerprint(),
+                                    "Keel Connect live MeshNode restored from persisted state"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Failed to restore persisted Keel Connect live MeshNode: {err}"
+                                );
+                            }
+                        }
+                    }
+                });
+            } else {
+                // Default Phase 2 detached `keeld` mode: ensure external daemon is live
+                // (or coordinate DrainMode upgrade) and keep tray synced when WebView closes.
+                let supervisor = state.daemon_supervisor.clone();
+                let app_for_tray = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    match supervisor.ensure_daemon().await {
+                        Ok(status) => {
+                            tracing::info!(
+                                pid = status.pid,
+                                version = %status.version,
+                                draining = status.draining,
+                                http = ?status.http_base_url,
+                                "Keel desktop host connected to detached keeld daemon"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                "Keel desktop host failed to ensure keeld daemon on startup: {err:#}"
+                            );
+                        }
+                    }
+                    host_shell::daemon_supervisor::spawn_background_tray_daemon_sync(
+                        app_for_tray,
+                        supervisor,
+                    );
+                });
+            }
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // Phase 2 Thin-Host Daemon Supervision (4 commands within <=26 HOST_ONLY_COMMANDS)
+            host_shell::host_daemon_status,
+            host_shell::host_daemon_ensure,
+            host_shell::host_daemon_drain_restart,
+            host_shell::host_daemon_stop,
             // Store, Memory, Agents, Extensions, Workspace, Git & Lazy PTY
             commands::store_workspace::bootstrap_state,
             commands::store_workspace::get_settings,
@@ -521,15 +527,34 @@ pub fn run() {
         .expect("error while building Keel Tauri application")
         .run(|app_handle, event| {
             match event {
-                tauri::RunEvent::Exit => {
-                    if let Some(state) = app_handle.try_state::<AppState>() {
-                        state.acp.shutdown_daemons_sync();
-                        state.mesh_runtime.shutdown_all_ssh_tunnels_sync();
-                        state.account.shutdown_sync();
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    host_shell::window_lifecycle::handle_exit_requested(&api, code);
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } => {
+                    if !has_visible_windows {
+                        let _ = host_shell::window_lifecycle::ensure_or_create_main_window(
+                            app_handle,
+                        );
                     }
-                    bot_scheduler::stop_desktop_bot_scheduler();
+                }
+                tauri::RunEvent::Exit => {
+                    // Only tear down in-process kernel resources when running in embedded escape-hatch
+                    // mode. In default Phase 2 daemon mode, detached `keeld` MUST survive GUI exits
+                    // and `updater_relaunch` untouched unless explicitly stopped via tray full quit.
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        if let Some(ref kernel) = state.embedded_kernel {
+                            kernel.acp.shutdown_daemons_sync();
+                            kernel.mesh_runtime.shutdown_all_ssh_tunnels_sync();
+                            kernel.account.shutdown_sync();
+                            bot_scheduler::stop_desktop_bot_scheduler();
+                            workspace::watcher::stop_all_workspace_watchers();
+                        }
+                    }
                     tray_notify::release_global_keep_awake();
-                    workspace::watcher::stop_all_workspace_watchers();
                 }
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 tauri::RunEvent::Opened { urls } => {

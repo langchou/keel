@@ -3,8 +3,10 @@ use anyhow::Context;
 use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop-gui")]
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+#[cfg(feature = "desktop-gui")]
 use tauri::Manager;
 
 /// Maximum characters preserved in OS notification title / subtitle fields.
@@ -98,7 +100,7 @@ impl MacOsNotificationAuthStatus {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "desktop-gui"))]
 mod macos_un_ffi {
     use super::MacOsNotificationAuthStatus;
     use std::ffi::{c_char, CStr, CString};
@@ -213,20 +215,41 @@ mod macos_un_ffi {
 /// with a valid `CFBundleIdentifier` (safe for `UNUserNotificationCenter`).
 #[cfg(target_os = "macos")]
 pub fn macos_is_app_bundled() -> bool {
-    macos_un_ffi::is_bundled()
+    #[cfg(feature = "desktop-gui")]
+    {
+        macos_un_ffi::is_bundled()
+    }
+    #[cfg(not(feature = "desktop-gui"))]
+    {
+        false
+    }
 }
 
 /// Returns the `CFBundleIdentifier` (e.g. `"dev.keel.ade"`) when running inside a macOS `.app` bundle.
 #[cfg(target_os = "macos")]
 pub fn macos_bundle_identifier() -> Option<String> {
-    macos_un_ffi::bundle_id()
+    #[cfg(feature = "desktop-gui")]
+    {
+        macos_un_ffi::bundle_id()
+    }
+    #[cfg(not(feature = "desktop-gui"))]
+    {
+        None
+    }
 }
 
 /// Queries the real macOS `UNUserNotificationCenter` authorization status safely.
 /// Always returns `MacOsNotificationAuthStatus::Unbundled` when running outside a `.app` bundle.
 #[cfg(target_os = "macos")]
 pub fn macos_get_notification_auth_status() -> MacOsNotificationAuthStatus {
-    macos_un_ffi::get_auth_status()
+    #[cfg(feature = "desktop-gui")]
+    {
+        macos_un_ffi::get_auth_status()
+    }
+    #[cfg(not(feature = "desktop-gui"))]
+    {
+        MacOsNotificationAuthStatus::Unbundled
+    }
 }
 
 /// Requests macOS native notification authorization (`Alert | Sound | Badge`) via
@@ -234,7 +257,14 @@ pub fn macos_get_notification_auth_status() -> MacOsNotificationAuthStatus {
 /// Safely returns `(Unbundled, None)` when running outside a `.app` bundle.
 #[cfg(target_os = "macos")]
 pub fn macos_request_notification_authorization() -> (MacOsNotificationAuthStatus, Option<String>) {
-    macos_un_ffi::request_auth(12_000)
+    #[cfg(feature = "desktop-gui")]
+    {
+        macos_un_ffi::request_auth(12_000)
+    }
+    #[cfg(not(feature = "desktop-gui"))]
+    {
+        (MacOsNotificationAuthStatus::Unbundled, None)
+    }
 }
 
 /* ── 1. Sanitization & Cross-Platform Script / Arg Builders ── */
@@ -467,6 +497,7 @@ pub fn send_os_notification(
     {
         use std::process::{Command, Stdio};
 
+        #[cfg(feature = "desktop-gui")]
         if macos_is_app_bundled() {
             let safe_title = {
                 let t = sanitize_notification_text(title, MAX_NOTIFICATION_TITLE_CHARS);
@@ -699,6 +730,7 @@ pub fn format_window_badge_title(base_title: &str, count: u32) -> String {
 
 /// Updates the native macOS Dock badge (or Linux taskbar badge / Windows title fallback)
 /// on the `"main"` webview window cleanly in Tauri v2.
+#[cfg(feature = "desktop-gui")]
 pub fn set_macos_dock_badge(app: &tauri::AppHandle, count: u32) -> Result<()> {
     LAST_BADGE_COUNT.store(count, Ordering::SeqCst);
 
@@ -945,18 +977,23 @@ impl Drop for KeepAwakeGuard {
 /* ── 5. Process-Wide State & Tauri Commands ── */
 
 static GLOBAL_KEEP_AWAKE: OnceLock<Mutex<KeepAwakeGuard>> = OnceLock::new();
+#[cfg(feature = "desktop-gui")]
 static LAST_BADGE_COUNT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "desktop-gui")]
 static NOTIFICATIONS_SENT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "desktop-gui")]
 static LAST_NOTIFICATION_AT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn global_keep_awake() -> &'static Mutex<KeepAwakeGuard> {
     GLOBAL_KEEP_AWAKE.get_or_init(|| Mutex::new(KeepAwakeGuard::new()))
 }
 
+#[cfg(feature = "desktop-gui")]
 fn last_notification_at_slot() -> &'static Mutex<Option<String>> {
     LAST_NOTIFICATION_AT.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(feature = "desktop-gui")]
 fn build_notify_status(main_window_focused: Option<bool>) -> DesktopNotifyStatus {
     let backend = current_notification_backend();
     let notifications_supported = !matches!(backend, "none" | "noop");
@@ -1004,6 +1041,7 @@ fn build_notify_status(main_window_focused: Option<bool>) -> DesktopNotifyStatus
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 fn is_main_window_focused(app: &tauri::AppHandle) -> Option<bool> {
     app.get_webview_window("main")
         .and_then(|w| w.is_focused().ok())
@@ -1016,6 +1054,7 @@ pub fn release_global_keep_awake() {
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn desktop_send_notification(
     app: tauri::AppHandle,
@@ -1055,6 +1094,7 @@ pub async fn desktop_send_notification(
     })
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn desktop_set_keep_awake(
     app: tauri::AppHandle,
@@ -1069,11 +1109,13 @@ pub async fn desktop_set_keep_awake(
     Ok(build_notify_status(is_main_window_focused(&app)))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn desktop_notify_status(app: tauri::AppHandle) -> Result<DesktopNotifyStatus, String> {
     Ok(build_notify_status(is_main_window_focused(&app)))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn desktop_set_dock_badge(
     app: tauri::AppHandle,

@@ -39,6 +39,8 @@ struct ConfigToml {
     push_webhook_url: Option<String>,
     #[serde(default = "default_true")]
     queue_follow_ups_while_busy: bool,
+    #[serde(default)]
+    embedded_kernel_fallback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,6 +220,7 @@ pub fn write_config_toml(data_dir: &Path, settings: &AppSettings) -> Result<()> 
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         queue_follow_ups_while_busy: settings.queue_follow_ups_while_busy,
+        embedded_kernel_fallback: settings.embedded_kernel_fallback,
     };
 
     let toml_text = toml::to_string_pretty(&payload).context("serialize config.toml")?;
@@ -313,6 +316,7 @@ pub fn read_config_toml(data_dir: &Path) -> Result<Option<AppSettings>> {
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         queue_follow_ups_while_busy: parsed.queue_follow_ups_while_busy,
+        embedded_kernel_fallback: parsed.embedded_kernel_fallback,
         data_dir: data_dir.display().to_string(),
         config_path: path.display().to_string(),
     }))

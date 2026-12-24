@@ -33,6 +33,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             update_include_prerelease INTEGER NOT NULL DEFAULT 0,
             push_webhook_url TEXT,
             queue_follow_ups_while_busy INTEGER NOT NULL DEFAULT 1,
+            embedded_kernel_fallback INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
         );
 
@@ -479,6 +480,12 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "settings",
         "queue_follow_ups_while_busy",
         "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    ensure_column(
+        conn,
+        "settings",
+        "embedded_kernel_fallback",
+        "INTEGER NOT NULL DEFAULT 0",
     )?;
 
     conn.execute_batch(

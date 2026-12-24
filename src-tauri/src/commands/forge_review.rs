@@ -1,11 +1,14 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::types::EngineId;
 use crate::workspace::diff::ScopedGitDiffResponse;
+#[cfg(feature = "desktop-gui")]
 use crate::workspace::forge::{ForgeIssueItem, ForgePrStatus, ForgeRepoInfo};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 /// Maximum diff characters included in an independent AI self-review prompt (~60 KiB).
@@ -636,34 +639,40 @@ fn default_review_summary(explicit: Option<String>, findings: &[AiReviewFinding]
  * Tauri Commands (Track Q: Forge PR/CI/Issues, Turn Diff & Independent AI Review)
  * ========================================================================= */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn forge_detect_repo(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<ForgeRepoInfo, String> {
-    crate::control_plane::dispatch_git_files::forge_detect_repo_cmd(&state.kernel, repo_path)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::forge_detect_repo_cmd(kernel, repo_path)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn forge_get_pr_status(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<Option<ForgePrStatus>, String> {
-    crate::control_plane::dispatch_git_files::forge_get_pr_status_cmd(&state.kernel, repo_path)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::forge_get_pr_status_cmd(kernel, repo_path)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn forge_get_check_log(
     state: State<'_, AppState>,
     repo_path: String,
     check_id_or_url: String,
 ) -> Result<String, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::forge_get_check_log_cmd(
-        &state.kernel,
+        kernel,
         repo_path,
         check_id_or_url,
     )
@@ -671,17 +680,20 @@ pub async fn forge_get_check_log(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn forge_list_issues(
     state: State<'_, AppState>,
     repo_path: String,
     limit: Option<usize>,
 ) -> Result<Vec<ForgeIssueItem>, String> {
-    crate::control_plane::dispatch_git_files::forge_list_issues_cmd(&state.kernel, repo_path, limit)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::forge_list_issues_cmd(kernel, repo_path, limit)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_diff_turn_scope(
     state: State<'_, AppState>,
@@ -689,8 +701,9 @@ pub async fn git_diff_turn_scope(
     thread_id: String,
     checkpoint_ref: String,
 ) -> Result<ScopedGitDiffResponse, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::git_diff_turn_scope_cmd(
-        &state.kernel,
+        kernel,
         repo_path,
         thread_id,
         checkpoint_ref,
@@ -699,34 +712,38 @@ pub async fn git_diff_turn_scope(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn run_independent_ai_review(
     state: State<'_, AppState>,
     req: AiSelfReviewRequest,
 ) -> Result<AiSelfReviewReport, String> {
-    crate::control_plane::dispatch_git_files::run_independent_ai_review_cmd(&state.kernel, req)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::run_independent_ai_review_cmd(kernel, req)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_ai_review_findings(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<Vec<AiReviewFinding>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_ai_review_findings_in_dir(&data_dir, &thread_id))
         .await
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn dismiss_ai_review_finding(
     state: State<'_, AppState>,
     finding_id: String,
     dismissed: Option<bool>,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     let flag = dismissed.unwrap_or(true);
     tokio::task::spawn_blocking(move || {
         dismiss_ai_review_finding_in_dir(&data_dir, &finding_id, flag)
@@ -744,6 +761,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[cfg(feature = "desktop-gui")]
     #[test]
     fn test_tauri_generate_handler_compiles_for_all_forge_review_commands() {
         let _builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![

@@ -1,4 +1,3 @@
-use crate::control_plane::ControlPlaneRpc;
 use crate::state::AppState;
 use crate::traits::EventSink;
 use crate::types::{
@@ -11,14 +10,7 @@ use std::sync::Arc;
 use tauri::State;
 
 async fn load_host_updater_settings(state: &AppState) -> Result<AppSettings, String> {
-    let val = ControlPlaneRpc::dispatch_local(
-        &state.kernel,
-        "get_settings",
-        serde_json::Value::Object(serde_json::Map::new()),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    serde_json::from_value(val).map_err(|e| e.to_string())
+    state.load_host_settings().await
 }
 
 #[tauri::command]
@@ -47,7 +39,8 @@ pub async fn updater_install(
 
 #[tauri::command]
 pub async fn updater_get_state(state: State<'_, AppState>) -> Result<UpdaterStateSnapshot, String> {
-    crate::control_plane::dispatch_store_workspace::updater_get_state_cmd(&state.kernel)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::updater_get_state_cmd(kernel)
         .await
         .map_err(|e| e.to_string())
 }
@@ -57,8 +50,9 @@ pub async fn updater_mark_version_seen(
     state: State<'_, AppState>,
     version: Option<String>,
 ) -> Result<UpdaterStateSnapshot, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::updater_mark_version_seen_cmd(
-        &state.kernel,
+        kernel,
         version,
     )
     .await
@@ -73,6 +67,7 @@ pub async fn updater_relaunch(
 ) -> Result<UpdateRelaunchResult, String> {
     let data_dir = state.data_dir.clone();
     let events: Arc<dyn EventSink> = state.events.clone();
+    let embedded_mode = state.is_embedded_mode();
     // Offload synchronous filesystem swap / cross-volume cp / xattr work off the Tokio runtime.
     let outcome = tokio::task::spawn_blocking(move || {
         updater::apply_staged_update_and_prepare_relaunch(
@@ -89,13 +84,19 @@ pub async fn updater_relaunch(
     if outcome.result.relaunch_triggered {
         let app_handle = app.clone();
         let op_guard = outcome.op_guard;
+        // Phase 2 zero-interruption upgrade contract: ONLY relaunch the thin desktop GUI shell.
+        // NEVER invoke `shutdown_daemons_sync()` or stop detached `keeld`; the new GUI shell's
+        // `DaemonSupervisor` handles `DrainMode` handoff once in-flight turns settle.
+        crate::host_shell::window_lifecycle::mark_explicit_quit();
         tauri::async_runtime::spawn(async move {
             // Keep concurrency guard held through the brief grace window until process exit.
             let _hold_guard = op_guard;
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            crate::bot_scheduler::stop_desktop_bot_scheduler();
+            if embedded_mode {
+                crate::bot_scheduler::stop_desktop_bot_scheduler();
+                crate::workspace::watcher::stop_all_workspace_watchers();
+            }
             crate::tray_notify::release_global_keep_awake();
-            crate::workspace::watcher::stop_all_workspace_watchers();
             // Safety fallback in case macOS event-loop exit stalls during WebView teardown.
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(2500));
@@ -113,9 +114,10 @@ pub async fn updater_test_push_webhook(
     state: State<'_, AppState>,
     webhook_url: String,
 ) -> Result<PushWebhookTestResult, String> {
+    let kernel = state.embedded_kernel()?;
     Ok(
         crate::control_plane::dispatch_store_workspace::updater_test_push_webhook_cmd(
-            &state.kernel,
+            kernel,
             webhook_url,
         )
         .await,

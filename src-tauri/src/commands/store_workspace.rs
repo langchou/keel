@@ -1,58 +1,86 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
+#[cfg(feature = "desktop-gui")]
 use crate::traits::StoreApi;
+#[cfg(feature = "desktop-gui")]
 use crate::types::{
     AgentMemoryItem, AppSettings, BootstrapState, CreateGlobalAgentRequest, CreatePrRequest,
     CreatePrResponse, CreateThreadRequest, GitDiffResponse, GlobalAgent, InitLocalProjectRequest,
-    InlineNote, KeelExtension, LivingArtifact, LocalDirEntry, LocalFilePreviewResponse,
-    MemoryQueryRequest, MemoryUpsertRequest, ProjectRun, PromptAttachment, PtyInfo,
-    PtySpawnRequest, RepoWorkspace, StreamItem, ThreadUiMetaPatch, UpdateGlobalAgentRequest,
-    WorktreeInfo,
+    InlineNote, KeelExtension, LivingArtifact, MemoryQueryRequest, MemoryUpsertRequest,
+    ProjectRun, PtyInfo, PtySpawnRequest, RepoWorkspace, StreamItem, ThreadUiMetaPatch,
+    UpdateGlobalAgentRequest, WorktreeInfo,
 };
+use crate::types::{LocalDirEntry, LocalFilePreviewResponse, PromptAttachment};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
     state
-        .kernel
+        .embedded_kernel()?
         .bootstrap_state()
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
-    state.store.get_settings().map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .get_settings()
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    crate::control_plane::dispatch_store_workspace::update_settings_cmd(&state.kernel, settings)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::update_settings_cmd(kernel, settings)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn list_repos(state: State<'_, AppState>) -> Result<Vec<RepoWorkspace>, String> {
-    state.store.list_repos().map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .list_repos()
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn add_repo(
     state: State<'_, AppState>,
     name: String,
     path: String,
 ) -> Result<RepoWorkspace, String> {
-    state.store.add_repo(name, path).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .add_repo(name, path)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn remove_repo(state: State<'_, AppState>, repo_id: String) -> Result<(), String> {
-    state.store.remove_repo(&repo_id).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .remove_repo(&repo_id)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn set_repo_firewall(
     state: State<'_, AppState>,
@@ -60,50 +88,71 @@ pub fn set_repo_firewall(
     firewall: bool,
 ) -> Result<RepoWorkspace, String> {
     state
+        .embedded_kernel()?
         .store
         .set_repo_firewall(&repo_id, firewall)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn init_local_project(
     state: State<'_, AppState>,
     req: InitLocalProjectRequest,
 ) -> Result<RepoWorkspace, String> {
-    crate::control_plane::dispatch_store_workspace::init_local_project_cmd(&state.kernel, req)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::init_local_project_cmd(kernel, req)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn list_threads(state: State<'_, AppState>) -> Result<Vec<ProjectRun>, String> {
-    state.store.list_threads().map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .list_threads()
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn get_thread(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<Option<ProjectRun>, String> {
     state
+        .embedded_kernel()?
         .store
         .get_thread(&thread_id)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn create_thread(
     state: State<'_, AppState>,
     req: CreateThreadRequest,
 ) -> Result<ProjectRun, String> {
-    state.store.create_thread(req).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .create_thread(req)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn save_thread(state: State<'_, AppState>, thread: ProjectRun) -> Result<(), String> {
-    state.store.save_thread(&thread).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .save_thread(&thread)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn patch_thread_ui_meta(
     state: State<'_, AppState>,
@@ -111,22 +160,26 @@ pub fn patch_thread_ui_meta(
     patch: ThreadUiMetaPatch,
 ) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .store
         .patch_thread_ui_meta(&thread_id, &patch)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn delete_thread(state: State<'_, AppState>, thread_id: String) -> Result<(), String> {
-    state
+    let kernel = state.embedded_kernel()?;
+    kernel
         .store
         .delete_thread(&thread_id)
         .map_err(|e| e.to_string())?;
-    state.kernel.pending_approvals.clear_thread(&thread_id);
+    kernel.pending_approvals.clear_thread(&thread_id);
     Ok(())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn append_stream_item(
     state: State<'_, AppState>,
@@ -134,25 +187,29 @@ pub fn append_stream_item(
     item: StreamItem,
 ) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .store
         .append_stream_item(&thread_id, item)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn publish_artifact(
     state: State<'_, AppState>,
     thread_id: String,
     artifact: LivingArtifact,
 ) -> Result<LivingArtifact, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::publish_artifact_cmd(
-        &state.kernel,
+        kernel,
         &thread_id,
         artifact,
     )
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn resolve_decision(
     state: State<'_, AppState>,
@@ -161,11 +218,13 @@ pub fn resolve_decision(
     option_id: String,
 ) -> Result<Option<ProjectRun>, String> {
     state
+        .embedded_kernel()?
         .store
         .resolve_decision(&thread_id, &decision_id, &option_id)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn add_inline_note(
     state: State<'_, AppState>,
@@ -173,75 +232,102 @@ pub fn add_inline_note(
     note: InlineNote,
 ) -> Result<InlineNote, String> {
     state
+        .embedded_kernel()?
         .store
         .add_inline_note(&thread_id, note)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn mark_notes_dispatched(state: State<'_, AppState>, thread_id: String) -> Result<usize, String> {
     state
+        .embedded_kernel()?
         .store
         .mark_notes_dispatched(&thread_id)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn list_global_agents(state: State<'_, AppState>) -> Result<Vec<GlobalAgent>, String> {
-    state.store.list_global_agents().map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .list_global_agents()
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn create_global_agent(
     state: State<'_, AppState>,
     req: CreateGlobalAgentRequest,
 ) -> Result<GlobalAgent, String> {
-    crate::control_plane::dispatch_store_workspace::create_global_agent_cmd(&state.kernel, req)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::create_global_agent_cmd(kernel, req)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn update_global_agent(
     state: State<'_, AppState>,
     req: UpdateGlobalAgentRequest,
 ) -> Result<GlobalAgent, String> {
-    crate::control_plane::dispatch_store_workspace::update_global_agent_cmd(&state.kernel, req)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::update_global_agent_cmd(kernel, req)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn delete_global_agent(state: State<'_, AppState>, agent_id: String) -> Result<(), String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::delete_global_agent_cmd(
-        &state.kernel,
+        kernel,
         &agent_id,
     )
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn query_memories(
     state: State<'_, AppState>,
     req: MemoryQueryRequest,
 ) -> Result<Vec<AgentMemoryItem>, String> {
-    state.store.query_memories(&req).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .query_memories(&req)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn upsert_memory(
     state: State<'_, AppState>,
     req: MemoryUpsertRequest,
 ) -> Result<AgentMemoryItem, String> {
-    state.store.upsert_memory(&req).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .store
+        .upsert_memory(&req)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn delete_memory(state: State<'_, AppState>, memory_id: String) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .store
         .delete_memory(&memory_id)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn toggle_memory(
     state: State<'_, AppState>,
@@ -249,16 +335,23 @@ pub fn toggle_memory(
     enabled: bool,
 ) -> Result<AgentMemoryItem, String> {
     state
+        .embedded_kernel()?
         .store
         .toggle_memory(&memory_id, enabled)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn list_extensions(state: State<'_, AppState>) -> Result<Vec<KeelExtension>, String> {
-    state.extensions.list().map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .extensions
+        .list()
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn toggle_extension_install(
     state: State<'_, AppState>,
@@ -266,11 +359,13 @@ pub fn toggle_extension_install(
     installed: bool,
 ) -> Result<KeelExtension, String> {
     state
+        .embedded_kernel()?
         .extensions
         .set_installed(&ext_id, installed)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn toggle_extension_connect(
     state: State<'_, AppState>,
@@ -278,6 +373,7 @@ pub fn toggle_extension_connect(
     connected: bool,
 ) -> Result<KeelExtension, String> {
     state
+        .embedded_kernel()?
         .extensions
         .set_connected(&ext_id, connected)
         .map_err(|e| e.to_string())
@@ -285,18 +381,20 @@ pub fn toggle_extension_connect(
 
 /* ── Git Worktree / Diff / Editor / PR / Lazy PTY ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_list(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<Vec<WorktreeInfo>, String> {
-    let workspace = state.workspace.clone();
+    let workspace = state.embedded_kernel()?.workspace.clone();
     tokio::task::spawn_blocking(move || workspace.list_worktrees(&repo_path))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_create(
     state: State<'_, AppState>,
@@ -304,7 +402,7 @@ pub async fn worktree_create(
     branch: String,
     base_ref: Option<String>,
 ) -> Result<WorktreeInfo, String> {
-    let workspace = state.workspace.clone();
+    let workspace = state.embedded_kernel()?.workspace.clone();
     tokio::task::spawn_blocking(move || {
         workspace.create_worktree(&repo_path, &branch, base_ref.as_deref())
     })
@@ -313,6 +411,7 @@ pub async fn worktree_create(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn worktree_remove(
     state: State<'_, AppState>,
@@ -320,8 +419,9 @@ pub async fn worktree_remove(
     worktree_path: String,
     force: Option<bool>,
 ) -> Result<(), String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::worktree_remove_cmd(
-        &state.kernel,
+        kernel,
         repo_path,
         worktree_path,
         force.unwrap_or(false),
@@ -330,48 +430,55 @@ pub async fn worktree_remove(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_diff_summary(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<GitDiffResponse, String> {
-    let workspace = state.workspace.clone();
+    let workspace = state.embedded_kernel()?.workspace.clone();
     tokio::task::spawn_blocking(move || workspace.git_diff(&repo_path))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn git_create_pr(
     state: State<'_, AppState>,
     req: CreatePrRequest,
 ) -> Result<CreatePrResponse, String> {
-    let workspace = state.workspace.clone();
+    let workspace = state.embedded_kernel()?.workspace.clone();
     tokio::task::spawn_blocking(move || workspace.create_pr(req))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn open_in_editor(
-    state: State<'_, AppState>,
     path: String,
     editor: String,
 ) -> Result<String, String> {
-    let workspace = state.workspace.clone();
-    tokio::task::spawn_blocking(move || workspace.open_in_editor(&path, &editor))
+    tokio::task::spawn_blocking(move || crate::workspace::editor::open_in_editor(&path, &editor))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_spawn(state: State<'_, AppState>, req: PtySpawnRequest) -> Result<PtyInfo, String> {
-    state.workspace.pty_spawn(req).map_err(|e| e.to_string())
+    state
+        .embedded_kernel()?
+        .workspace
+        .pty_spawn(req)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_write(
     state: State<'_, AppState>,
@@ -379,11 +486,13 @@ pub fn pty_write(
     data: String,
 ) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .workspace
         .pty_write(&session_key, &data)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_resize(
     state: State<'_, AppState>,
@@ -392,27 +501,32 @@ pub fn pty_resize(
     rows: u16,
 ) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .workspace
         .pty_resize(&session_key, cols, rows)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_kill(state: State<'_, AppState>, session_key: String) -> Result<(), String> {
     state
+        .embedded_kernel()?
         .workspace
         .pty_kill(&session_key)
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_snapshot(state: State<'_, AppState>, session_key: String) -> Result<Option<String>, String> {
-    Ok(state.workspace.pty_snapshot(&session_key))
+    Ok(state.embedded_kernel()?.workspace.pty_snapshot(&session_key))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn pty_list(state: State<'_, AppState>) -> Result<Vec<PtyInfo>, String> {
-    Ok(state.workspace.pty_list())
+    Ok(state.embedded_kernel()?.workspace.pty_list())
 }
 
 /* ── Prompt Attachments: Path-Only Local Files & Local Image Staging ── */
@@ -531,20 +645,23 @@ pub(crate) fn read_image_preview_from_path(path: &str) -> Result<String, String>
     Ok(format!("data:{mime};base64,{encoded}"))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn inspect_local_paths(paths: Vec<String>) -> Result<Vec<PromptAttachment>, String> {
     Ok(inspect_local_paths_metadata(&paths))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn save_pasted_image(
     state: State<'_, AppState>,
     base64_data: String,
     mime_type: String,
 ) -> Result<PromptAttachment, String> {
-    save_pasted_image_to_dir(state.store.data_dir(), &base64_data, &mime_type)
+    save_pasted_image_to_dir(&state.data_dir, &base64_data, &mime_type)
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn read_image_preview(path: String) -> Result<String, String> {
     read_image_preview_from_path(&path)
@@ -820,14 +937,16 @@ pub(crate) fn read_local_file_preview(
     })
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn read_local_file(
     state: State<'_, AppState>,
     path: String,
     base_dir: Option<String>,
 ) -> Result<LocalFilePreviewResponse, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::read_local_file_cmd(
-        &state.kernel,
+        kernel,
         path,
         base_dir,
     )
@@ -835,12 +954,13 @@ pub async fn read_local_file(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn get_starter_prompts(
     state: State<'_, AppState>,
     req: crate::starter_prompts::GetStarterPromptsRequest,
 ) -> Result<crate::starter_prompts::StarterPromptsResponse, String> {
-    let store = state.store.clone();
+    let store = state.embedded_kernel()?.store.clone();
     tokio::task::spawn_blocking(move || crate::starter_prompts::build_starter_prompts(&store, &req))
         .await
         .map_err(|e| e.to_string())
@@ -848,11 +968,16 @@ pub async fn get_starter_prompts(
 
 /* ── Safe External Browser Preview for HTML / SVG Artifacts ── */
 
+#[cfg(any(feature = "desktop-gui", test))]
 const MAX_ARTIFACT_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(feature = "desktop-gui", test))]
 const MAX_ARTIFACT_PREVIEW_FILES: usize = 24;
+#[cfg(any(feature = "desktop-gui", test))]
 const ARTIFACT_PREVIEW_DIR_NAME: &str = "artifact-previews";
+#[cfg(any(feature = "desktop-gui", test))]
 const ARTIFACT_SVG_PREVIEW_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';";
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn escape_html_text(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len().saturating_add(input.len() / 5));
@@ -878,6 +1003,7 @@ fn escape_html_text(input: &str) -> String {
     out
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn sanitize_artifact_slug(raw: &str) -> String {
     let mut slug = String::with_capacity(40);
     let mut prev_dash = false;
@@ -896,6 +1022,7 @@ fn sanitize_artifact_slug(raw: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn is_full_html_document(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     let mut i = 0usize;
@@ -945,6 +1072,7 @@ fn is_full_html_document(trimmed: &str) -> bool {
     false
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn is_svg_open_tag_at(bytes: &[u8], offset: usize) -> bool {
     if !bytes
         .get(offset..offset + 4)
@@ -959,6 +1087,7 @@ fn is_svg_open_tag_at(bytes: &[u8], offset: usize) -> bool {
     }
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn scan_svg_close_tag_at(bytes: &[u8], offset: usize) -> Option<usize> {
     if !bytes
         .get(offset..offset + 5)
@@ -981,6 +1110,7 @@ fn scan_svg_close_tag_at(bytes: &[u8], offset: usize) -> Option<usize> {
     }
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn scan_xml_tag_end(bytes: &[u8], tag_start: usize) -> Option<(usize, bool)> {
     let mut i = tag_start + 1;
     let mut quote: Option<u8> = None;
@@ -1011,6 +1141,7 @@ fn scan_xml_tag_end(bytes: &[u8], tag_start: usize) -> Option<(usize, bool)> {
     None
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn contains_forbidden_meta_tag(svg_markup: &str) -> bool {
     let bytes = svg_markup.as_bytes();
     let mut i = 0usize;
@@ -1034,6 +1165,7 @@ fn contains_forbidden_meta_tag(svg_markup: &str) -> bool {
     false
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn extract_svg_markup(source: &str) -> Result<&str, String> {
     let clean = source.strip_prefix('\u{feff}').unwrap_or(source);
     let bytes = clean.as_bytes();
@@ -1223,6 +1355,7 @@ fn extract_svg_markup(source: &str) -> Result<&str, String> {
     Ok(svg_markup)
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 pub(crate) fn build_artifact_preview_document(
     title: &str,
     format: &str,
@@ -1285,6 +1418,7 @@ pub(crate) fn build_artifact_preview_document(
     ))
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn prune_artifact_preview_files(
     previews_dir: &std::path::Path,
     keep_path: &std::path::Path,
@@ -1327,6 +1461,7 @@ fn prune_artifact_preview_files(
     }
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 pub(crate) fn prepare_artifact_preview_file_in_dir(
     data_dir: &std::path::Path,
     title: &str,
@@ -1428,6 +1563,7 @@ pub(crate) fn prepare_artifact_preview_file_in_dir(
     Ok(file_path)
 }
 
+#[cfg(any(feature = "desktop-gui", test))]
 fn open_preview_file_in_system_browser(file_path: &std::path::Path) -> Result<(), String> {
     if !file_path.is_absolute()
         || file_path.extension().and_then(|ext| ext.to_str()) != Some("html")
@@ -1482,6 +1618,7 @@ fn open_preview_file_in_system_browser(file_path: &std::path::Path) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn open_artifact_in_browser(
     state: State<'_, AppState>,

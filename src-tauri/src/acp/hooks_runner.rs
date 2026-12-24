@@ -640,6 +640,7 @@ pub async fn execute_preloaded_lifecycle_hooks(
 
 /* ── 3. Tauri Command ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn hooks_list_recent_runs(limit: Option<usize>) -> Result<Vec<HookRunRecord>, String> {
     Ok(recent_hook_runs(limit))

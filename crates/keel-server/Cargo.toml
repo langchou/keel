@@ -1,6 +1,6 @@
 [package]
 name = "keel-server"
-version = "0.4.28"
+version = "0.4.29"
 edition = "2021"
 description = "Keel Tier-2 Headless Super-Node: Zero-Knowledge Hub Mailbox, Lease Witness, Rendezvous, and 7x24 Shared BOT Runtime (zero GUI, zero OpenSSL)"
 license-file = "../../LICENSE"

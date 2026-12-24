@@ -1,11 +1,15 @@
+#[cfg(feature = "desktop-gui")]
 use crate::control_plane::dispatch_todos_qa;
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::traits::EventSink;
+#[cfg(feature = "desktop-gui")]
 use crate::types::{
-    AddBotTodoCommentResponse, BotTodoDetail, BotTodoRecord, DeleteBotTodoResponse,
-    MarkBotTodoDeliverableReadResponse, ProjectRun,
+    AddBotTodoCommentResponse, BotTodoRecord, MarkBotTodoDeliverableReadResponse, ProjectRun,
 };
+use crate::types::{BotTodoDetail, DeleteBotTodoResponse};
 use serde_json::json;
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 pub(crate) fn emit_todo_updated(events: &dyn EventSink, detail: &BotTodoDetail) {
@@ -39,6 +43,7 @@ pub(crate) fn emit_todo_deleted(
     );
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_bot_todos(
     state: State<'_, AppState>,
@@ -47,22 +52,26 @@ pub async fn list_bot_todos(
     status_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<BotTodoRecord>, String> {
-    dispatch_todos_qa::list_bot_todos_cmd(&state.kernel, bot_id, thread_id, status_filter, limit)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::list_bot_todos_cmd(kernel, bot_id, thread_id, status_filter, limit)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn get_bot_todo_detail(
     state: State<'_, AppState>,
     todo_ref: String,
     bot_id: Option<String>,
 ) -> Result<Option<BotTodoDetail>, String> {
-    dispatch_todos_qa::get_bot_todo_detail_cmd(&state.kernel, todo_ref, bot_id)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::get_bot_todo_detail_cmd(kernel, todo_ref, bot_id)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn create_bot_todo(
     state: State<'_, AppState>,
@@ -73,8 +82,9 @@ pub async fn create_bot_todo(
     status: Option<String>,
     priority: Option<String>,
 ) -> Result<BotTodoDetail, String> {
+    let kernel = state.embedded_kernel()?;
     dispatch_todos_qa::create_bot_todo_cmd(
-        &state.kernel,
+        kernel,
         bot_id,
         thread_id,
         title,
@@ -86,6 +96,7 @@ pub async fn create_bot_todo(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn update_bot_todo(
@@ -100,8 +111,9 @@ pub async fn update_bot_todo(
     expected_version: Option<i64>,
     waiting_note: Option<String>,
 ) -> Result<BotTodoDetail, String> {
+    let kernel = state.embedded_kernel()?;
     dispatch_todos_qa::update_bot_todo_cmd(
-        &state.kernel,
+        kernel,
         todo_ref,
         status,
         title,
@@ -116,6 +128,7 @@ pub async fn update_bot_todo(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn add_bot_todo_comment(
     state: State<'_, AppState>,
@@ -123,57 +136,66 @@ pub async fn add_bot_todo_comment(
     body: String,
     wake_bot: Option<bool>,
 ) -> Result<AddBotTodoCommentResponse, String> {
-    dispatch_todos_qa::add_bot_todo_comment_cmd(&state.kernel, todo_ref, body, wake_bot)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::add_bot_todo_comment_cmd(kernel, todo_ref, body, wake_bot)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn mark_bot_todo_deliverable_read(
     state: State<'_, AppState>,
     todo_ref: String,
     bot_id: Option<String>,
 ) -> Result<MarkBotTodoDeliverableReadResponse, String> {
-    dispatch_todos_qa::mark_bot_todo_deliverable_read_cmd(&state.kernel, todo_ref, bot_id)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::mark_bot_todo_deliverable_read_cmd(kernel, todo_ref, bot_id)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn wake_bot_todo(
     state: State<'_, AppState>,
     todo_ref: String,
     note: Option<String>,
 ) -> Result<AddBotTodoCommentResponse, String> {
-    dispatch_todos_qa::wake_bot_todo_cmd(&state.kernel, todo_ref, note)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::wake_bot_todo_cmd(kernel, todo_ref, note)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn retry_delegated_child(
     state: State<'_, AppState>,
     child_thread_id: String,
     prompt: Option<String>,
 ) -> Result<ProjectRun, String> {
-    state
+    let kernel = state.embedded_kernel()?;
+    kernel
         .mcp_hub
         .retry_delegated_child(&child_thread_id, prompt)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn delete_bot_todo(
     state: State<'_, AppState>,
     todo_ref: String,
 ) -> Result<DeleteBotTodoResponse, String> {
-    dispatch_todos_qa::delete_bot_todo_cmd(&state.kernel, todo_ref)
+    let kernel = state.embedded_kernel()?;
+    dispatch_todos_qa::delete_bot_todo_cmd(kernel, todo_ref)
         .await
         .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop-gui"))]
 mod tests {
     use super::*;
 

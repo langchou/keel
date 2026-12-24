@@ -21,7 +21,7 @@ pub async fn security_get_sandbox_policy(
     state: State<'_, AppState>,
     repo_id: String,
 ) -> Result<SandboxPolicy, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || get_sandbox_policy(&data_dir, &repo_id))
         .await
         .map_err(|e| format!("failed to load sandbox policy: {e}"))?
@@ -33,7 +33,7 @@ pub async fn security_upsert_sandbox_policy(
     state: State<'_, AppState>,
     req: UpsertSandboxPolicyRequest,
 ) -> Result<SandboxPolicy, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || upsert_sandbox_policy(&data_dir, req))
         .await
         .map_err(|e| format!("failed to save sandbox policy: {e}"))?
@@ -67,7 +67,7 @@ pub async fn security_list_audit_log(
     risk_level: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<ToolAuditEntry>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         list_tool_audit_log(
             &data_dir,
@@ -87,7 +87,7 @@ pub async fn security_clear_audit_log(
     state: State<'_, AppState>,
     before_iso: Option<String>,
 ) -> Result<u64, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || clear_tool_audit_log(&data_dir, before_iso.as_deref()))
         .await
         .map_err(|e| format!("failed to clear tool audit log: {e}"))?

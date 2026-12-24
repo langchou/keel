@@ -11,8 +11,9 @@ use anyhow::{bail, Result};
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -41,11 +42,13 @@ pub const DEFAULT_WS_MAX_INBOUND_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_PTY_WATCHES_PER_WS: usize = 64;
 /// Maximum concurrent in-flight `cmd` RPC invocations per WS connection.
 pub const MAX_CONCURRENT_WS_CMDS: usize = 32;
+/// WebSocket close code 1001 (Going Away) sent during graceful `keeld` shutdown / hot upgrade.
+pub const WS_CLOSE_CODE_GOING_AWAY: u16 = 1001;
 /// WebSocket close code 1008 (Policy Violation) sent when kicking a slow consumer.
 pub const WS_CLOSE_CODE_SLOW_CONSUMER: u16 = 1008;
 pub const HEADER_IDEMPOTENCY_KEY: &str = "x-keel-idempotency-key";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ControlPlaneHttpConfig {
     pub auth_token: String,
     pub extra_allowed_origins: Vec<String>,
@@ -54,6 +57,26 @@ pub struct ControlPlaneHttpConfig {
     pub ws_max_pending_control_bytes: usize,
     pub ws_pty_soft_watermark_bytes: usize,
     pub ws_close_write_timeout: Duration,
+}
+
+impl std::fmt::Debug for ControlPlaneHttpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlPlaneHttpConfig")
+            .field("auth_token", &"[REDACTED]")
+            .field("extra_allowed_origins", &self.extra_allowed_origins)
+            .field("ticket_ttl", &self.ticket_ttl)
+            .field("max_tickets", &self.max_tickets)
+            .field(
+                "ws_max_pending_control_bytes",
+                &self.ws_max_pending_control_bytes,
+            )
+            .field(
+                "ws_pty_soft_watermark_bytes",
+                &self.ws_pty_soft_watermark_bytes,
+            )
+            .field("ws_close_write_timeout", &self.ws_close_write_timeout)
+            .finish()
+    }
 }
 
 impl ControlPlaneHttpConfig {
@@ -145,6 +168,34 @@ impl WsTicketStore {
     }
 }
 
+/// Methods that start brand-new agent turns, sessions, or PTYs and are rejected while `keeld`
+/// is in `DrainMode` (reads and in-flight approvals/cancellations/PTY writes remain allowed).
+pub fn is_new_work_rpc_blocked_while_draining(method: &str) -> bool {
+    matches!(
+        method,
+        "send_acp_prompt"
+            | "enqueue_thread_prompt"
+            | "start_acp_session"
+            | "start_swarm_run"
+            | "dispatch_swarm_worker"
+            | "delegate_child_task"
+            | "send_child_thread_message"
+            | "retry_delegated_child"
+            | "wake_bot_todo"
+            | "handoff_thread"
+            | "fork_acp_session"
+            | "send_queued_message_now"
+            | "send_all_queued_messages"
+            | "resume_thread_queue"
+            | "run_independent_ai_review"
+            | "summarize_thread_title"
+            | "test_acp_engine"
+            | "execute_shared_bot_live"
+            | "run_shared_bot"
+            | "pty_spawn"
+    )
+}
+
 /// Shared state for the loopback Control Plane Axum router.
 pub struct ControlPlaneHttpState {
     pub kernel: Arc<KernelServices>,
@@ -155,10 +206,32 @@ pub struct ControlPlaneHttpState {
     ws_pty_soft_watermark_bytes: usize,
     ws_close_write_timeout: Duration,
     active_ws_connections: AtomicUsize,
+    draining: Arc<AtomicBool>,
+    extra_active_turns: Arc<AtomicUsize>,
+    version_override: Option<String>,
+    shutdown_rx: Option<watch::Receiver<bool>>,
 }
 
 impl ControlPlaneHttpState {
     pub fn new(kernel: Arc<KernelServices>, config: ControlPlaneHttpConfig) -> Arc<Self> {
+        Self::new_with_daemon_controls(
+            kernel,
+            config,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            None,
+            None,
+        )
+    }
+
+    pub fn new_with_daemon_controls(
+        kernel: Arc<KernelServices>,
+        config: ControlPlaneHttpConfig,
+        draining: Arc<AtomicBool>,
+        extra_active_turns: Arc<AtomicUsize>,
+        version_override: Option<String>,
+        shutdown_rx: Option<watch::Receiver<bool>>,
+    ) -> Arc<Self> {
         let mut hasher = Sha256::new();
         hasher.update(config.auth_token.as_bytes());
         let digest: [u8; 32] = hasher.finalize().into();
@@ -172,14 +245,39 @@ impl ControlPlaneHttpState {
             ws_pty_soft_watermark_bytes: config.ws_pty_soft_watermark_bytes.max(1024),
             ws_close_write_timeout: config.ws_close_write_timeout,
             active_ws_connections: AtomicUsize::new(0),
+            draining,
+            extra_active_turns,
+            version_override,
+            shutdown_rx,
         })
+    }
+
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    pub async fn active_turns(&self) -> usize {
+        self.kernel
+            .active_turn_count()
+            .await
+            .saturating_add(self.extra_active_turns.load(Ordering::Acquire))
+    }
+
+    pub fn active_ptys(&self) -> usize {
+        self.kernel.active_pty_count()
+    }
+
+    pub fn reported_version(&self) -> String {
+        self.version_override
+            .clone()
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
     }
 
     pub fn active_ws_connections(&self) -> usize {
         self.active_ws_connections.load(Ordering::Relaxed)
     }
 
-    fn verify_bearer(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn verify_bearer(&self, headers: &HeaderMap) -> bool {
         let Some(raw) = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -322,7 +420,7 @@ fn error_response(status: StatusCode, code: &str, message: impl Into<String>) ->
     (status, Json(RpcResponseEnvelope::err(None, code, message))).into_response()
 }
 
-fn check_host_and_origin(
+pub(crate) fn check_host_and_origin(
     state: &ControlPlaneHttpState,
     headers: &HeaderMap,
 ) -> Result<(), Response> {
@@ -343,6 +441,73 @@ fn check_host_and_origin(
     Ok(())
 }
 
+/// Strict loopback Host/Origin validator + CORS preflight (`OPTIONS`) & response header layer.
+///
+/// Desktop WebViews run on `tauri://localhost` (macOS/Linux), `http(s)://tauri.localhost` (Windows),
+/// or `http://127.0.0.1:5173` (Vite dev) while calling `http://127.0.0.1:<ephemeral_port>` with
+/// `Authorization: Bearer` + `X-Keel-Idempotency-Key`. Every cross-origin fetch triggers a browser
+/// `OPTIONS` preflight without credentials and requires an echoed allowlisted `Access-Control-Allow-Origin`.
+/// Disallowed `Host` or `Origin` headers are rejected with `403` and ZERO CORS headers.
+pub(crate) async fn cors_and_host_origin_middleware(
+    State(state): State<Arc<ControlPlaneHttpState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if let Err(resp) = check_host_and_origin(&state, req.headers()) {
+        return resp;
+    }
+
+    let validated_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| HeaderValue::from_str(s).ok());
+
+    if req.method() == Method::OPTIONS {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        let headers = resp.headers_mut();
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        if let Some(origin_val) = validated_origin {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, OPTIONS"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static(
+                    "Authorization, Content-Type, X-Keel-CSRF, X-Keel-Idempotency-Key",
+                ),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_MAX_AGE,
+                HeaderValue::from_static("600"),
+            );
+        }
+        return resp;
+    }
+
+    let mut resp = next.run(req).await;
+    if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
+        if let Some(origin_val) = validated_origin {
+            let headers = resp.headers_mut();
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+            headers.append(header::VARY, HeaderValue::from_static("Origin"));
+        }
+    }
+    resp
+}
+
 /// Build the Axum Control Plane v1 HTTP + WebSocket router.
 pub fn build_control_plane_router(state: Arc<ControlPlaneHttpState>) -> Router {
     Router::new()
@@ -351,6 +516,10 @@ pub fn build_control_plane_router(state: Arc<ControlPlaneHttpState>) -> Router {
         .route("/api/v1/rpc/{method}", post(handle_rpc))
         .route("/api/v1/ws", get(handle_ws))
         .layer(DefaultBodyLimit::max(DEFAULT_HTTP_MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            cors_and_host_origin_middleware,
+        ))
         .with_state(state)
 }
 
@@ -361,6 +530,9 @@ struct HealthzResponse {
     pid: u32,
     version: String,
     protocol_version: u32,
+    draining: bool,
+    active_turns: usize,
+    active_ptys: usize,
     latest_seq: u64,
     pending_approvals: usize,
     active_ws_connections: usize,
@@ -373,11 +545,16 @@ async fn handle_healthz(
     if let Err(resp) = check_host_and_origin(&state, &headers) {
         return resp;
     }
+    let active_turns = state.active_turns().await;
+    let active_ptys = state.active_ptys();
     Json(HealthzResponse {
         ok: true,
         pid: std::process::id(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: state.reported_version(),
         protocol_version: CONTROL_PLANE_PROTOCOL_VERSION,
+        draining: state.is_draining(),
+        active_turns,
+        active_ptys,
         latest_seq: state.kernel.event_bus.latest_seq(),
         pending_approvals: state.kernel.pending_approvals.count(),
         active_ws_connections: state.active_ws_connections(),
@@ -442,6 +619,14 @@ async fn handle_rpc(
             StatusCode::UNAUTHORIZED,
             "ERR_UNAUTHORIZED",
             "Missing or invalid Bearer token",
+        );
+    }
+
+    if state.is_draining() && is_new_work_rpc_blocked_while_draining(&method) {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ERR_DAEMON_DRAINING",
+            "keeld is draining for upgrade; new turns are paused until restart completes",
         );
     }
 
@@ -552,6 +737,7 @@ async fn handle_ws(
 enum ControlCloseState {
     Open,
     Kicked,
+    Shutdown,
     Closed,
 }
 
@@ -559,12 +745,14 @@ struct ControlQueueInner {
     frames: VecDeque<String>,
     pending_bytes: usize,
     kicked: bool,
+    shutdown: bool,
     closed: bool,
 }
 
 enum ControlPop {
     Frame(String),
     KickSlowConsumer,
+    ShutdownGoingAway,
     Closed,
 }
 
@@ -575,6 +763,7 @@ struct ControlOutboundQueue {
     state_tx: watch::Sender<ControlCloseState>,
     state_rx: watch::Receiver<ControlCloseState>,
     kicked_flag: AtomicBool,
+    shutdown_flag: AtomicBool,
 }
 
 impl ControlOutboundQueue {
@@ -586,12 +775,14 @@ impl ControlOutboundQueue {
                 frames: VecDeque::new(),
                 pending_bytes: 0,
                 kicked: false,
+                shutdown: false,
                 closed: false,
             }),
             data_notify: Notify::new(),
             state_tx,
             state_rx,
             kicked_flag: AtomicBool::new(false),
+            shutdown_flag: AtomicBool::new(false),
         })
     }
 
@@ -600,7 +791,7 @@ impl ControlOutboundQueue {
     fn push(&self, payload: String) -> bool {
         let len = payload.len();
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.closed || guard.kicked {
+        if guard.closed || guard.kicked || guard.shutdown {
             return false;
         }
         if guard.pending_bytes.saturating_add(len) > self.max_bytes {
@@ -631,6 +822,31 @@ impl ControlOutboundQueue {
         self.kicked_flag.load(Ordering::SeqCst)
     }
 
+    fn is_shutdown(&self) -> bool {
+        self.shutdown_flag.load(Ordering::SeqCst)
+    }
+
+    /// Trigger graceful daemon shutdown disconnect (`CloseFrame 1001 Going Away`),
+    /// discarding pending outbound frames so the socket closes promptly (<50ms).
+    fn trigger_shutdown(&self) {
+        let should_notify = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.kicked || guard.closed || guard.shutdown {
+                false
+            } else {
+                guard.shutdown = true;
+                guard.frames.clear();
+                guard.pending_bytes = 0;
+                self.shutdown_flag.store(true, Ordering::SeqCst);
+                true
+            }
+        };
+        if should_notify {
+            let _ = self.state_tx.send(ControlCloseState::Shutdown);
+            self.data_notify.notify_waiters();
+        }
+    }
+
     async fn wait_closed_or_kicked(&self) -> ControlCloseState {
         let mut rx = self.state_rx.clone();
         loop {
@@ -650,7 +866,7 @@ impl ControlOutboundQueue {
             guard.closed = true;
             guard.frames.clear();
             guard.pending_bytes = 0;
-            !guard.kicked
+            !guard.kicked && !guard.shutdown
         };
         if should_notify_closed {
             let _ = self.state_tx.send(ControlCloseState::Closed);
@@ -667,6 +883,9 @@ impl ControlOutboundQueue {
                 let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 if guard.kicked {
                     return ControlPop::KickSlowConsumer;
+                }
+                if guard.shutdown {
+                    return ControlPop::ShutdownGoingAway;
                 }
                 if let Some(frame) = guard.frames.pop_front() {
                     guard.pending_bytes = guard.pending_bytes.saturating_sub(frame.len());
@@ -709,6 +928,27 @@ async fn send_ws_close_1008(
     let _ = tokio::time::timeout(Duration::from_millis(250), ws_tx.flush()).await;
 }
 
+async fn send_ws_close_1001(
+    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    timeout: Duration,
+) {
+    let close_msg = Message::Close(Some(CloseFrame {
+        code: WS_CLOSE_CODE_GOING_AWAY,
+        reason: "daemon_restarting".into(),
+    }));
+    let _ = tokio::time::timeout(timeout, ws_tx.send(close_msg)).await;
+    let _ = tokio::time::timeout(Duration::from_millis(150), ws_tx.flush()).await;
+}
+
+async fn wait_daemon_shutdown(rx: &mut Option<watch::Receiver<bool>>) {
+    match rx {
+        Some(watch_rx) => {
+            let _ = watch_rx.wait_for(|v| *v).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 async fn run_ws_connection(
     state: Arc<ControlPlaneHttpState>,
     socket: WebSocket,
@@ -720,6 +960,11 @@ async fn run_ws_connection(
     };
 
     let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut shutdown_rx = state.shutdown_rx.clone();
+    if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        send_ws_close_1001(&mut ws_tx, Duration::from_millis(250)).await;
+        return;
+    }
 
     // Atomically snapshot `latest_seq`, catch-up replay, and live broadcast receiver under
     // the SAME `SeqEventBus` read lock so zero events can be missed or skipped on fresh connect.
@@ -828,7 +1073,8 @@ async fn run_ws_connection(
     let writer_control = control_queue.clone();
     let mut writer_task = tokio::spawn(async move {
         let mut kick_requested = false;
-        let mut close_1008_sent = false;
+        let mut shutdown_requested = false;
+        let mut close_sent = false;
         let mut replay_rx_closed = false;
         let mut pty_rx_closed = false;
         loop {
@@ -836,17 +1082,12 @@ async fn run_ws_connection(
                 kick_requested = true;
                 break;
             }
+            if writer_control.is_shutdown() {
+                shutdown_requested = true;
+                break;
+            }
             let next_text: Option<String> = tokio::select! {
                 biased;
-                replay_frame = replay_out_rx.recv(), if !replay_rx_closed => {
-                    match replay_frame {
-                        Some(text) => Some(text),
-                        None => {
-                            replay_rx_closed = true;
-                            None
-                        }
-                    }
-                }
                 pop = writer_control.pop() => {
                     match pop {
                         ControlPop::Frame(text) => Some(text),
@@ -854,7 +1095,20 @@ async fn run_ws_connection(
                             kick_requested = true;
                             break;
                         }
+                        ControlPop::ShutdownGoingAway => {
+                            shutdown_requested = true;
+                            break;
+                        }
                         ControlPop::Closed => break,
+                    }
+                }
+                replay_frame = replay_out_rx.recv(), if !replay_rx_closed => {
+                    match replay_frame {
+                        Some(text) => Some(text),
+                        None => {
+                            replay_rx_closed = true;
+                            None
+                        }
                     }
                 }
                 pty_frame = pty_out_rx.recv(), if !pty_rx_closed => {
@@ -870,8 +1124,8 @@ async fn run_ws_connection(
             let Some(text) = next_text else {
                 continue;
             };
-            // Race frame send against BOTH slow-consumer kick AND connection teardown so a
-            // half-open or deadlocked TCP peer cannot leak the writer task or socket FD.
+            // Race frame send against slow-consumer kick, daemon shutdown, and connection teardown
+            // so a half-open or deadlocked TCP peer cannot leak the writer task or stall DrainMode.
             let send_fut = ws_tx.send(Message::Text(text.into()));
             tokio::pin!(send_fut);
             let sent_ok;
@@ -893,7 +1147,17 @@ async fn run_ws_connection(
                             ) {
                                 send_ws_close_1008(&mut ws_tx, close_timeout).await;
                             }
-                            close_1008_sent = true;
+                            close_sent = true;
+                        }
+                        ControlCloseState::Shutdown => {
+                            shutdown_requested = true;
+                            if matches!(
+                                tokio::time::timeout(Duration::from_millis(200), &mut send_fut).await,
+                                Ok(Ok(()))
+                            ) {
+                                send_ws_close_1001(&mut ws_tx, Duration::from_millis(250)).await;
+                            }
+                            close_sent = true;
                         }
                         ControlCloseState::Closed | ControlCloseState::Open => {}
                     }
@@ -904,8 +1168,12 @@ async fn run_ws_connection(
                 break;
             }
         }
-        if kick_requested && !close_1008_sent {
-            send_ws_close_1008(&mut ws_tx, close_timeout).await;
+        if !close_sent {
+            if kick_requested {
+                send_ws_close_1008(&mut ws_tx, close_timeout).await;
+            } else if shutdown_requested {
+                send_ws_close_1001(&mut ws_tx, Duration::from_millis(250)).await;
+            }
         }
     });
 
@@ -1040,6 +1308,11 @@ async fn run_ws_connection(
 
     loop {
         let next_msg = tokio::select! {
+            biased;
+            _ = wait_daemon_shutdown(&mut shutdown_rx) => {
+                control_queue.trigger_shutdown();
+                break;
+            }
             _ = control_queue.wait_closed_or_kicked() => {
                 break;
             }
@@ -1167,6 +1440,21 @@ async fn run_ws_connection(
                         params,
                         idempotency_key,
                     } => {
+                        if state.is_draining() && is_new_work_rpc_blocked_while_draining(&method) {
+                            let resp = RpcResponseEnvelope::err(
+                                id,
+                                "ERR_DAEMON_DRAINING",
+                                "keeld is draining for upgrade; new turns are paused until restart completes",
+                            );
+                            if let Some(res_json) =
+                                serialize_ws_frame(&WsServerFrame::from_rpc_response(resp))
+                            {
+                                if !control_queue.push(res_json) {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         let Ok(permit) = cmd_semaphore.clone().try_acquire_owned() else {
                             let resp = RpcResponseEnvelope::err(
                                 id,
@@ -1228,11 +1516,13 @@ async fn run_ws_connection(
         handle.abort();
     }
     event_pump_task.abort();
-    if !control_queue.is_kicked() {
+    if !control_queue.is_kicked() && !control_queue.is_shutdown() {
         control_queue.close();
     }
     let join_budget = if control_queue.is_kicked() {
         close_timeout.saturating_mul(2) + Duration::from_millis(500)
+    } else if control_queue.is_shutdown() {
+        Duration::from_millis(450)
     } else {
         Duration::from_millis(500)
     };

@@ -576,6 +576,20 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Terminate all live PTY sessions immediately (used during `keeld` shutdown so no shells leak).
+    pub fn kill_all(&self) {
+        let drained: Vec<PtySession> = match self.sessions.lock() {
+            Ok(mut guard) => guard.drain().map(|(_, s)| s).collect(),
+            Err(_) => return,
+        };
+        for mut session in drained {
+            session.alive.store(false, Ordering::SeqCst);
+            let _ = session.killer.kill();
+            drop(session.writer);
+            drop(session.master);
+        }
+    }
+
     pub fn is_alive(&self, session_key: &str) -> bool {
         let Ok(guard) = self.sessions.lock() else {
             return false;

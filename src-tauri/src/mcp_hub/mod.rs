@@ -757,6 +757,30 @@ impl McpHub {
         Ok(self.info().await)
     }
 
+    /// Build the `/mcp` + `/health` Axum router for hosting directly inside `keeld`'s unified
+    /// daemon server (constant port/socket for the entire lifetime of `keeld`, zero port drift).
+    pub async fn attach_external_endpoint(
+        self: &Arc<Self>,
+        port: u16,
+        url: String,
+    ) -> (axum::Router, McpHubInfo) {
+        let bridge_binary = find_bridge_binary();
+        let router = server::build_router(McpServerState {
+            swarm: self.swarm.clone(),
+            diagnostics: self.diagnostics.clone(),
+            port,
+        });
+        {
+            let mut rt = self.runtime.write().await;
+            rt.running = true;
+            rt.port = port;
+            rt.url = url;
+            rt.bridge_binary = bridge_binary;
+            rt.shutdown_tx = None;
+        }
+        (router, self.info().await)
+    }
+
     pub async fn stop(&self) {
         let tx = {
             let mut rt = self.runtime.write().await;

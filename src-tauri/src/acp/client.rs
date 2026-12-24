@@ -1381,6 +1381,8 @@ pub struct AcpSessionOpenConfig {
     pub cwd: String,
     pub mcp_url: Option<String>,
     pub bridge_binary: Option<String>,
+    pub mcp_auth_token: Option<String>,
+    pub mcp_data_dir: Option<String>,
     pub resume_acp_session_id: Option<String>,
     pub handshake_timeout: Duration,
     pub initial_config_overrides: Vec<(String, String)>,
@@ -1402,6 +1404,13 @@ pub(crate) struct SessionPolicyContext {
     pub cwd_path: Option<PathBuf>,
 }
 
+static PROCESS_MONOTONIC_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+fn monotonic_now_ms() -> u64 {
+    let origin = PROCESS_MONOTONIC_EPOCH.get_or_init(Instant::now);
+    origin.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
 /// Per-session routing state registered in `AcpDaemonTransport.sessions` keyed by remote `acp_session_id`.
 pub struct AcpSessionSlot {
     pub session_id: String,
@@ -1420,6 +1429,7 @@ pub struct AcpSessionSlot {
     delta_batcher: AsyncChunkBatcher,
     replaying_history: Arc<AtomicBool>,
     activity_tx: watch::Sender<u64>,
+    last_activity_ms: AtomicU64,
     turn_settled_notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
     events: Arc<dyn EventSink>,
@@ -1507,6 +1517,7 @@ impl AcpSessionSlot {
             delta_batcher,
             replaying_history: Arc::new(AtomicBool::new(false)),
             activity_tx,
+            last_activity_ms: AtomicU64::new(monotonic_now_ms()),
             turn_settled_notify: Arc::new(Notify::new()),
             closed: Arc::new(AtomicBool::new(false)),
             events,
@@ -2481,6 +2492,11 @@ impl AcpDaemonTransport {
                     caps.supports_http_mcp,
                     cfg.prefer_http_mcp,
                 );
+                protocol::apply_keel_mcp_runtime_context(
+                    &mut resume_params,
+                    cfg.mcp_auth_token.as_deref(),
+                    cfg.mcp_data_dir.as_deref(),
+                );
                 protocol::merge_extra_mcp_servers(&mut resume_params, &cfg.extra_mcp_servers);
                 match self
                     .rpc_call("session/resume", resume_params, cfg.handshake_timeout)
@@ -2534,6 +2550,11 @@ impl AcpDaemonTransport {
                     cfg.bridge_binary.as_deref(),
                     caps.supports_http_mcp,
                     cfg.prefer_http_mcp,
+                );
+                protocol::apply_keel_mcp_runtime_context(
+                    &mut load_params,
+                    cfg.mcp_auth_token.as_deref(),
+                    cfg.mcp_data_dir.as_deref(),
                 );
                 protocol::merge_extra_mcp_servers(&mut load_params, &cfg.extra_mcp_servers);
                 let load_outcome = self
@@ -2600,6 +2621,11 @@ impl AcpDaemonTransport {
                 cfg.prefer_http_mcp,
                 effective_sys_prompt,
                 effective_add_dirs,
+            );
+            protocol::apply_keel_mcp_runtime_context(
+                &mut new_params,
+                cfg.mcp_auth_token.as_deref(),
+                cfg.mcp_data_dir.as_deref(),
             );
             protocol::merge_extra_mcp_servers(&mut new_params, &cfg.extra_mcp_servers);
 
@@ -2732,6 +2758,45 @@ impl AcpDaemonTransport {
         pending_permissions: Arc<RwLock<HashMap<String, PendingPermission>>>,
         caches: SharedSessionCaches,
     ) -> Result<Arc<AcpStdioClient>> {
+        self.fork_session_with_mcp_context(
+            source_acp_session_id,
+            new_session_id,
+            target_thread_id,
+            cwd,
+            mcp_url,
+            bridge_binary,
+            None,
+            None,
+            prefer_http_mcp,
+            extra_mcp_servers,
+            timeout,
+            store,
+            events,
+            pending_permissions,
+            caches,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fork_session_with_mcp_context(
+        self: &Arc<Self>,
+        source_acp_session_id: &str,
+        new_session_id: String,
+        target_thread_id: String,
+        cwd: String,
+        mcp_url: Option<&str>,
+        bridge_binary: Option<&str>,
+        mcp_auth_token: Option<&str>,
+        mcp_data_dir: Option<&str>,
+        prefer_http_mcp: bool,
+        extra_mcp_servers: &[Value],
+        timeout: Duration,
+        store: Arc<dyn StoreApi>,
+        events: Arc<dyn EventSink>,
+        pending_permissions: Arc<RwLock<HashMap<String, PendingPermission>>>,
+        caches: SharedSessionCaches,
+    ) -> Result<Arc<AcpStdioClient>> {
         if self.is_closed() {
             return Err(anyhow!(
                 "ACP transport for {} is closed",
@@ -2754,6 +2819,7 @@ impl AcpDaemonTransport {
             self.capabilities.supports_http_mcp,
             prefer_http_mcp,
         );
+        protocol::apply_keel_mcp_runtime_context(&mut params, mcp_auth_token, mcp_data_dir);
         protocol::merge_extra_mcp_servers(&mut params, extra_mcp_servers);
         let result = self.rpc_call("session/fork", params, timeout).await?;
         let new_acp_sid = result
@@ -3175,11 +3241,63 @@ impl AcpStdioClient {
         pending_permissions: Arc<RwLock<HashMap<String, PendingPermission>>>,
         caches: SharedSessionCaches,
     ) -> Result<Arc<Self>> {
+        Self::spawn_and_handshake_with_mcp_context(
+            cfg,
+            initial_mode,
+            system_prompt_append,
+            additional_directories,
+            prefer_http_mcp,
+            extra_mcp_servers,
+            None,
+            None,
+            store,
+            events,
+            pending_permissions,
+            caches,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_and_handshake_with_mcp_context(
+        cfg: AcpLaunchConfig,
+        initial_mode: Option<String>,
+        system_prompt_append: Option<String>,
+        additional_directories: Vec<String>,
+        prefer_http_mcp: bool,
+        extra_mcp_servers: Vec<Value>,
+        mcp_auth_token: Option<String>,
+        explicit_mcp_data_dir: Option<String>,
+        store: Arc<dyn StoreApi>,
+        events: Arc<dyn EventSink>,
+        pending_permissions: Arc<RwLock<HashMap<String, PendingPermission>>>,
+        caches: SharedSessionCaches,
+    ) -> Result<Arc<Self>> {
+        let mut env = cfg.env;
+        if let Some(ref dir) = explicit_mcp_data_dir {
+            if !dir.trim().is_empty() && !env.contains_key("KEEL_DATA_DIR") {
+                env.insert("KEEL_DATA_DIR".to_string(), dir.clone());
+            }
+        }
+        if !env.contains_key("KEEL_DATA_DIR") {
+            if let Ok(settings) = store.get_settings() {
+                let raw_dir = settings.data_dir.trim();
+                if !raw_dir.is_empty() && !raw_dir.starts_with('~') {
+                    let candidate = PathBuf::from(raw_dir);
+                    if candidate.is_dir() {
+                        env.insert("KEEL_DATA_DIR".to_string(), raw_dir.to_string());
+                    }
+                }
+            }
+        }
+        let resolved_mcp_data_dir = explicit_mcp_data_dir
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| env.get("KEEL_DATA_DIR").cloned());
         let transport = AcpDaemonTransport::spawn_and_initialize(AcpDaemonLaunchConfig {
             engine: cfg.engine,
             binary: cfg.binary,
             args: cfg.args,
-            env: cfg.env,
+            env,
             cwd: Some(cfg.cwd.clone()),
             mcp_url: cfg.mcp_url.clone(),
             thread_id_env: Some(cfg.thread_id.clone()),
@@ -3199,6 +3317,8 @@ impl AcpStdioClient {
                     cwd: cfg.cwd,
                     mcp_url: cfg.mcp_url,
                     bridge_binary: cfg.bridge_binary,
+                    mcp_auth_token,
+                    mcp_data_dir: resolved_mcp_data_dir,
                     resume_acp_session_id: cfg.resume_acp_session_id,
                     handshake_timeout: cfg.handshake_timeout,
                     initial_config_overrides: cfg.initial_config_overrides,
@@ -3366,11 +3486,30 @@ impl AcpStdioClient {
     }
 
     pub fn touch_activity(&self) {
+        self.slot
+            .last_activity_ms
+            .store(monotonic_now_ms(), Ordering::Relaxed);
         let _ = self.slot.activity_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Monotonic elapsed duration since the last observed ACP activity on this session.
+    pub fn idle_duration(&self) -> Duration {
+        let last = self.slot.last_activity_ms.load(Ordering::Relaxed);
+        let now = monotonic_now_ms();
+        Duration::from_millis(now.saturating_sub(last))
     }
 
     pub async fn active_turn_id(&self) -> Option<String> {
         self.active_turn_id.read().await.clone()
+    }
+
+    /// Non-blocking fail-safe check used under the `sessions` write lock during idle reaping:
+    /// returns `true` if `active_turn_id` is `Some` OR currently write-locked (turn starting/ending).
+    pub fn has_active_turn_id_nonblocking(&self) -> bool {
+        self.active_turn_id
+            .try_read()
+            .map(|g| g.is_some())
+            .unwrap_or(true)
     }
 
     pub fn in_flight_steer_count(&self) -> usize {
@@ -3609,6 +3748,7 @@ impl AcpStdioClient {
         // Mid-turn steering for `ConcurrentPrompt`/`ExtensionSteer`/`SlashSteerCommand` bypasses this lock
         // via `steer_mid_turn(...)` over the multiplexed `AcpDaemonTransport`.
         let _turn_guard = self.prompt_lock.lock().await;
+        self.touch_activity();
 
         if self.is_closed() {
             return Err(anyhow::Error::new(AcpSessionClosedBeforeOutput {
@@ -3834,6 +3974,7 @@ impl AcpStdioClient {
         // Always drain any coalesced text/thought deltas BEFORE emitting `done` or `error`.
         self.slot.delta_batcher.flush_all();
         *self.active_turn_id.write().await = None;
+        self.touch_activity();
         self.slot.reset_active_tool_tracker();
 
         // Normalize explicit error stopReason responses (`stopReason: "error" | "failed"`)
@@ -5111,6 +5252,8 @@ async fn maybe_bridge_native_question_tool_call(
 }
 
 async fn dispatch_session_update_to_slot(slot: &AcpSessionSlot, params: &Value) {
+    slot.last_activity_ms
+        .store(monotonic_now_ms(), Ordering::Relaxed);
     let _ = slot.activity_tx.send_modify(|n| *n = n.wrapping_add(1));
 
     let update_obj = params.get("update").unwrap_or(params);

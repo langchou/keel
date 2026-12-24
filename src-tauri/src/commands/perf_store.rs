@@ -1,6 +1,7 @@
 use crate::acp::engine_catalog::ENGINE_CATALOG;
 use crate::acp::registry;
 use crate::remote::SeqEventBus;
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::types::{AppSettings, EngineId, EngineInfo};
 use futures_util::future::join_all;
@@ -9,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 use tokio::process::Command;
 
@@ -254,6 +256,7 @@ pub async fn probe_engines_async_inner(
 }
 
 /// Load a cursor-paginated slice of normalized thread messages (`thread_messages`).
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn load_thread_stream(
     state: State<'_, AppState>,
@@ -261,8 +264,9 @@ pub async fn load_thread_stream(
     limit: Option<usize>,
     before_seq: Option<i64>,
 ) -> Result<ThreadStreamPage, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::load_thread_stream_cmd(
-        &state.kernel,
+        kernel,
         thread_id,
         limit,
         before_seq,
@@ -274,18 +278,22 @@ pub async fn load_thread_stream(
 /// Non-blocking engine probe: returns a warm cached or immediate filesystem snapshot right away
 /// and refreshes CLI versions concurrently in the background via `futures_util::future::join_all`,
 /// emitting `"acp:engines_probed"` on `state.event_bus` when finished.
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn probe_engines_async(state: State<'_, AppState>) -> Result<Vec<EngineInfo>, String> {
-    crate::control_plane::dispatch_acp_queue::probe_engines_async_cmd(&state.kernel)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_acp_queue::probe_engines_async_cmd(kernel)
         .await
         .map_err(|e| e.to_string())
 }
 
 /// Collect SQLite storage metrics (DB/WAL size, thread/message counts, journal mode) and live
 /// ACP/PTY concurrency counts.
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn get_perf_diagnostics(state: State<'_, AppState>) -> Result<PerfDiagnostics, String> {
-    crate::control_plane::dispatch_store_workspace::get_perf_diagnostics_cmd(&state.kernel)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_store_workspace::get_perf_diagnostics_cmd(kernel)
         .await
         .map_err(|e| e.to_string())
 }
@@ -299,6 +307,7 @@ mod tests {
     use crate::types::StreamItem;
     use tempfile::TempDir;
 
+    #[cfg(feature = "desktop-gui")]
     #[test]
     fn test_tauri_generate_handler_compiles_for_perf_store_commands() {
         let _builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![

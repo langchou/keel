@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::traits::EventSink;
 use crate::workspace::gitignore::GitIgnoreMatcher;
@@ -10,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 use tokio::sync::watch;
 
@@ -694,16 +696,19 @@ pub fn stop_all_workspace_watchers() {
 
 /* ── 3. Tauri Commands ── */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_watch_start(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<WorkspaceWatchStatus, String> {
-    crate::control_plane::dispatch_git_files::workspace_watch_start_cmd(&state.kernel, repo_path)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::workspace_watch_start_cmd(kernel, repo_path)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_watch_stop(
     repo_path: Option<String>,
@@ -711,6 +716,7 @@ pub async fn workspace_watch_stop(
     global_watcher().stop(repo_path.as_deref())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_watch_status() -> Result<WorkspaceWatchStatus, String> {
     global_watcher().status()

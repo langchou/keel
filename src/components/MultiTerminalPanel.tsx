@@ -16,8 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { useImeGuard } from '../lib/ime';
-import { ipc, subscribeEvent } from '../lib/ipc';
-import type { PtyExitEvent, PtyOutputEvent, ThemeId } from '../types/ipc';
+import { ipc, watchPty } from '../lib/ipc';
+import type { ThemeId } from '../types/ipc';
 import { CollapseRegion } from './motion/CollapseRegion';
 import { XtermTerminal } from './XtermTerminal';
 import '../styles/terminal-rules-orca.css';
@@ -366,14 +366,6 @@ export function MultiTerminalPanel({
     [scheduleBufferRefresh],
   );
 
-  // Active tab ids & focused tab resolution
-  const activeSessionKeys = useMemo(
-    () => new Set(state.tabs.map((t) => makeSessionKey(threadId, t.id))),
-    [state.tabs, threadId],
-  );
-  const activeSessionKeysRef = useRef(activeSessionKeys);
-  activeSessionKeysRef.current = activeSessionKeys;
-
   const focusedTabId = useMemo(() => {
     if (state.splitMode && state.focusedPane === 'secondary' && state.secondaryTabId) {
       const exists = state.tabs.some((t) => t.id === state.secondaryTabId);
@@ -389,41 +381,79 @@ export function MultiTerminalPanel({
 
   const focusedSessionKey = focusedTab ? makeSessionKey(threadId, focusedTab.id) : '';
 
-  // Subscribe to live PTY output & exit events for all tabs in this thread
+  // Stable signature of active tab session keys so `watchPty` only rebinds when tabs are added/removed
+  const tabSessionKeysSignature = useMemo(
+    () => state.tabs.map((t) => makeSessionKey(threadId, t.id)).join('\0'),
+    [state.tabs, threadId],
+  );
+
+  // Subscribe to live PTY output, exit & soft-watermark lagged recovery via `watchPty` for every tab in this thread
   useEffect(() => {
+    const keys = tabSessionKeysSignature ? tabSessionKeysSignature.split('\0') : [];
+    if (keys.length === 0) return;
+
     let disposed = false;
     const unlisteners: Array<() => void> = [];
+    const laggingKeys = new Set<string>();
 
     const setup = async () => {
-      const uOut = await subscribeEvent<PtyOutputEvent>('pty:output', (ev) => {
-        if (disposed) return;
-        if (!activeSessionKeysRef.current.has(ev.sessionKey)) return;
-        appendPlainBuffer(ev.sessionKey, ev.data);
-      });
-      const uExit = await subscribeEvent<PtyExitEvent>('pty:exit', (ev) => {
-        if (disposed) return;
-        if (!activeSessionKeysRef.current.has(ev.sessionKey)) return;
-        setState((prev) => ({
-          ...prev,
-          tabs: prev.tabs.map((tab) =>
-            makeSessionKey(threadId, tab.id) === ev.sessionKey
-              ? { ...tab, running: false, exitedCode: ev.exitCode ?? 0 }
-              : tab,
-          ),
-        }));
-      });
-      unlisteners.push(uOut, uExit);
+      const results = await Promise.allSettled(
+        keys.map((sk) =>
+          watchPty(sk, {
+            onOutput: (data) => {
+              if (disposed) return;
+              appendPlainBuffer(sk, data);
+            },
+            onExit: (exitCode) => {
+              if (disposed) return;
+              setState((prev) => ({
+                ...prev,
+                tabs: prev.tabs.map((tab) =>
+                  makeSessionKey(threadId, tab.id) === sk
+                    ? { ...tab, running: false, exitedCode: exitCode ?? 0 }
+                    : tab,
+                ),
+              }));
+            },
+            onLagged: () => {
+              if (disposed || laggingKeys.has(sk)) return;
+              laggingKeys.add(sk);
+              void ipc
+                .ptySnapshot(sk)
+                .then((snap) => {
+                  if (disposed || !snap) return;
+                  const clean = stripAnsiCodes(snap);
+                  const bounded =
+                    clean.length > MAX_BUFFER_CHARS
+                      ? clean.slice(clean.length - MAX_BUFFER_CHARS)
+                      : clean;
+                  outputMapRef.current.set(sk, bounded);
+                  scheduleBufferRefresh();
+                })
+                .catch(() => {})
+                .finally(() => {
+                  laggingKeys.delete(sk);
+                });
+            },
+          }),
+        ),
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          unlisteners.push(r.value);
+        }
+      }
       if (disposed) {
         unlisteners.forEach((fn) => fn());
       }
     };
 
-    void setup();
+    void setup().catch(() => {});
     return () => {
       disposed = true;
       unlisteners.forEach((fn) => fn());
     };
-  }, [appendPlainBuffer, threadId]);
+  }, [appendPlainBuffer, scheduleBufferRefresh, tabSessionKeysSignature, threadId]);
 
   // Hydrate snapshot from Rust PtyManager whenever focused session changes or Find opens
   useEffect(() => {

@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::workspace::code_search::{
     extract_file_symbols, is_probably_binary, search_workspace_content, CodeSearchRequest,
@@ -7,6 +8,7 @@ use crate::workspace::path_guard::{validate_workspace_path, validate_workspace_s
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 pub(crate) fn workspace_search_content_confined(
@@ -75,24 +77,28 @@ pub(crate) fn workspace_file_symbols_confined(
     Ok(extract_file_symbols(&validated_path, &content))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_search_content(
     state: State<'_, AppState>,
     req: CodeSearchRequest,
 ) -> Result<CodeSearchResponse, String> {
-    crate::control_plane::dispatch_git_files::workspace_search_content_cmd(&state.kernel, req)
+    let kernel = state.embedded_kernel()?;
+    crate::control_plane::dispatch_git_files::workspace_search_content_cmd(kernel, req)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn workspace_file_symbols(
     state: State<'_, AppState>,
     path: String,
     repo_root: Option<String>,
 ) -> Result<Vec<CodeSymbolItem>, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_git_files::workspace_file_symbols_cmd(
-        &state.kernel,
+        kernel,
         path,
         repo_root,
     )

@@ -914,6 +914,8 @@ pub struct AppSettings {
     pub push_webhook_url: Option<String>,
     #[serde(default = "default_true")]
     pub queue_follow_ups_while_busy: bool,
+    #[serde(default)]
+    pub embedded_kernel_fallback: bool,
     pub data_dir: String,
     pub config_path: String,
 }
@@ -936,6 +938,7 @@ impl Default for AppSettings {
             update_include_prerelease: false,
             push_webhook_url: None,
             queue_follow_ups_while_busy: true,
+            embedded_kernel_fallback: false,
             data_dir: "~/.keel".to_string(),
             config_path: "~/.keel/config.toml".to_string(),
         }
@@ -969,8 +972,58 @@ impl std::fmt::Debug for AppSettings {
                 "queue_follow_ups_while_busy",
                 &self.queue_follow_ups_while_busy,
             )
+            .field("embedded_kernel_fallback", &self.embedded_kernel_fallback)
             .field("data_dir", &self.data_dir)
             .field("config_path", &self.config_path)
+            .finish()
+    }
+}
+
+/// Runtime status of the local `keeld` microkernel daemon (or in-process embedded fallback)
+/// returned by `host_daemon_status` / `host_daemon_ensure` / `host_daemon_drain_restart`
+/// and broadcast via Tauri event `"host:daemon_state_changed"`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostDaemonStatus {
+    /// `"daemon"` | `"embedded"`
+    pub mode: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub version: String,
+    pub protocol_version: u32,
+    pub http_base_url: Option<String>,
+    pub ws_url: Option<String>,
+    /// Local loopback auth token read by the Tauri thin host from `0600 keeld.token`.
+    /// Never transmitted over remote RPC.
+    pub auth_token: Option<String>,
+    pub draining: bool,
+    pub pending_upgrade_version: Option<String>,
+    pub active_turns: usize,
+    pub active_ptys: usize,
+    pub latest_seq: u64,
+    pub socket_path: Option<String>,
+}
+
+impl std::fmt::Debug for HostDaemonStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostDaemonStatus")
+            .field("mode", &self.mode)
+            .field("running", &self.running)
+            .field("pid", &self.pid)
+            .field("version", &self.version)
+            .field("protocol_version", &self.protocol_version)
+            .field("http_base_url", &self.http_base_url)
+            .field("ws_url", &self.ws_url)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("draining", &self.draining)
+            .field("pending_upgrade_version", &self.pending_upgrade_version)
+            .field("active_turns", &self.active_turns)
+            .field("active_ptys", &self.active_ptys)
+            .field("latest_seq", &self.latest_seq)
+            .field("socket_path", &self.socket_path)
             .finish()
     }
 }

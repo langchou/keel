@@ -88,6 +88,10 @@ impl WorkspaceManager {
         self.pty.kill(session_key)
     }
 
+    pub fn pty_kill_all(&self) {
+        self.pty.kill_all()
+    }
+
     pub fn pty_is_alive(&self, session_key: &str) -> bool {
         self.pty.is_alive(session_key)
     }

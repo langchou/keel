@@ -69,6 +69,7 @@ pub enum TrayMenuAction {
     ShowMain,
     NewThread,
     CheckUpdate,
+    CloseWindow,
     Quit,
 }
 
@@ -178,7 +179,8 @@ pub fn parse_tray_menu_action(menu_id: &str) -> Option<TrayMenuAction> {
         "show_main" => Some(TrayMenuAction::ShowMain),
         "new_thread" => Some(TrayMenuAction::NewThread),
         "check_update" => Some(TrayMenuAction::CheckUpdate),
-        "quit" => Some(TrayMenuAction::Quit),
+        "close_window" => Some(TrayMenuAction::CloseWindow),
+        "quit" | "quit_full" => Some(TrayMenuAction::Quit),
         _ => None,
     }
 }
@@ -401,7 +403,10 @@ fn build_tray_menu<R: tauri::Runtime>(
         .map_err(|e| format!("failed to build check_update item: {e}"))?;
     let quit_sep = PredefinedMenuItem::separator(app)
         .map_err(|e| format!("failed to build tray quit separator: {e}"))?;
-    let quit = MenuItemBuilder::with_id("quit", "退出 Keel")
+    let close_window = MenuItemBuilder::with_id("close_window", "关闭窗口（后台继续运行）")
+        .build(app)
+        .map_err(|e| format!("failed to build close_window item: {e}"))?;
+    let quit = MenuItemBuilder::with_id("quit_full", "完全退出 Keel（停止后台守护进程）")
         .build(app)
         .map_err(|e| format!("failed to build quit item: {e}"))?;
 
@@ -410,26 +415,27 @@ fn build_tray_menu<R: tauri::Runtime>(
         .item(&new_thread)
         .item(&check_update)
         .item(&quit_sep)
+        .item(&close_window)
         .item(&quit)
         .build()
         .map_err(|e| format!("failed to assemble tray menu: {e}"))
 }
 
 /// Restores, unminimizes, shows, and focuses the `"main"` webview window.
-pub fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
+/// If `"main"` was destroyed on close to save WebKit memory, recreates it on demand.
+pub fn focus_main_window(app: &tauri::AppHandle) {
+    if let Err(err) = crate::host_shell::window_lifecycle::ensure_or_create_main_window(app) {
+        tracing::warn!("Failed to focus or recreate main window: {err}");
     }
 }
 
-/// Focuses the `"main"` window and emits `"tray:focus_thread"` (`{ threadId }`).
-pub fn emit_focus_thread<R: tauri::Runtime>(app: &tauri::AppHandle<R>, thread_id: &str) {
+/// Focuses (or recreates) the `"main"` window and emits `"tray:focus_thread"` (`{ threadId }`).
+pub fn emit_focus_thread(app: &tauri::AppHandle, thread_id: &str) {
     let clean = sanitize_notification_text(thread_id, 128);
     if clean.is_empty() {
         return;
     }
+    let _ = record_pending_focus_thread(&clean);
     focus_main_window(app);
     let _ = app.emit(
         TRAY_EVENT_FOCUS_THREAD,
@@ -438,7 +444,7 @@ pub fn emit_focus_thread<R: tauri::Runtime>(app: &tauri::AppHandle<R>, thread_id
 }
 
 /// Handles an incoming `keel://thread/<id>` deep link by focusing Keel and emitting `"tray:focus_thread"`.
-pub fn handle_thread_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url: &str) -> bool {
+pub fn handle_thread_deep_link(app: &tauri::AppHandle, url: &str) -> bool {
     let Some(thread_id) = parse_keel_thread_deep_link(url) else {
         return false;
     };
@@ -448,17 +454,37 @@ pub fn handle_thread_deep_link<R: tauri::Runtime>(app: &tauri::AppHandle<R>, url
 }
 
 /// Handles any incoming `keel://` deep link, routing `keel://auth/callback?...` into `AccountManager`
-/// and `keel://thread/<id>` into the thread focus handler.
+/// (both in embedded escape-hatch mode and over detached `keeld` loopback RPC) and
+/// `keel://thread/<id>` into the thread focus handler.
 pub fn handle_keel_deep_link(app: &tauri::AppHandle, url: &str) -> bool {
     if crate::account::parse_keel_auth_deep_link(url).is_some() {
         focus_main_window(app);
         if let Some(state) = app.try_state::<crate::state::AppState>() {
-            let account = state.account.clone();
             let raw_url = url.to_string();
+            if let Some(ref kernel) = state.embedded_kernel {
+                let account = kernel.account.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = account.handle_auth_deep_link(&raw_url).await {
+                        tracing::warn!("Failed to process keel://auth/callback deep link: {err}");
+                    }
+                });
+                return true;
+            }
+            let supervisor = state.daemon_supervisor.clone();
+            let app_clone = app.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(err) = account.handle_auth_deep_link(&raw_url).await {
-                    tracing::warn!("Failed to process keel://auth/callback deep link: {err}");
+                if let Err(err) = supervisor
+                    .call_rpc(
+                        "account_handle_auth_deep_link",
+                        serde_json::json!({ "url": raw_url }),
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to forward keel://auth/callback deep link to keeld: {err:#}"
+                    );
                 }
+                let _ = app_clone.emit("keel:auth_deep_link", serde_json::json!({ "url": raw_url }));
             });
             return true;
         }
@@ -466,7 +492,7 @@ pub fn handle_keel_deep_link(app: &tauri::AppHandle, url: &str) -> bool {
     handle_thread_deep_link(app, url)
 }
 
-fn dispatch_tray_menu_action<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
+fn dispatch_tray_menu_action(app: &tauri::AppHandle, menu_id: &str) {
     let Some(action) = parse_tray_menu_action(menu_id) else {
         return;
     };
@@ -486,10 +512,11 @@ fn dispatch_tray_menu_action<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_
             focus_main_window(app);
             let _ = app.emit(TRAY_EVENT_CHECK_UPDATE, serde_json::json!({}));
         }
+        TrayMenuAction::CloseWindow => {
+            crate::host_shell::window_lifecycle::close_main_window_keep_background(app);
+        }
         TrayMenuAction::Quit => {
-            crate::bot_scheduler::stop_desktop_bot_scheduler();
-            crate::tray_notify::release_global_keep_awake();
-            app.exit(0);
+            crate::host_shell::window_lifecycle::request_full_quit_from_tray(app.clone());
         }
     }
 }
@@ -601,6 +628,30 @@ fn send_thread_os_notification(
     send_os_notification(title, body, subtitle).map_err(|e| e.to_string())
 }
 
+/// Send a clickable thread-linked native OS notification from background headless loops
+/// (e.g., `daemon_supervisor` when `"main"` WebView is destroyed) so clicking jumps right back
+/// to the thread via `keel://thread/<tid>` on macOS `terminal-notifier` or records pending focus.
+pub async fn notify_thread_background(
+    thread_id: &str,
+    title: &str,
+    body: &str,
+    subtitle: Option<&str>,
+) {
+    let recorded_tid = record_pending_focus_thread(thread_id).unwrap_or_default();
+    let title_owned = title.to_string();
+    let body_owned = body.to_string();
+    let subtitle_owned = subtitle.map(str::to_string);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = send_thread_os_notification(
+            &recorded_tid,
+            &title_owned,
+            &body_owned,
+            subtitle_owned.as_deref(),
+        );
+    })
+    .await;
+}
+
 fn is_main_window_focused(app: &tauri::AppHandle) -> Option<bool> {
     app.get_webview_window("main")
         .and_then(|w| w.is_focused().ok())
@@ -608,15 +659,17 @@ fn is_main_window_focused(app: &tauri::AppHandle) -> Option<bool> {
 
 /* ── 5. Tauri Commands ── */
 
-#[tauri::command]
-pub async fn tray_update_summary(
-    app: tauri::AppHandle,
+/// Apply a live summary update to the native tray menu, tooltip, and macOS menu bar title.
+/// Shared by both the `tray_update_summary` Tauri command and the headless `daemon_supervisor`
+/// background sync loop when `"main"` WebView is destroyed.
+pub fn apply_tray_summary(
+    app: &tauri::AppHandle,
     running_count: u32,
     pending_approval_count: u32,
-    items: Vec<TrayThreadSummary>,
+    items: &[TrayThreadSummary],
 ) -> Result<TraySummaryStatus, String> {
     let tray_present = if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let menu = build_tray_menu(&app, running_count, pending_approval_count, &items)?;
+        let menu = build_tray_menu(app, running_count, pending_approval_count, items)?;
         tray.set_menu(Some(menu))
             .map_err(|e| format!("failed to update tray menu: {e}"))?;
 
@@ -655,6 +708,16 @@ pub async fn tray_update_summary(
     };
 
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn tray_update_summary(
+    app: tauri::AppHandle,
+    running_count: u32,
+    pending_approval_count: u32,
+    items: Vec<TrayThreadSummary>,
+) -> Result<TraySummaryStatus, String> {
+    apply_tray_summary(&app, running_count, pending_approval_count, &items)
 }
 
 #[tauri::command]
@@ -780,7 +843,15 @@ mod tests {
             parse_tray_menu_action("check_update"),
             Some(TrayMenuAction::CheckUpdate)
         );
+        assert_eq!(
+            parse_tray_menu_action("close_window"),
+            Some(TrayMenuAction::CloseWindow)
+        );
         assert_eq!(parse_tray_menu_action("quit"), Some(TrayMenuAction::Quit));
+        assert_eq!(
+            parse_tray_menu_action("quit_full"),
+            Some(TrayMenuAction::Quit)
+        );
         assert_eq!(parse_tray_menu_action("status_header"), None);
     }
 

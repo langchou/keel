@@ -1,7 +1,7 @@
 {
   "name": "@keel/web",
   "private": true,
-  "version": "0.4.28",
+  "version": "0.4.29",
   "description": "Keel Official Web Homepage & Self-Hosted Account Portal",
   "license": "SEE LICENSE IN ../../LICENSE",
   "repository": {

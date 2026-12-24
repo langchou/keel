@@ -297,6 +297,7 @@ pub const CONTROL_PLANE_METHODS: &[&str] = &[
     "account_backup_mesh_vault",
     "account_restore_mesh_vault",
     "account_delete_mesh_vault",
+    "account_handle_auth_deep_link",
 ];
 
 /// High-risk host-local governance, credential, firewall-mutation, extension-install, and
@@ -413,6 +414,7 @@ pub const REMOTE_LOCAL_ONLY_METHODS: &[&str] = &[
     "account_backup_mesh_vault",
     "account_restore_mesh_vault",
     "account_delete_mesh_vault",
+    "account_handle_auth_deep_link",
 ];
 
 #[derive(Debug, Clone)]

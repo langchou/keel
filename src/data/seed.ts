@@ -114,6 +114,7 @@ export const INITIAL_SETTINGS: AppSettings = {
   updateIncludePrerelease: false,
   pushWebhookUrl: null,
   queueFollowUpsWhileBusy: true,
+  embeddedKernelFallback: false,
 };
 
 export const INITIAL_ENGINES: EngineInfo[] = buildInitialEngines();

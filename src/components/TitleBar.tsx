@@ -22,6 +22,7 @@ import {
   type WindowPlatform,
 } from '../lib/window';
 import { DecisionCapsule, type DecisionCapsuleItem } from './motion/DecisionCapsule';
+import { DaemonStatusPill } from './DaemonStatusPill';
 import { TriageInboxPopover, type TriageInboxPopoverProps } from './TriageInboxPopover';
 import { KeelBrandMark } from './VendorLogo';
 import '../styles/self-debug.css';
@@ -54,6 +55,7 @@ export interface TitleBarProps {
   isMeshView?: boolean;
   onOpenMesh?: () => void;
   triageInboxProps?: Omit<TriageInboxPopoverProps, 'placement' | 'compact'> | null;
+  onNotify?: (text: string, tone?: 'emerald' | 'amber') => void;
 }
 
 export function TitleBar({
@@ -83,6 +85,7 @@ export function TitleBar({
   isMeshView = false,
   onOpenMesh,
   triageInboxProps = null,
+  onNotify,
 }: TitleBarProps) {
   const sidebarShortcut = modKey === '⌘' ? '⌘B' : 'Ctrl+B';
   const searchShortcut = modKey === '⌘' ? '⌘K' : 'Ctrl+K';
@@ -130,7 +133,12 @@ export function TitleBar({
 
   const handleBarDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, .dec-capsule-wrap, .dec-popover, .ois-inbox-root, .ois-inbox-popover')) return;
+    if (
+      target?.closest(
+        'button, .dec-capsule-wrap, .dec-popover, .ois-inbox-root, .ois-inbox-popover, .daemon-status-pill',
+      )
+    )
+      return;
     // In Tauri v2, elements carrying data-tauri-drag-region already invoke toggle_maximize on mousedown detail===2.
     if (isDesktop && target?.hasAttribute('data-tauri-drag-region')) return;
     void toggleMaximizeWindow();
@@ -201,6 +209,8 @@ export function TitleBar({
       </div>
 
       <div className="titlebar-right" data-tauri-drag-region>
+        <DaemonStatusPill onNotify={onNotify} />
+
         {(installingUpdate || readyToRestartVersion || updateAvailableVersion) &&
           (onPromptRestartUpdate || onOpenUpdates) && (
             <button

@@ -143,6 +143,8 @@ import {
 import { buildMainContextMenuEntries } from './components/mainContextMenuBuilder';
 import { clearXtermInstance } from './components/XtermTerminal';
 import { createEmptyDraftThread, createSeedBootstrapState, GLOBAL_SPACE_ID, THEMES } from './data/seed';
+import { mergeHydratedPendingApprovals } from './lib/daemonUiModel';
+import { getDaemonRuntime } from './lib/transport';
 import { resolveSafeWorkspaceScanPath } from './lib/workspacePathGuard';
 import {
   appendComposerDraftAttachments,
@@ -338,6 +340,7 @@ import type {
   QueuedSendNowMode,
   StarterPromptItem,
   ThreadQueueSnapshot,
+  ThreadStreamPage,
   WorkspaceTreeNode,
   InlineNote,
   KeelExtension,
@@ -758,6 +761,54 @@ export default function App() {
   >({});
   const streamPageMetaByThreadRef = useRef(streamPageMetaByThread);
   streamPageMetaByThreadRef.current = streamPageMetaByThread;
+  const skipBootstrapStreamHydrationRef = useRef<{ threadId: string; hydratedAt: number } | null>(
+    null,
+  );
+
+  const applyHydratedThreadStreamPage = useCallback((tid: string, page: ThreadStreamPage) => {
+    const currentProj = projectsRef.current.find((p) => p.id === tid);
+    const existingMeta = streamPageMetaByThreadRef.current[tid];
+    const currentWasHydrated = Boolean(existingMeta && !existingMeta.loadFailed);
+    const overlapsCurrent =
+      currentProj != null && hasStreamOverlap(page.items, currentProj.stream);
+
+    setStreamPageMetaByThread((prev) => {
+      const existing = prev[tid];
+      const keepOlderBoundary =
+        overlapsCurrent &&
+        existing != null &&
+        !existing.loadFailed &&
+        existing.oldestSeq != null &&
+        page.oldestSeq != null &&
+        existing.oldestSeq < page.oldestSeq;
+      return {
+        ...prev,
+        [tid]: {
+          hasMore: keepOlderBoundary ? existing.hasMore : page.hasMore,
+          oldestSeq: keepOlderBoundary ? existing.oldestSeq : page.oldestSeq,
+          totalCount: keepOlderBoundary
+            ? Math.max(existing.totalCount, page.totalCount)
+            : page.totalCount,
+          loading: false,
+          loadFailed: false,
+        },
+      };
+    });
+    if (page.totalCount > 0) {
+      sessionCreatedEmptyThreadIdsRef.current.delete(tid);
+    }
+    if (page.items.length > 0) {
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== tid) return p;
+          const merged = mergeHydratedThreadStream(page.items, p.stream, {
+            currentWasHydrated,
+          });
+          return merged === p.stream ? p : { ...p, stream: merged };
+        }),
+      );
+    }
+  }, []);
   const sessionCreatedEmptyThreadIdsRef = useRef<Set<string>>(new Set());
   const hydratedChildBootstrapSeqRef = useRef<Map<string, number>>(new Map());
 
@@ -1158,6 +1209,7 @@ export default function App() {
         setProjects(reconciledProjects);
       }
       setBootstrapSeq((n) => n + 1);
+      getDaemonRuntime().markBootstrapCompleted();
       // Prune stale busy flags for threads that are already settled in the authoritative snapshot
       if (busyThreadsRef.current.size > 0) {
         let busyChanged = false;
@@ -1220,7 +1272,7 @@ export default function App() {
         setLeadEngine(initialEngine);
         setActiveProjId(first.id);
         setActiveRepo(first.repo);
-        if (!urlDeepLink.stage) {
+        if (!urlDeepLink.stage && !hydration?.preserveCurrentThread) {
           setOpenStageTabs([]);
           setStageOpen(false);
         }
@@ -1228,7 +1280,7 @@ export default function App() {
         setLeadEngine(fallbackBootEngine);
         setActiveRepo(boot.repos[0]?.id ?? GLOBAL_SPACE_ID);
         setActiveProjId('draft-welcome');
-        if (!urlDeepLink.stage) {
+        if (!urlDeepLink.stage && !hydration?.preserveCurrentThread) {
           setOpenStageTabs([]);
           setStageOpen(false);
         }
@@ -2009,10 +2061,11 @@ export default function App() {
         configSwitchSeqByEngineRef.current = {};
         botDefaultSyncedThreadsRef.current.clear();
         const botsSeq = ++sharedBotsSeqRef.current;
-        const [boot, flagsList, botsList] = await Promise.all([
+        const [boot, flagsList, botsList, approvalsList] = await Promise.all([
           ipc.bootstrapState(),
           ipc.listThreadFlags().catch(() => null),
           ipc.listSharedBots().catch(() => null),
+          ipc.getPendingApprovals().catch(() => null),
         ]);
         if (hostId !== activeHostIdRef.current) return;
         const nextFlags: Record<string, ThreadFlagsRecord> = {};
@@ -2027,6 +2080,11 @@ export default function App() {
         let resolvedBots = sharedBotsRef.current;
         if (commitSharedBots(nextBots, botsSeq, hostId)) {
           resolvedBots = nextBots;
+        }
+        if (Array.isArray(approvalsList)) {
+          setPendingPermissions((prev) =>
+            mergeHydratedPendingApprovals(prev, approvalsList, { replace: false }),
+          );
         }
         applyBootstrapState(boot, { threadFlags: nextFlags, bots: resolvedBots });
         const hostLabel =
@@ -2071,25 +2129,42 @@ export default function App() {
     const reqHostId = activeHostIdRef.current;
     const botsSeq = ++sharedBotsSeqRef.current;
     setLoadingBots(true);
-    const flagsPromise = ipc.listThreadFlags().catch(() => null);
-    const botsPromise = ipc
-      .listSharedBots()
-      .catch(() => null)
-      .finally(() => {
+
+    const bootstrapApp = async () => {
+      // Ensure local `keeld` transport (if available) is activated before first RPCs;
+      // falls back silently to in-process Tauri transport in embedded/mock/web modes.
+      await getDaemonRuntime().initialize().catch(() => {});
+      if (!alive || reqHostId !== activeHostIdRef.current) {
         if (alive) setLoadingBots(false);
-      });
-    void refreshRemoteHosts();
-    void refreshMeshAndBots({ skipBots: true });
-    // Non-blocking startup engine probe: returns fast filesystem snapshot right away and emits `acp:engines_probed` when concurrent version probing finishes.
-    void ipc
-      .probeEnginesAsync()
-      .then((fastEngines) => {
-        if (!alive || !fastEngines.length) return;
-        setEngines(fastEngines);
-      })
-      .catch(() => {});
-    Promise.all([ipc.bootstrapState(), flagsPromise, botsPromise])
-      .then(([boot, flagsList, botsList]) => {
+        return;
+      }
+
+      const flagsPromise = ipc.listThreadFlags().catch(() => null);
+      const botsPromise = ipc
+        .listSharedBots()
+        .catch(() => null)
+        .finally(() => {
+          if (alive) setLoadingBots(false);
+        });
+      const approvalsPromise = ipc.getPendingApprovals().catch(() => null);
+      void refreshRemoteHosts();
+      void refreshMeshAndBots({ skipBots: true });
+      // Non-blocking startup engine probe: returns fast filesystem snapshot right away and emits `acp:engines_probed` when concurrent version probing finishes.
+      void ipc
+        .probeEnginesAsync()
+        .then((fastEngines) => {
+          if (!alive || !fastEngines.length) return;
+          setEngines(fastEngines);
+        })
+        .catch(() => {});
+
+      try {
+        const [boot, flagsList, botsList, approvalsList] = await Promise.all([
+          ipc.bootstrapState(),
+          flagsPromise,
+          botsPromise,
+          approvalsPromise,
+        ]);
         if (!alive || reqHostId !== activeHostIdRef.current) return;
         let resolvedFlags = threadFlagsRef.current;
         if (Array.isArray(flagsList)) {
@@ -2105,15 +2180,22 @@ export default function App() {
         if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, reqHostId)) {
           resolvedBots = botsList;
         }
+        if (Array.isArray(approvalsList) && approvalsList.length > 0) {
+          setPendingPermissions((prev) =>
+            mergeHydratedPendingApprovals(prev, approvalsList, { replace: false }),
+          );
+        }
         applyBootstrapState(boot, { threadFlags: resolvedFlags, bots: resolvedBots });
         void refreshEngineHealthInBackground();
-      })
-      .catch(() => {
+      } catch {
         if (alive) {
           notify('加载本地数据失败', 'amber');
           void refreshEngineHealthInBackground();
         }
-      });
+      }
+    };
+
+    void bootstrapApp();
     return () => {
       alive = false;
     };
@@ -2238,8 +2320,18 @@ export default function App() {
         }
       });
 
+      let permArriveSeq = 0;
+      const permArrivedSeqById = new Map<string, number>();
+
       const u2 = await subscribeEvent<AcpPermissionRequestEvent>('acp:permission_request', (ev) => {
         if (disposed) return;
+        if (ev.requestId) {
+          permArrivedSeqById.set(ev.requestId, ++permArriveSeq);
+          if (permArrivedSeqById.size > 256) {
+            const oldestKey = permArrivedSeqById.keys().next().value;
+            if (oldestKey) permArrivedSeqById.delete(oldestKey);
+          }
+        }
         setPendingPermissions((prev) =>
           prev.some((x) => x.requestId === ev.requestId) ? prev : [...prev, ev],
         );
@@ -2257,6 +2349,16 @@ export default function App() {
             .catch(() => {});
         }
       });
+
+      const u2b = await subscribeEvent<AcpPermissionRequestEvent[]>(
+        'acp:pending_approvals_hydrated',
+        (approvals) => {
+          if (disposed || activeHostIdRef.current !== null || !Array.isArray(approvals)) return;
+          setPendingPermissions((prev) =>
+            mergeHydratedPendingApprovals(prev, approvals, { replace: true }),
+          );
+        },
+      );
 
       const u3 = await subscribeEvent<AcpSessionClosedEvent>('acp:session_closed', (ev) => {
         if (disposed) return;
@@ -2654,42 +2756,175 @@ export default function App() {
         }
       });
 
-      const u19b = await subscribeEvent<{ expectedSeq?: number; latestSeq?: number }>(
-        'transport:replay_gap',
-        () => {
-          if (disposed) return;
-          const targetHostId = activeHostIdRef.current;
-          const botsSeq = ++sharedBotsSeqRef.current;
-          void Promise.all([
-            ipc.bootstrapState(),
-            ipc.listThreadFlags().catch(() => null),
-            ipc.listSharedBots().catch(() => null),
-          ])
-            .then(([boot, flagsList, botsList]) => {
-              if (disposed || targetHostId !== activeHostIdRef.current) return;
-              let resolvedFlags = threadFlagsRef.current;
-              if (Array.isArray(flagsList)) {
-                const map: Record<string, ThreadFlagsRecord> = {};
-                for (const item of flagsList) {
-                  map[item.threadId] = item;
+      let replayGapSeq = 0;
+      const u19b = await subscribeEvent<{
+        expectedSeq?: number;
+        latestSeq?: number;
+        reason?: string;
+      }>('transport:replay_gap', (gapEvent) => {
+        // `transport:replay_gap` belongs strictly to the local `keeld` bus; remote host replay gaps
+        // are handled independently by `u19` (`remote:host_replay_gap`).
+        if (disposed || activeHostIdRef.current !== null) return;
+        const gapSeq = ++replayGapSeq;
+        const isDaemonHotSwap = gapEvent?.reason === 'daemon_hot_swap';
+        const activeTid = activeProjIdRef.current;
+        const canHydrateActiveThread = Boolean(activeTid && !activeTid.startsWith('draft-'));
+
+        // 1. Lightweight targeted re-hydration of active thread stream + in-flight turn snapshot
+        //    + pending approvals so messages & approval cards recover without page reload, draft loss,
+        //    or duplicate `bootstrapSeq` double-fetch.
+        if (canHydrateActiveThread) {
+          skipBootstrapStreamHydrationRef.current = {
+            threadId: activeTid,
+            hydratedAt: Date.now(),
+          };
+          void ipc
+            .loadThreadStream(activeTid, 60, null)
+            .then((page) => {
+              if (disposed || gapSeq !== replayGapSeq || activeHostIdRef.current !== null) {
+                return;
+              }
+              applyHydratedThreadStreamPage(activeTid, page);
+            })
+            .catch(() => {
+              if (disposed || gapSeq !== replayGapSeq || activeHostIdRef.current !== null) {
+                return;
+              }
+              // Clear skip hint on failure so `bootstrapSeq` refresh can retry stream hydration,
+              // and mark `loadFailed` if `bootstrapState` already consumed the hint earlier.
+              const hadUnconsumedHint =
+                skipBootstrapStreamHydrationRef.current?.threadId === activeTid;
+              if (hadUnconsumedHint) {
+                skipBootstrapStreamHydrationRef.current = null;
+              } else {
+                setStreamPageMetaByThread((prev) => {
+                  const existing = prev[activeTid];
+                  return {
+                    ...prev,
+                    [activeTid]: existing
+                      ? { ...existing, loading: false, loadFailed: true }
+                      : {
+                          hasMore: false,
+                          oldestSeq: null,
+                          totalCount: 0,
+                          loading: false,
+                          loadFailed: true,
+                        },
+                  };
+                });
+              }
+            });
+
+          // Unconditionally reconcile active thread's live turn snapshot (O(1) backend memory read):
+          // restores mid-turn streams started while disconnected AND clears stale busy/stream bubbles
+          // after a forced `[立即切换]` or missed `acp:turn_finished`.
+          void ipc
+            .getAcpLiveTurnSnapshot(activeTid)
+            .then((snap) => {
+              if (disposed || gapSeq !== replayGapSeq || activeHostIdRef.current !== null) {
+                return;
+              }
+              if (snap) {
+                if (!busyThreadsRef.current.has(activeTid)) {
+                  busyThreadsRef.current.add(activeTid);
+                  setBusyThreadIds(new Set(busyThreadsRef.current));
                 }
-                resolvedFlags = map;
-                threadFlagsRef.current = map;
-                setThreadFlags(map);
+                hydrateThreadLiveStream(snap);
+                if (snap.planEntries?.length) {
+                  setPlanEntriesByThread((prev) => ({ ...prev, [activeTid]: snap.planEntries }));
+                }
+              } else {
+                const curLive = getThreadStream(activeTid);
+                if (!curLive?.isPendingSession) {
+                  if (curLive) {
+                    clearThreadStream(activeTid);
+                  }
+                  if (busyThreadsRef.current.delete(activeTid)) {
+                    setBusyThreadIds(new Set(busyThreadsRef.current));
+                  }
+                }
               }
-              let resolvedBots = sharedBotsRef.current;
-              if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, targetHostId)) {
-                resolvedBots = botsList;
-              }
-              applyBootstrapState(boot, {
-                threadFlags: resolvedFlags,
-                bots: resolvedBots,
-                preserveCurrentThread: true,
-              });
             })
             .catch(() => {});
-        },
-      );
+        }
+
+        const permSeqBeforeFetch = permArriveSeq;
+        void ipc
+          .getPendingApprovals()
+          .then((approvals) => {
+            if (disposed || gapSeq !== replayGapSeq || activeHostIdRef.current !== null) {
+              return;
+            }
+            if (Array.isArray(approvals)) {
+              setPendingPermissions((prev) => {
+                // Keep any brand-new WS permission requests that arrived while `getPendingApprovals` was in flight
+                const concurrentNew = prev.filter(
+                  (p) => (permArrivedSeqById.get(p.requestId) ?? 0) > permSeqBeforeFetch,
+                );
+                const authoritative =
+                  concurrentNew.length > 0
+                    ? mergeHydratedPendingApprovals(approvals, concurrentNew, { replace: false })
+                    : approvals;
+                return mergeHydratedPendingApprovals(prev, authoritative, { replace: true });
+              });
+            }
+          })
+          .catch(() => {});
+
+        // 2. Refresh lightweight workspace & thread list projection preserving active thread & drafts
+        const botsSeq = ++sharedBotsSeqRef.current;
+        void Promise.all([
+          ipc.bootstrapState(),
+          ipc.listThreadFlags().catch(() => null),
+          ipc.listSharedBots().catch(() => null),
+        ])
+          .then(([boot, flagsList, botsList]) => {
+            if (disposed || gapSeq !== replayGapSeq || activeHostIdRef.current !== null) {
+              return;
+            }
+            let resolvedFlags = threadFlagsRef.current;
+            if (Array.isArray(flagsList)) {
+              const map: Record<string, ThreadFlagsRecord> = {};
+              for (const item of flagsList) {
+                map[item.threadId] = item;
+              }
+              resolvedFlags = map;
+              threadFlagsRef.current = map;
+              setThreadFlags(map);
+            }
+            let resolvedBots = sharedBotsRef.current;
+            if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, null)) {
+              resolvedBots = botsList;
+            }
+            applyBootstrapState(boot, {
+              threadFlags: resolvedFlags,
+              bots: resolvedBots,
+              preserveCurrentThread: true,
+            });
+            // After a daemon hot-swap (e.g. forced `[立即切换]`), clear stale busy/stream flags
+            // for any thread no longer reported as running by the newly attached `keeld`.
+            if (isDaemonHotSwap && busyThreadsRef.current.size > 0) {
+              const runningIds = new Set(
+                boot.projects
+                  .filter((p) => p.projectState === 'running')
+                  .map((p) => p.id),
+              );
+              let pruned = false;
+              for (const tid of Array.from(busyThreadsRef.current)) {
+                if (runningIds.has(tid)) continue;
+                const live = getThreadStream(tid);
+                if (live?.isPendingSession) continue;
+                busyThreadsRef.current.delete(tid);
+                if (live) clearThreadStream(tid);
+                pruned = true;
+              }
+              if (pruned) {
+                setBusyThreadIds(new Set(busyThreadsRef.current));
+              }
+            }
+          })
+          .catch(() => {});
+      });
 
       const u20 = await subscribeEvent<UpdateProgressEvent>('updater:progress', (ev) => {
         if (disposed || !ev?.stage) return;
@@ -3708,7 +3943,7 @@ export default function App() {
       });
 
       unlisteners.push(
-        u1, u2, u3, u4, u5, u6, u7, u8, u10, u11, u12, u13, u14, u15, u16, u17, u18, u19, u19b, u20,
+        u1, u2, u2b, u3, u4, u5, u6, u7, u8, u10, u11, u12, u13, u14, u15, u16, u17, u18, u19, u19b, u20,
         u21, u21b, u22, u24, u25, u26, u27, u28, u29, u29b, u30, u31, u32, u33, u34, u36, u37, u38,
         u40, u41, u42, u43, u44, u45,
       );
@@ -10057,78 +10292,47 @@ export default function App() {
   /* ── Wave 2 Tracks M + L + Q + R Integration Effects & Handlers ── */
 
   // Load paginated stream metadata (`load_thread_stream`) & structured clarification Q&A (`list_structured_questions`) per active thread.
-  // Also re-hydrates after bootstrap/reconnect (`bootstrapSeq`) so lightweight `list_threads` projections (`stream: []`) never flash blank.
+  // Also re-hydrates after bootstrap/reconnect (`bootstrapSeq`) so lightweight `list_threads` projections (`stream: []`) never flash blank,
+  // while skipping redundant double-fetch when `transport:replay_gap` just hydrated the same active thread.
   useEffect(() => {
     if (isEphemeralDraft || !proj.id) return;
     let cancelled = false;
     const tid = proj.id;
 
-    void ipc
-      .loadThreadStream(tid, 60, null)
-      .then((page) => {
-        if (cancelled) return;
-        const currentProj = projectsRef.current.find((p) => p.id === tid);
-        const existingMeta = streamPageMetaByThreadRef.current[tid];
-        const currentWasHydrated = Boolean(existingMeta && !existingMeta.loadFailed);
-        const overlapsCurrent =
-          currentProj != null && hasStreamOverlap(page.items, currentProj.stream);
+    const skipHint = skipBootstrapStreamHydrationRef.current;
+    const skipDuplicateStreamFetch = Boolean(
+      skipHint && skipHint.threadId === tid && Date.now() - skipHint.hydratedAt < 5_000,
+    );
+    if (skipDuplicateStreamFetch) {
+      skipBootstrapStreamHydrationRef.current = null;
+    }
 
-        setStreamPageMetaByThread((prev) => {
-          const existing = prev[tid];
-          const keepOlderBoundary =
-            overlapsCurrent &&
-            existing != null &&
-            !existing.loadFailed &&
-            existing.oldestSeq != null &&
-            page.oldestSeq != null &&
-            existing.oldestSeq < page.oldestSeq;
-          return {
-            ...prev,
-            [tid]: {
-              hasMore: keepOlderBoundary ? existing.hasMore : page.hasMore,
-              oldestSeq: keepOlderBoundary ? existing.oldestSeq : page.oldestSeq,
-              totalCount: keepOlderBoundary
-                ? Math.max(existing.totalCount, page.totalCount)
-                : page.totalCount,
-              loading: false,
-              loadFailed: false,
-            },
-          };
+    if (!skipDuplicateStreamFetch) {
+      void ipc
+        .loadThreadStream(tid, 60, null)
+        .then((page) => {
+          if (cancelled) return;
+          applyHydratedThreadStreamPage(tid, page);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setStreamPageMetaByThread((prev) => {
+            const existing = prev[tid];
+            return {
+              ...prev,
+              [tid]: existing
+                ? { ...existing, loading: false, loadFailed: true }
+                : {
+                    hasMore: false,
+                    oldestSeq: null,
+                    totalCount: 0,
+                    loading: false,
+                    loadFailed: true,
+                  },
+            };
+          });
         });
-        if (page.totalCount > 0) {
-          sessionCreatedEmptyThreadIdsRef.current.delete(tid);
-        }
-        // Merge hydrated tail page cleanly with any in-flight live items (or replace on disjoint replay_gap)
-        if (page.items.length > 0) {
-          setProjects((prev) =>
-            prev.map((p) => {
-              if (p.id !== tid) return p;
-              const merged = mergeHydratedThreadStream(page.items, p.stream, {
-                currentWasHydrated,
-              });
-              return merged === p.stream ? p : { ...p, stream: merged };
-            }),
-          );
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setStreamPageMetaByThread((prev) => {
-          const existing = prev[tid];
-          return {
-            ...prev,
-            [tid]: existing
-              ? { ...existing, loading: false, loadFailed: true }
-              : {
-                  hasMore: false,
-                  oldestSeq: null,
-                  totalCount: 0,
-                  loading: false,
-                  loadFailed: true,
-                },
-          };
-        });
-      });
+    }
 
     void ipc
       .listStructuredQuestions(tid)
@@ -10141,7 +10345,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [proj.id, isEphemeralDraft, bootstrapSeq]);
+  }, [proj.id, isEphemeralDraft, bootstrapSeq, applyHydratedThreadStreamPage]);
 
   // On-demand stream hydration & replay_gap re-hydration for selected child thread under lightweight `list_threads` projection
   useEffect(() => {
@@ -11714,6 +11918,7 @@ export default function App() {
         isMeshView={mainView === 'mesh'}
         onOpenMesh={() => setMainView((cur) => (cur === 'mesh' ? 'chat' : 'mesh'))}
         triageInboxProps={triageInboxProps}
+        onNotify={notify}
       />
 
       <DesktopConsentGuard

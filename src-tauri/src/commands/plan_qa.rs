@@ -1,3 +1,4 @@
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{SecondsFormat, Utc};
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 /// Default context lines included around each hunk in artifact revision diffs.
@@ -1134,6 +1136,7 @@ pub fn submit_structured_question_answers_in_dir(
  * 4. Tauri Commands (Track R: Plan/Artifact Annotations, Revisions & Q&A)
  * ========================================================================= */
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_document_annotations(
     state: State<'_, AppState>,
@@ -1141,7 +1144,7 @@ pub async fn list_document_annotations(
     target_type: Option<String>,
     target_id: Option<String>,
 ) -> Result<Vec<DocumentAnnotation>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         list_document_annotations_in_dir(
             &data_dir,
@@ -1155,43 +1158,47 @@ pub async fn list_document_annotations(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn add_document_annotation(
     state: State<'_, AppState>,
     req: AddDocumentAnnotationRequest,
 ) -> Result<DocumentAnnotation, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || add_document_annotation_in_dir(&data_dir, req))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn resolve_document_annotation(
     state: State<'_, AppState>,
     id: String,
     resolved: bool,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || resolve_document_annotation_in_dir(&data_dir, &id, resolved))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn delete_document_annotation(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || delete_document_annotation_in_dir(&data_dir, &id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn build_annotation_revision_prompt(
     state: State<'_, AppState>,
@@ -1199,7 +1206,7 @@ pub async fn build_annotation_revision_prompt(
     target_type: String,
     target_id: String,
 ) -> Result<String, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         build_annotation_revision_prompt_in_dir(&data_dir, &thread_id, &target_type, &target_id)
     })
@@ -1208,13 +1215,14 @@ pub async fn build_annotation_revision_prompt(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_artifact_revisions(
     state: State<'_, AppState>,
     thread_id: String,
     artifact_id: String,
 ) -> Result<Vec<ArtifactRevision>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         list_artifact_revisions_in_dir(&data_dir, &thread_id, &artifact_id)
     })
@@ -1223,35 +1231,38 @@ pub async fn list_artifact_revisions(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_structured_questions(
     state: State<'_, AppState>,
     thread_id: String,
 ) -> Result<Vec<StructuredQuestionSet>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_structured_questions_in_dir(&data_dir, &thread_id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn list_pending_structured_questions(
     state: State<'_, AppState>,
 ) -> Result<Vec<StructuredQuestionSet>, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || list_pending_structured_questions_in_dir(&data_dir))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn create_structured_questions(
     state: State<'_, AppState>,
     req: CreateStructuredQuestionsRequest,
 ) -> Result<StructuredQuestionSet, String> {
-    let data_dir = state.store.data_dir().clone();
+    let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         create_structured_question_set(
             &data_dir,
@@ -1357,14 +1368,16 @@ pub fn cancel_structured_question_waiters_for_thread(thread_id: &str) -> usize {
     count
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn submit_structured_question_answers(
     state: State<'_, AppState>,
     question_set_id: String,
     answers: Vec<StructuredQuestionAnswer>,
 ) -> Result<StructuredQuestionSet, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_todos_qa::submit_structured_question_answers_cmd(
-        &state.kernel,
+        kernel,
         question_set_id,
         answers,
     )
@@ -1381,6 +1394,7 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[cfg(feature = "desktop-gui")]
     #[test]
     fn test_tauri_generate_handler_compiles_for_all_plan_qa_commands() {
         let _builder = tauri::Builder::default().invoke_handler(tauri::generate_handler![

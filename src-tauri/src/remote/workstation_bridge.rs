@@ -392,7 +392,10 @@ impl WorkstationBridgeHandle {
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(fut);
                 } else {
+                    #[cfg(feature = "desktop-gui")]
                     tauri::async_runtime::spawn(fut);
+                    #[cfg(not(feature = "desktop-gui"))]
+                    drop(fut);
                 }
             }
         }
@@ -425,7 +428,10 @@ impl WorkstationBridgeHandle {
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(fut);
                 } else {
+                    #[cfg(feature = "desktop-gui")]
                     tauri::async_runtime::spawn(fut);
+                    #[cfg(not(feature = "desktop-gui"))]
+                    drop(fut);
                 }
             }
         }
@@ -1120,7 +1126,13 @@ impl WorkstationBridgeClient {
         } else {
             // Real Tauri desktop startup invokes `KernelServices::open_default` synchronously
             // before entering Tokio; fall back to `tauri::async_runtime::spawn` (P0-1).
+            #[cfg(feature = "desktop-gui")]
             tauri::async_runtime::spawn(fut);
+            #[cfg(not(feature = "desktop-gui"))]
+            {
+                drop(fut);
+                tracing::debug!("WorkstationBridgeClient::spawn_attached skipped supervisor outside Tokio runtime in headless build");
+            }
         }
 
         handle

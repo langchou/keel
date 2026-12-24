@@ -419,6 +419,74 @@ pub fn build_session_new_params_ext(
     params
 }
 
+/// Enrich Keel's own `keel-orchestrator*` entry inside `params["mcpServers"]` with:
+/// - `Authorization: Bearer <token>` on native HTTP MCP entries (`type == "http"`) so `agy`
+///   authenticates to `keeld`'s Bearer-protected loopback TCP `/mcp` endpoint.
+/// - `KEEL_DATA_DIR` appended AFTER `KEEL_MCP_URL` & `KEEL_THREAD_ID` in `env` for stdio
+///   `keel-mcp-bridge` entries so the bridge discovers `keeld.sock` and self-heals on restart.
+pub fn apply_keel_mcp_runtime_context(
+    params: &mut Value,
+    auth_token: Option<&str>,
+    data_dir: Option<&str>,
+) {
+    let clean_token = auth_token.map(str::trim).filter(|s| !s.is_empty());
+    let clean_data_dir = data_dir.map(str::trim).filter(|s| !s.is_empty());
+    if clean_token.is_none() && clean_data_dir.is_none() {
+        return;
+    }
+    let Some(servers) = params.get_mut("mcpServers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for srv in servers.iter_mut() {
+        let is_keel_orch = srv
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n == "keel-orchestrator" || n.starts_with("keel-orchestrator-"));
+        if !is_keel_orch {
+            continue;
+        }
+        let is_http = srv.get("type").and_then(Value::as_str) == Some("http");
+        if is_http {
+            if let Some(tok) = clean_token {
+                let headers = srv
+                    .as_object_mut()
+                    .map(|obj| {
+                        obj.entry("headers".to_string())
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                    })
+                    .and_then(Value::as_array_mut);
+                if let Some(arr) = headers {
+                    let has_auth = arr.iter().any(|h| {
+                        h.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| n.eq_ignore_ascii_case("authorization"))
+                    });
+                    if !has_auth {
+                        arr.push(json!({
+                            "name": "Authorization",
+                            "value": format!("Bearer {tok}")
+                        }));
+                    }
+                }
+            }
+        } else if let Some(dir) = clean_data_dir {
+            if let Some(env_arr) = srv.get_mut("env").and_then(Value::as_array_mut) {
+                let has_data_dir = env_arr.iter().any(|e| {
+                    e.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n == "KEEL_DATA_DIR")
+                });
+                if !has_data_dir {
+                    env_arr.push(json!({
+                        "name": "KEEL_DATA_DIR",
+                        "value": dir
+                    }));
+                }
+            }
+        }
+    }
+}
+
 /// Merge external MCP server specs into an ACP session RPC params object's `mcpServers` array
 /// alongside Keel's own Orchestrator MCP Hub without duplicating server names.
 pub fn merge_extra_mcp_servers(params: &mut Value, extra_servers: &[Value]) {

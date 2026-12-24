@@ -136,8 +136,14 @@ const WS_READY_STATE_OPEN = 1;
 export interface DaemonTransportOptions {
   /** Base HTTP URL of `keeld`, e.g. `http://127.0.0.1:7890` */
   baseUrl: string;
+  /** Optional explicit WebSocket URL from `HostDaemonStatus.wsUrl` (defaults to `<wsBaseUrl>/api/v1/ws`) */
+  wsUrl?: string | null;
+  /** Allow non-loopback `baseUrl`/`wsUrl` hosts (default `false`; loopback-only per Spec §3.7) */
+  allowNonLoopback?: boolean;
   /** Optional Bearer token from `<data_dir>/run/keeld.token` */
   token?: string | null;
+  /** Fetch credentials policy (defaults to `'omit'` when Bearer token is present, `'include'` for cookie mode) */
+  credentials?: RequestCredentials;
   /** Attach `X-Keel-CSRF: 1` header on POST requests (default `true`) */
   useCsrfHeader?: boolean;
   /** Auto-connect WebSocket on first `subscribe`/`watchPty` or explicit `connect()` (default `true`) */
@@ -211,16 +217,78 @@ export interface DaemonHttpWsTransport extends KeelTransport {
   onReplayGap(listener: (event: ReplayGapEvent) => void): TransportUnlistenFn;
 }
 
-function normalizeBaseHttpUrl(raw: string): string {
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return lower === '127.0.0.1' || lower === 'localhost' || lower === '::1' || lower === '[::1]';
+}
+
+function normalizeBaseHttpUrl(raw: string, allowNonLoopback = false): string {
   const cleaned = raw.trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(cleaned)) {
     throw new Error('keeld baseUrl must start with http:// or https://');
   }
-  return cleaned;
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('keeld baseUrl is not a valid URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('keeld baseUrl must use http:// or https://');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('keeld baseUrl must not include credentials, query params, or hash');
+  }
+  if (!allowNonLoopback && !isLoopbackHostname(parsed.hostname)) {
+    throw new Error('keeld baseUrl must target a loopback host (127.0.0.1, localhost, or ::1)');
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
 function toWsBaseUrl(httpBaseUrl: string): string {
   return httpBaseUrl.replace(/^http/i, 'ws');
+}
+
+function normalizeWsEndpointUrl(
+  rawWsUrl: string | null | undefined,
+  httpBaseUrl: string,
+  allowNonLoopback = false,
+): string {
+  const raw = rawWsUrl?.trim();
+  if (!raw) {
+    return `${toWsBaseUrl(httpBaseUrl)}/api/v1/ws`;
+  }
+  const cleaned = raw.replace(/\/+$/, '');
+  if (!/^wss?:\/\//i.test(cleaned)) {
+    throw new Error('keeld wsUrl must start with ws:// or wss://');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('keeld wsUrl is not a valid URL');
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw new Error('keeld wsUrl must use ws:// or wss://');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('keeld wsUrl must not include credentials, query params, or hash');
+  }
+  if (!allowNonLoopback && !isLoopbackHostname(parsed.hostname)) {
+    throw new Error('keeld wsUrl must target a loopback host (127.0.0.1, localhost, or ::1)');
+  }
+  const httpParsed = new URL(httpBaseUrl);
+  const expectedWsProtocol = httpParsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (parsed.protocol !== expectedWsProtocol) {
+    throw new Error(`keeld wsUrl protocol must match httpBaseUrl (${expectedWsProtocol})`);
+  }
+  if (parsed.host.toLowerCase() !== httpParsed.host.toLowerCase()) {
+    throw new Error('keeld wsUrl host:port must match httpBaseUrl host:port');
+  }
+  if (!parsed.pathname || parsed.pathname === '/') {
+    parsed.pathname = '/api/v1/ws';
+  }
+  return parsed.toString();
 }
 
 function createAbortError(): Error {
@@ -265,9 +333,16 @@ function isTransientHttpStatus(status: number): boolean {
 export function createDaemonHttpWsTransport(
   options: DaemonTransportOptions,
 ): DaemonHttpWsTransport {
-  const baseUrl = normalizeBaseHttpUrl(options.baseUrl);
-  const wsBaseUrl = toWsBaseUrl(baseUrl);
+  const allowNonLoopback = Boolean(options.allowNonLoopback);
+  const baseUrl = normalizeBaseHttpUrl(options.baseUrl, allowNonLoopback);
+  const wsEndpointUrl = normalizeWsEndpointUrl(
+    options.wsUrl,
+    baseUrl,
+    allowNonLoopback,
+  );
   const token = options.token?.trim() || null;
+  const credentials: RequestCredentials =
+    options.credentials ?? (token ? 'omit' : 'include');
   const useCsrfHeader = options.useCsrfHeader !== false;
   const autoConnectOnSubscribe = options.autoConnectOnSubscribe !== false;
 
@@ -682,7 +757,7 @@ export function createDaemonHttpWsTransport(
       const res = await fetchFn(`${baseUrl}/api/v1/ws-ticket`, {
         method: 'POST',
         headers,
-        credentials: 'include',
+        credentials,
         signal: ctrl.signal,
       });
       if (!res.ok) {
@@ -744,15 +819,33 @@ export function createDaemonHttpWsTransport(
         throw createAbortError();
       }
 
-      const qs = new URLSearchParams({ ticket });
+      const wsUrlObj = new URL(wsEndpointUrl);
+      wsUrlObj.searchParams.set('ticket', ticket);
       if (lastSeq > 0) {
-        qs.set('since_seq', String(lastSeq));
+        wsUrlObj.searchParams.set('since_seq', String(lastSeq));
+      } else {
+        wsUrlObj.searchParams.delete('since_seq');
       }
-      const wsUrl = `${wsBaseUrl}/api/v1/ws?${qs.toString()}`;
+      const wsUrl = wsUrlObj.toString();
 
       await new Promise<void>((resolve, reject) => {
         let settled = false;
-        const ws = new WsCtor(wsUrl);
+        let ws: WebSocketLike;
+        try {
+          ws = new WsCtor(wsUrl);
+        } catch {
+          if (activeConnectPromise === tracked) {
+            activeConnectPromise = null;
+          }
+          const err = new Error('WebSocket constructor failed');
+          if (!disposed && !intentionalDisconnect) {
+            scheduleReconnect('ws_construct_failed');
+          } else {
+            setState('disconnected');
+          }
+          reject(err);
+          return;
+        }
         socket = ws;
 
         const settleReject = (err: Error) => {
@@ -971,7 +1064,7 @@ export function createDaemonHttpWsTransport(
           method: 'POST',
           headers,
           body: JSON.stringify(params ?? {}),
-          credentials: 'include',
+          credentials,
           signal: ctrl.signal,
         },
       );

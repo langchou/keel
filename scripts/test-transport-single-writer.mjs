@@ -1058,7 +1058,7 @@ test('tauriInProcessTransport invokes directly without param mutation, supports 
   const ipcSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/lib/ipc.ts'), 'utf8');
   assert.ok(ipcSrc.includes('getHostShellBridge().invokeHost<T>(command, args)'));
   assert.ok(ipcSrc.includes('getActiveTransport().call<T>(command, args, opts)'));
-  assert.ok(ipcSrc.includes('getActiveTransport().watchPty(sessionKey, on)'));
+  assert.match(ipcSrc, /(?:transport|getActiveTransport\(\))\.watchPty\(sessionKey,/);
   assert.ok(ipcSrc.includes('buildPatchThreadUiMetaArgs(threadId, patch)'));
   assert.ok(ipcSrc.includes('buildWorkspaceWriteFileArgs(path, content, repoRoot, expectedEtag)'));
 });

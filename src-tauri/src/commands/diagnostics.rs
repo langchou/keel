@@ -1,37 +1,44 @@
 use crate::diagnostics;
+#[cfg(feature = "desktop-gui")]
 use crate::state::AppState;
 use crate::store::migration;
 use crate::traits::StoreApi;
+#[cfg(feature = "desktop-gui")]
 use crate::types::{
-    RuntimeDiagnostics, SelfCheckResult, SelfCheckStepResult, SelfDebugInstanceInfo,
-    SelfDebugLaunchResult, SelfDebugLogLine,
+    RuntimeDiagnostics, SelfDebugInstanceInfo, SelfDebugLaunchResult, SelfDebugLogLine,
 };
+use crate::types::{SelfCheckResult, SelfCheckStepResult};
+#[cfg(feature = "desktop-gui")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
+#[cfg(feature = "desktop-gui")]
 use tauri::State;
 
 const SELF_DEBUG_SCRIPT_REL: &str = "scripts/keel-self-debug.mjs";
 const MAX_SELF_CHECK_OUTPUT_CHARS: usize = 12_000;
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn get_runtime_diagnostics(
     state: State<'_, AppState>,
 ) -> Result<RuntimeDiagnostics, String> {
-    state
-        .kernel
+    let kernel = state.embedded_kernel()?;
+    kernel
         .runtime_diagnostics(500)
         .await
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn clear_runtime_logs(state: State<'_, AppState>) -> Result<(), String> {
     state.logs.clear();
     Ok(())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn toggle_devtools(window: tauri::WebviewWindow) -> Result<bool, String> {
     if window.is_devtools_open() {
@@ -45,6 +52,7 @@ pub fn toggle_devtools(window: tauri::WebviewWindow) -> Result<bool, String> {
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn read_clipboard_text() -> Result<String, String> {
     tokio::task::spawn_blocking(read_os_clipboard_text)
@@ -52,6 +60,7 @@ pub async fn read_clipboard_text() -> Result<String, String> {
         .map_err(|e| format!("clipboard task failed: {e}"))?
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn write_clipboard_text(text: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || write_os_clipboard_text(&text))
@@ -59,6 +68,7 @@ pub async fn write_clipboard_text(text: String) -> Result<(), String> {
         .map_err(|e| format!("clipboard task failed: {e}"))?
 }
 
+#[cfg(feature = "desktop-gui")]
 fn read_os_clipboard_text() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
@@ -122,6 +132,7 @@ fn read_os_clipboard_text() -> Result<String, String> {
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 fn write_os_clipboard_text(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -218,13 +229,14 @@ fn write_os_clipboard_text(text: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn launch_self_debug_instance(
     state: State<'_, AppState>,
     repo_path: Option<String>,
     web_only: Option<bool>,
 ) -> Result<SelfDebugLaunchResult, String> {
-    let repo_root = locate_keel_repo_root_via_rpc(&state.kernel, repo_path.as_deref())
+    let repo_root = locate_keel_repo_root_for_host(&state, repo_path.as_deref())
         .await
         .ok_or_else(|| {
             format!(
@@ -264,6 +276,7 @@ pub async fn launch_self_debug_instance(
     })
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn list_self_debug_instances(
     state: State<'_, AppState>,
@@ -271,6 +284,7 @@ pub fn list_self_debug_instances(
     Ok(state.self_debug.list_instances())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub fn get_self_debug_logs(
     state: State<'_, AppState>,
@@ -280,25 +294,29 @@ pub fn get_self_debug_logs(
     Ok(state.self_debug.get_logs(&instance_id, limit))
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
-pub fn stop_self_debug_instance(
+pub async fn stop_self_debug_instance(
     state: State<'_, AppState>,
     instance_id: String,
 ) -> Result<SelfDebugInstanceInfo, String> {
-    state
-        .self_debug
-        .stop_instance(&instance_id)
+    let mgr = state.self_debug.clone();
+    tokio::task::spawn_blocking(move || mgr.stop_instance(&instance_id))
+        .await
+        .map_err(|e| format!("stop self-debug worker failed: {e}"))?
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "desktop-gui")]
 #[tauri::command]
 pub async fn run_self_check(
     state: State<'_, AppState>,
     repo_path: Option<String>,
     scope: Option<String>,
 ) -> Result<SelfCheckResult, String> {
+    let kernel = state.embedded_kernel()?;
     crate::control_plane::dispatch_store_workspace::run_self_check_cmd(
-        &state.kernel,
+        kernel,
         repo_path,
         scope,
     )
@@ -500,8 +518,9 @@ pub(crate) fn locate_keel_repo_root_in_store(
     None
 }
 
-async fn locate_keel_repo_root_via_rpc(
-    kernel: &std::sync::Arc<crate::remote::rpc::KernelServices>,
+#[cfg(feature = "desktop-gui")]
+async fn locate_keel_repo_root_for_host(
+    state: &AppState,
     explicit_repo_path: Option<&str>,
 ) -> Option<PathBuf> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -518,12 +537,9 @@ async fn locate_keel_repo_root_via_rpc(
     }
 
     // 2. Registered workspaces queried through the ControlPlaneRpc boundary (never direct Store)
-    if let Ok(val) = crate::control_plane::ControlPlaneRpc::dispatch_local(
-        kernel,
-        "list_repos",
-        serde_json::Value::Object(serde_json::Map::new()),
-    )
-    .await
+    if let Ok(val) = state
+        .dispatch_host_rpc("list_repos", serde_json::Value::Object(serde_json::Map::new()))
+        .await
     {
         if let Some(arr) = val.as_array() {
             for repo in arr {
@@ -582,6 +598,7 @@ fn resolve_binary(name: &str, fallbacks: &[&str]) -> PathBuf {
     PathBuf::from(name)
 }
 
+#[cfg(feature = "desktop-gui")]
 fn resolve_node_binary() -> PathBuf {
     resolve_binary("node", &["/opt/homebrew/bin/node", "/usr/local/bin/node"])
 }

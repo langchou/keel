@@ -544,8 +544,8 @@ impl Store {
                  acp_overrides_json, custom_acp_agents_json,
                  auto_check_updates, auto_install_updates, update_gitea_url, update_gitea_repo,
                  update_gitea_token, update_include_prerelease, push_webhook_url,
-                 queue_follow_ups_while_busy, updated_at)
-            VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 queue_follow_ups_while_busy, embedded_kernel_fallback, updated_at)
+            VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(id) DO UPDATE SET
                 theme = excluded.theme,
                 default_editor = excluded.default_editor,
@@ -562,6 +562,7 @@ impl Store {
                 update_include_prerelease = excluded.update_include_prerelease,
                 push_webhook_url = excluded.push_webhook_url,
                 queue_follow_ups_while_busy = excluded.queue_follow_ups_while_busy,
+                embedded_kernel_fallback = excluded.embedded_kernel_fallback,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -580,6 +581,7 @@ impl Store {
                 bool_to_int(settings.update_include_prerelease),
                 push_webhook_url,
                 bool_to_int(settings.queue_follow_ups_while_busy),
+                bool_to_int(settings.embedded_kernel_fallback),
                 now,
             ],
         )?;
@@ -3137,6 +3139,7 @@ impl StoreApi for Store {
             i64,
             Option<String>,
             i64,
+            i64,
         )> = self.pool.read(|conn| {
             conn.prepare_cached(
                 r#"
@@ -3144,7 +3147,7 @@ impl StoreApi for Store {
                        acp_overrides_json, custom_acp_agents_json,
                        auto_check_updates, auto_install_updates, update_gitea_url, update_gitea_repo,
                        update_gitea_token, update_include_prerelease, push_webhook_url,
-                       queue_follow_ups_while_busy
+                       queue_follow_ups_while_busy, embedded_kernel_fallback
                 FROM settings
                 WHERE id = 1
                 "#,
@@ -3166,6 +3169,7 @@ impl StoreApi for Store {
                     r.get(12)?,
                     r.get(13)?,
                     r.get(14)?,
+                    r.get(15)?,
                 ))
             })
             .optional()
@@ -3189,6 +3193,7 @@ impl StoreApi for Store {
                 include_pre,
                 push_url,
                 queue_follow_ups,
+                embedded_fallback,
             )) => {
                 let overrides: HashMap<String, AcpEngineOverride> =
                     serde_json::from_str(&ov_json).unwrap_or_default();
@@ -3227,6 +3232,7 @@ impl StoreApi for Store {
                         .filter(|s| !s.is_empty())
                         .map(str::to_string),
                     queue_follow_ups_while_busy: queue_follow_ups != 0,
+                    embedded_kernel_fallback: embedded_fallback != 0,
                     data_dir: String::new(),
                     config_path: String::new(),
                 }

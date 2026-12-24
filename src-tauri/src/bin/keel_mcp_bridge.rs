@@ -1,20 +1,48 @@
 //! Zero-extra-dependency stdio JSON-RPC 2.0 MCP bridge for forwarding MCP tool calls
-//! from heterogeneous ACP agents to Keel's embedded local Orchestrator MCP Hub over HTTP/1.1 TCP.
+//! from heterogeneous ACP agents to Keel's local Orchestrator MCP Hub (`keeld`).
+//!
+//! Phase 2 dynamic self-healing transport:
+//! - Prefers `<KEEL_DATA_DIR>/run/keeld.sock` (`/mcp`) on Unix, while preserving legacy
+//!   `KEEL_MCP_URL` / `--url` TCP loopback compatibility.
+//! - On disconnect/failure, automatically re-reads `<KEEL_DATA_DIR>/run/keeld.json` to update
+//!   the live socket or TCP endpoint and retries with `200ms / 600ms` backoff.
 
 use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
-#[derive(Debug, Clone)]
-struct Endpoint {
+const RETRY_BACKOFFS_MS: [u64; 2] = [200, 600];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TcpEndpoint {
     host: String,
     port: u16,
     path: String,
 }
 
-fn parse_http_url(raw: &str) -> Result<Endpoint> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BridgeTarget {
+    #[cfg(unix)]
+    UnixSocket { socket_path: PathBuf, path: String },
+    TcpHttp(TcpEndpoint),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveryRecord {
+    #[serde(default)]
+    http_addr: Option<String>,
+    #[serde(default)]
+    mcp_url: Option<String>,
+    #[serde(default)]
+    socket_path: Option<String>,
+}
+
+fn parse_http_url(raw: &str) -> Result<TcpEndpoint> {
     let trimmed = raw.trim();
     let without_scheme = trimmed
         .strip_prefix("http://")
@@ -37,7 +65,7 @@ fn parse_http_url(raw: &str) -> Result<Endpoint> {
         return Err(anyhow!("invalid host/port in KEEL_MCP_URL: '{trimmed}'"));
     }
 
-    Ok(Endpoint {
+    Ok(TcpEndpoint {
         host: host.to_string(),
         port,
         path: if path.is_empty() {
@@ -53,7 +81,9 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>> {
     let mut cursor = raw;
     loop {
         let Some(crlf_pos) = cursor.windows(2).position(|w| w == b"\r\n") else {
-            break;
+            return Err(anyhow!(
+                "truncated chunked HTTP response: missing chunk size CRLF"
+            ));
         };
         let size_line = std::str::from_utf8(&cursor[..crlf_pos])
             .context("invalid chunked transfer size header")?
@@ -65,40 +95,64 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>> {
             .with_context(|| format!("invalid hex chunk size '{size_line}'"))?;
         cursor = &cursor[crlf_pos + 2..];
         if chunk_size == 0 {
-            break;
+            return Ok(out);
         }
-        if cursor.len() < chunk_size {
-            out.extend_from_slice(cursor);
-            break;
+        if cursor.len() < chunk_size + 2 {
+            return Err(anyhow!(
+                "truncated chunked HTTP response: expected {} bytes + CRLF, got {}",
+                chunk_size,
+                cursor.len()
+            ));
         }
         out.extend_from_slice(&cursor[..chunk_size]);
-        cursor = &cursor[chunk_size..];
-        if cursor.starts_with(b"\r\n") {
-            cursor = &cursor[2..];
+        if &cursor[chunk_size..chunk_size + 2] != b"\r\n" {
+            return Err(anyhow!(
+                "malformed chunked HTTP response: missing trailing CRLF after chunk"
+            ));
         }
+        cursor = &cursor[chunk_size + 2..];
     }
-    Ok(out)
 }
 
-async fn forward_http_post(
-    endpoint: &Endpoint,
+fn sanitize_header_value(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .collect()
+}
+
+fn parse_content_length(header_text: &str) -> Option<usize> {
+    for line in header_text.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                if let Ok(len) = v.trim().parse::<usize>() {
+                    return Some(len);
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn forward_over_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    host_header: &str,
+    path: &str,
     thread_id: Option<&str>,
+    bearer_token: Option<&str>,
     body: &str,
 ) -> Result<(u16, String)> {
-    let addr = format!("{}:{}", endpoint.host, endpoint.port);
-    let mut stream = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr))
-        .await
-        .with_context(|| format!("timed out connecting to Keel MCP Hub at {addr}"))?
-        .with_context(|| format!("failed to connect to Keel MCP Hub at {addr}"))?;
-
     let mut req = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        endpoint.path,
-        addr,
+        path,
+        host_header,
         body.len()
     );
-    if let Some(tid) = thread_id.filter(|s| !s.trim().is_empty()) {
-        req.push_str(&format!("X-Keel-Thread-Id: {}\r\n", tid.trim()));
+    if let Some(tid) = thread_id.map(sanitize_header_value).filter(|s| !s.is_empty()) {
+        req.push_str(&format!("X-Keel-Thread-Id: {tid}\r\n"));
+    }
+    if let Some(tok) = bearer_token.map(sanitize_header_value).filter(|s| !s.is_empty()) {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
     }
     req.push_str("\r\n");
 
@@ -135,25 +189,308 @@ async fn forward_http_post(
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
     } else {
-        body_bytes.to_vec()
+        if let Some(expected_len) = parse_content_length(header_text) {
+            if body_bytes.len() < expected_len {
+                return Err(anyhow!(
+                    "truncated HTTP response from Keel MCP Hub: got {} of {} bytes",
+                    body_bytes.len(),
+                    expected_len
+                ));
+            }
+            body_bytes[..expected_len].to_vec()
+        } else {
+            body_bytes.to_vec()
+        }
     };
 
     let body_str = String::from_utf8_lossy(&decoded).trim().to_string();
     Ok((status_code, body_str))
 }
 
-fn parse_cli_overrides() -> (Option<String>, Option<String>) {
+async fn forward_to_target(
+    target: &BridgeTarget,
+    thread_id: Option<&str>,
+    bearer_token: Option<&str>,
+    body: &str,
+) -> Result<(u16, String)> {
+    match target {
+        #[cfg(unix)]
+        BridgeTarget::UnixSocket { socket_path, path } => {
+            let mut stream = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::UnixStream::connect(socket_path),
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "timed out connecting to keeld Unix socket {}",
+                    socket_path.display()
+                )
+            })?
+            .with_context(|| {
+                format!(
+                    "failed to connect to keeld Unix socket {}",
+                    socket_path.display()
+                )
+            })?;
+            forward_over_stream(&mut stream, "localhost", path, thread_id, None, body).await
+        }
+        BridgeTarget::TcpHttp(endpoint) => {
+            let addr = format!("{}:{}", endpoint.host, endpoint.port);
+            let mut stream =
+                tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr))
+                    .await
+                    .with_context(|| format!("timed out connecting to Keel MCP Hub at {addr}"))?
+                    .with_context(|| format!("failed to connect to Keel MCP Hub at {addr}"))?;
+            forward_over_stream(
+                &mut stream,
+                &addr,
+                &endpoint.path,
+                thread_id,
+                bearer_token,
+                body,
+            )
+            .await
+        }
+    }
+}
+
+/// Discover ordered candidate MCP targets from `<data_dir>/run/keeld.json` and `keeld.sock`.
+/// On Unix, always prefers the private `keeld.sock` domain socket before falling back to TCP.
+fn discover_targets_from_data_dir(data_dir: &Path) -> Vec<BridgeTarget> {
+    let mut targets = Vec::new();
+    let run_dir = data_dir.join("run");
+    let discovery_path = run_dir.join("keeld.json");
+    let parsed: Option<DiscoveryRecord> = std::fs::read_to_string(&discovery_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+
+    #[cfg(unix)]
+    {
+        if let Some(ref rec) = parsed {
+            if let Some(ref sock) = rec.socket_path {
+                let sock_path = PathBuf::from(sock.trim());
+                if !sock.trim().is_empty() && sock_path.exists() {
+                    targets.push(BridgeTarget::UnixSocket {
+                        socket_path: sock_path,
+                        path: "/mcp".to_string(),
+                    });
+                }
+            }
+        }
+        let default_sock = run_dir.join("keeld.sock");
+        if default_sock.exists()
+            && !targets.iter().any(|t| matches!(t, BridgeTarget::UnixSocket { socket_path, .. } if socket_path == &default_sock))
+        {
+            targets.push(BridgeTarget::UnixSocket {
+                socket_path: default_sock,
+                path: "/mcp".to_string(),
+            });
+        }
+    }
+
+    if let Some(rec) = parsed {
+        if let Some(ref mcp_url) = rec.mcp_url {
+            if let Ok(ep) = parse_http_url(mcp_url) {
+                targets.push(BridgeTarget::TcpHttp(ep));
+            }
+        } else if let Some(ref addr) = rec.http_addr {
+            let candidate = format!("http://{}/mcp", addr.trim());
+            if let Ok(ep) = parse_http_url(&candidate) {
+                targets.push(BridgeTarget::TcpHttp(ep));
+            }
+        }
+    }
+
+    targets
+}
+
+struct BridgeResolver {
+    #[cfg(unix)]
+    explicit_socket: Option<PathBuf>,
+    discovery_data_dir: Option<PathBuf>,
+    fallback_tcp: Option<TcpEndpoint>,
+    active_target: Option<BridgeTarget>,
+}
+
+impl BridgeResolver {
+    fn from_args_and_env() -> Result<(Self, Option<String>)> {
+        let (cli_url, cli_socket, cli_data_dir, cli_thread) = parse_cli_overrides();
+        let raw_url = cli_url.or_else(|| read_non_empty_env("KEEL_MCP_URL"));
+        let explicit_socket = cli_socket
+            .or_else(|| read_non_empty_env("KEEL_MCP_SOCKET"))
+            .map(PathBuf::from);
+        let explicit_data_dir = cli_data_dir
+            .or_else(|| read_non_empty_env("KEEL_DATA_DIR"))
+            .map(PathBuf::from);
+        let thread_id = cli_thread.or_else(|| read_non_empty_env("KEEL_THREAD_ID"));
+
+        let fallback_tcp = match raw_url {
+            Some(ref u) => Some(parse_http_url(u)?),
+            None => None,
+        };
+
+        // Only fall back to default `~/.keel` discovery when neither explicit `--data-dir` /
+        // `KEEL_DATA_DIR` nor explicit `--url` / `KEEL_MCP_URL` was supplied (preserves isolated
+        // standalone TCP tests where an unreachable KEEL_MCP_URL must not hijack ~/.keel).
+        let discovery_data_dir = explicit_data_dir.or_else(|| {
+            if fallback_tcp.is_none() && explicit_socket.is_none() {
+                dirs::home_dir().map(|h| h.join(".keel"))
+            } else {
+                None
+            }
+        });
+
+        #[cfg(not(unix))]
+        let _ = explicit_socket;
+
+        let mut resolver = Self {
+            #[cfg(unix)]
+            explicit_socket,
+            discovery_data_dir,
+            fallback_tcp,
+            active_target: None,
+        };
+
+        let initial_candidates = resolver.candidate_targets();
+        if initial_candidates.is_empty() {
+            return Err(anyhow!(
+                "no MCP endpoint available: set KEEL_DATA_DIR (for keeld.sock / keeld.json) or KEEL_MCP_URL"
+            ));
+        }
+        resolver.active_target = initial_candidates.into_iter().next();
+
+        Ok((resolver, thread_id))
+    }
+
+    fn read_live_bearer_token(&self) -> Option<String> {
+        if let Some(ref data_dir) = self.discovery_data_dir {
+            let token_path = data_dir.join("run").join("keeld.token");
+            if let Ok(raw) = std::fs::read_to_string(&token_path) {
+                let trimmed = raw.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+        read_non_empty_env("KEEL_DAEMON_TOKEN")
+    }
+
+    fn candidate_targets(&self) -> Vec<BridgeTarget> {
+        let mut out = Vec::new();
+        #[cfg(unix)]
+        if let Some(ref sock) = self.explicit_socket {
+            out.push(BridgeTarget::UnixSocket {
+                socket_path: sock.clone(),
+                path: "/mcp".to_string(),
+            });
+        }
+        if let Some(ref data_dir) = self.discovery_data_dir {
+            for t in discover_targets_from_data_dir(data_dir) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+        if let Some(ref ep) = self.fallback_tcp {
+            let t = BridgeTarget::TcpHttp(ep.clone());
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    async fn try_target(
+        target: &BridgeTarget,
+        thread_id: Option<&str>,
+        token: Option<&str>,
+        body: &str,
+    ) -> Result<(u16, String)> {
+        let (status, resp_body) = forward_to_target(target, thread_id, token, body).await?;
+        // Treat transient `503` (e.g., daemon draining/restarting) or `401` (rotated token
+        // mid-restart) as retryable so self-heal re-reads `keeld.json` and `keeld.token`.
+        if status == 503 || status == 401 {
+            return Err(anyhow!(
+                "transient HTTP {status} from Keel MCP Hub (retrying with fresh discovery)"
+            ));
+        }
+        Ok((status, resp_body))
+    }
+
+    async fn forward_with_self_heal(
+        &mut self,
+        thread_id: Option<&str>,
+        body: &str,
+    ) -> Result<(u16, String)> {
+        let mut last_err: Option<anyhow::Error> = None;
+        let initial_token = self.read_live_bearer_token();
+
+        // Initial attempt against cached active target first.
+        if let Some(target) = self.active_target.clone() {
+            match Self::try_target(&target, thread_id, initial_token.as_deref(), body).await {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        // Immediate secondary candidate attempt (e.g., stale socket -> live TCP from keeld.json)
+        let refreshed_token = self.read_live_bearer_token();
+        for cand in self.candidate_targets() {
+            if self.active_target.as_ref() == Some(&cand) {
+                continue;
+            }
+            match Self::try_target(&cand, thread_id, refreshed_token.as_deref(), body).await {
+                Ok(resp) => {
+                    self.active_target = Some(cand);
+                    return Ok(resp);
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        // Backoff retries (`200ms`, `600ms`) with fresh `<KEEL_DATA_DIR>/run/keeld.{json,token}` re-read.
+        for delay_ms in RETRY_BACKOFFS_MS {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let token = self.read_live_bearer_token();
+            let refreshed = self.candidate_targets();
+            for cand in refreshed {
+                match Self::try_target(&cand, thread_id, token.as_deref(), body).await {
+                    Ok(resp) => {
+                        self.active_target = Some(cand);
+                        return Ok(resp);
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                    }
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow!("no reachable Keel MCP Hub target")))
+    }
+}
+
+fn parse_cli_overrides() -> (Option<String>, Option<String>, Option<String>, Option<String>) {
     let mut url = None;
+    let mut socket = None;
+    let mut data_dir = None;
     let mut thread_id = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--url" => url = args.next(),
+            "--socket" => socket = args.next(),
+            "--data-dir" => data_dir = args.next(),
             "--thread-id" => thread_id = args.next(),
             _ => {}
         }
     }
-    (url, thread_id)
+    (url, socket, data_dir, thread_id)
 }
 
 fn read_non_empty_env(name: &str) -> Option<String> {
@@ -165,14 +502,8 @@ fn read_non_empty_env(name: &str) -> Option<String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let (cli_url, cli_thread) = parse_cli_overrides();
-    let mcp_url = cli_url
-        .or_else(|| read_non_empty_env("KEEL_MCP_URL"))
-        .unwrap_or_default();
-    let thread_id = cli_thread.or_else(|| read_non_empty_env("KEEL_THREAD_ID"));
-
-    let endpoint = match parse_http_url(&mcp_url) {
-        Ok(ep) => ep,
+    let (mut resolver, thread_id) = match BridgeResolver::from_args_and_env() {
+        Ok(res) => res,
         Err(err) => {
             eprintln!("keel-mcp-bridge error: {err}");
             std::process::exit(2);
@@ -193,15 +524,40 @@ async fn main() {
             .ok()
             .and_then(|v| v.get("id").cloned());
 
-        match forward_http_post(&endpoint, thread_id.as_deref(), trimmed).await {
+        match resolver
+            .forward_with_self_heal(thread_id.as_deref(), trimmed)
+            .await
+        {
             Ok((status, resp_body)) => {
                 if resp_body.is_empty() || status == 202 || status == 204 {
                     continue;
                 }
-                // Compact valid JSON to a single NDJSON line for stdio MCP clients
-                let single_line = serde_json::from_str::<Value>(&resp_body)
-                    .and_then(|v| serde_json::to_string(&v))
-                    .unwrap_or_else(|_| resp_body.replace(['\r', '\n'], " "));
+                let parsed = serde_json::from_str::<Value>(&resp_body).ok();
+                let is_valid_jsonrpc = parsed.as_ref().is_some_and(|v| {
+                    v.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+                        && (v.get("result").is_some() || v.get("error").is_some())
+                });
+                let single_line = if status >= 400 && !is_valid_jsonrpc {
+                    let Some(id) = incoming_id else {
+                        continue;
+                    };
+                    let err_payload = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32000,
+                            "message": format!("Keel MCP Hub HTTP {status}: {}", resp_body.replace(['\r', '\n'], " "))
+                        }
+                    });
+                    serde_json::to_string(&err_payload).unwrap_or_default()
+                } else if let Some(val) = parsed {
+                    serde_json::to_string(&val).unwrap_or_else(|_| resp_body.replace(['\r', '\n'], " "))
+                } else {
+                    resp_body.replace(['\r', '\n'], " ")
+                };
+                if single_line.is_empty() {
+                    continue;
+                }
                 if stdout.write_all(single_line.as_bytes()).await.is_err()
                     || stdout.write_all(b"\n").await.is_err()
                     || stdout.flush().await.is_err()

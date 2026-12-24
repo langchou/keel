@@ -23,7 +23,7 @@ use std::sync::Arc;
 /// Tauri-independent Keel microkernel runtime shared identically by:
 /// - Desktop Tauri app (`src-tauri/src/lib.rs`)
 /// - Loopback HTTP/WS Control Plane (`src-tauri/src/control_plane/http_ws.rs`)
-/// - Headless 7x24 daemon (`src-tauri/src/bin/keel_server.rs`)
+/// - Headless 7x24 daemon (`src-tauri/src/bin/keeld.rs`)
 /// - Integration tests
 pub struct KernelServices {
     pub store: Arc<Store>,
@@ -89,7 +89,9 @@ impl KernelServices {
         let extensions = Arc::new(ExtensionRegistry::new(store.clone()));
         let acp = Arc::new(AcpRouter::new(store_api.clone(), event_sink.clone()));
         let queue = ThreadQueueCoordinator::new(store.clone(), acp.clone(), event_sink.clone());
-        let self_debug = Arc::new(SelfDebugManager::new(event_sink.clone()));
+        let self_debug = Arc::new(
+            SelfDebugManager::new(event_sink.clone()).with_host_data_dir(store.data_dir().clone()),
+        );
         let mesh_runtime =
             Arc::new(MeshRuntime::new(store.clone(), event_sink.clone()).with_acp(acp.clone()));
         queue.set_mesh_runtime(mesh_runtime.clone());
@@ -148,6 +150,38 @@ impl KernelServices {
         self.acp
             .set_mcp_hub_url(info.url.clone(), info.bridge_binary.clone());
         Ok(info)
+    }
+
+    /// Attach the Orchestrator MCP Hub router directly to `keeld`'s shared Axum server
+    /// and wire its stable URL, bridge binary, daemon Bearer token, and `data_dir` into the ACP Router.
+    pub async fn attach_mcp_hub_to_daemon(
+        &self,
+        port: u16,
+        url: String,
+        auth_token: Option<String>,
+    ) -> (axum::Router, crate::types::McpHubInfo) {
+        let (router, info) = self.mcp_hub.attach_external_endpoint(port, url).await;
+        self.acp.set_mcp_hub_daemon_config(
+            info.url.clone(),
+            info.bridge_binary.clone(),
+            auth_token,
+            Some(self.store.data_dir().display().to_string()),
+        );
+        (router, info)
+    }
+
+    /// Count live ACP turns currently executing across all sessions.
+    pub async fn active_turn_count(&self) -> usize {
+        self.acp.active_turn_count().await
+    }
+
+    /// Count currently alive PTY terminal sessions.
+    pub fn active_pty_count(&self) -> usize {
+        self.workspace
+            .pty_list()
+            .into_iter()
+            .filter(|p| p.alive)
+            .count()
     }
 
     pub async fn bootstrap_state(&self) -> Result<BootstrapState> {

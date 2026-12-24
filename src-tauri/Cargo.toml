@@ -1,6 +1,6 @@
 [package]
 name = "keel"
-version = "0.4.28"
+version = "0.4.29"
 description = "Keel — Lightweight Cross-Platform Personal ADE"
 authors = ["langchou"]
 license-file = "../LICENSE"
@@ -14,29 +14,31 @@ name = "keel_lib"
 crate-type = ["rlib"]
 
 [features]
-default = []
-legacy-server = []
+default = ["desktop-gui"]
+desktop-gui = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-shell"]
 
 [[bin]]
 name = "keel"
 path = "src/main.rs"
+required-features = ["desktop-gui"]
+
+[[bin]]
+name = "keeld"
+path = "src/bin/keeld.rs"
+required-features = []
 
 [[bin]]
 name = "keel-mcp-bridge"
 path = "src/bin/keel_mcp_bridge.rs"
-
-[[bin]]
-name = "keel-server"
-path = "src/bin/keel_server.rs"
-required-features = ["legacy-server"]
+required-features = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["devtools", "tray-icon"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-shell = "2"
+tauri = { version = "2", features = ["devtools", "tray-icon"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-shell = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

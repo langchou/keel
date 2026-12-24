@@ -113,6 +113,7 @@ pub(crate) fn delete_global_agent_cmd(
     Ok(())
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn read_local_file_cmd(
     kernel: &Arc<KernelServices>,
     path: String,

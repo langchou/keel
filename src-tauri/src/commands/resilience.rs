@@ -17,7 +17,10 @@ pub async fn probe_engine_health(
     engine: Option<EngineId>,
 ) -> Result<Vec<EngineHealthProbeResult>, String> {
     Ok(
-        crate::control_plane::dispatch_acp_queue::probe_engine_health_cmd(&state.kernel, engine)
+        crate::control_plane::dispatch_acp_queue::probe_engine_health_cmd(
+            state.embedded_kernel()?,
+            engine,
+        )
             .await,
     )
 }
@@ -31,7 +34,7 @@ pub async fn preview_engine_handoff(
     target_engine: EngineId,
 ) -> Result<Option<EngineHandoffSummary>, String> {
     crate::control_plane::dispatch_acp_queue::preview_engine_handoff_cmd(
-        &state.kernel,
+        state.embedded_kernel()?,
         &thread_id,
         target_engine,
     )

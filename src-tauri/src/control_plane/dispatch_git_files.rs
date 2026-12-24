@@ -109,6 +109,7 @@ pub(crate) async fn worktree_remove_cmd(
         .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_list_tree_cmd(
     kernel: &Arc<KernelServices>,
     root_path: String,
@@ -135,6 +136,7 @@ async fn workspace_list_tree_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_search_files_cmd(
     kernel: &Arc<KernelServices>,
     root_path: String,
@@ -161,6 +163,7 @@ async fn workspace_search_files_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_write_file_with_etag_cmd(
     kernel: &Arc<KernelServices>,
     path: String,
@@ -215,6 +218,7 @@ async fn workspace_write_file_with_etag_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_search_content_cmd(
     kernel: &Arc<KernelServices>,
     req: CodeSearchRequest,
@@ -234,6 +238,7 @@ async fn workspace_search_content_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_file_symbols_cmd(
     kernel: &Arc<KernelServices>,
     path: String,
@@ -256,6 +261,7 @@ async fn workspace_file_symbols_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn workspace_watch_start_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -276,6 +282,7 @@ async fn workspace_watch_start_cmd_filtered(
         .map_err(|e| anyhow!(e))
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn forge_detect_repo_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -293,6 +300,7 @@ async fn forge_detect_repo_cmd_filtered(
     forge::detect_forge_repo(&confined).await
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn forge_get_pr_status_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -310,6 +318,7 @@ async fn forge_get_pr_status_cmd_filtered(
     forge::get_pr_status(&confined).await
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn forge_get_check_log_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -329,6 +338,7 @@ async fn forge_get_check_log_cmd_filtered(
     forge::get_check_log(&confined, &check_id_or_url).await
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn forge_list_issues_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -348,6 +358,7 @@ async fn forge_list_issues_cmd_filtered(
     forge::list_issues(&confined, limit).await
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn git_diff_turn_scope_cmd(
     kernel: &Arc<KernelServices>,
     repo_path: String,
@@ -372,6 +383,7 @@ async fn git_diff_turn_scope_cmd_filtered(
     .await?
 }
 
+#[cfg(feature = "desktop-gui")]
 pub(crate) async fn run_independent_ai_review_cmd(
     kernel: &Arc<KernelServices>,
     req: AiSelfReviewRequest,

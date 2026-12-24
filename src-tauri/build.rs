@@ -84,8 +84,11 @@ fn compile_macos_notify() {
 }
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    let desktop_gui = std::env::var_os("CARGO_FEATURE_DESKTOP_GUI").is_some();
+    if desktop_gui && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         compile_macos_notify();
     }
-    tauri_build::build()
+    if desktop_gui {
+        tauri_build::build();
+    }
 }

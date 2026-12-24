@@ -64,7 +64,7 @@ export const ADVANCED_SEARCH_HAYSTACKS = {
   systemAccountServer: 'server url 服务器 地址 自托管 8791 检测 官网',
   systemAccountSessions: 'session 会话 登录态 设备 吊销 同步 mesh',
   systemAdvanced:
-    'prerelease 预发布 alpha beta rc gitea github mirror 更新源 token diagnostics debug sandbox devtools pid acp pty log rust 开发者 诊断 调试 自举 内核日志 usage analytics token cost 用量 统计 费用',
+    'prerelease 预发布 alpha beta rc gitea github mirror 更新源 token diagnostics debug sandbox devtools pid acp pty log rust 开发者 诊断 调试 自举 内核日志 usage analytics token cost 用量 统计 费用 keeld daemon 后台引擎 内核模式 内嵌 逃生舱 embeddedKernelFallback',
 } as const;
 
 export const SETTINGS_NAV_ITEMS: ReadonlyArray<SettingsNavItem> = [

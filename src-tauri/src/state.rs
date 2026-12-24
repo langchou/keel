@@ -1,18 +1,22 @@
-use crate::account::AccountManager;
-use crate::acp::{AcpRouter, ThreadQueueCoordinator};
+use crate::control_plane::ControlPlaneRpc;
 use crate::diagnostics::{LogRingBuffer, SelfDebugManager};
-use crate::extensions::ExtensionRegistry;
-use crate::mcp_hub::McpHub;
-use crate::remote::{KeelP2pServer, KernelServices, MeshRuntime, RemoteHostManager, SeqEventBus};
-use crate::store::Store;
+use crate::host_shell::daemon_supervisor::DaemonSupervisor;
+use crate::remote::KernelServices;
 use crate::traits::EventSink;
-use crate::workspace::WorkspaceManager;
+use crate::types::AppSettings;
+use serde_json::Value;
 use std::sync::{Arc, RwLock};
 use tauri::Emitter;
 
 /// Tauri-backed EventSink that forwards events once the Tauri AppHandle is bound.
 pub struct TauriEventSink {
     handle: RwLock<Option<tauri::AppHandle>>,
+}
+
+impl Default for TauriEventSink {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TauriEventSink {
@@ -39,21 +43,63 @@ impl EventSink for TauriEventSink {
     }
 }
 
+/// Thin Tauri desktop host state.
+///
+/// In default Phase 2 `daemon` mode, `embedded_kernel` is `None` so the GUI host carries zero
+/// SQLite / ACP / MCP / Mesh overhead and can destroy its WebView on close while `keeld` stays
+/// resident 7x24. Under `KEEL_EMBEDDED_KERNEL=1` or `AppSettings.embedded_kernel_fallback = true`,
+/// `embedded_kernel` holds the single-process `KernelServices` escape hatch.
 pub struct AppState {
     pub data_dir: std::path::PathBuf,
-    pub kernel: Arc<KernelServices>,
-    pub store: Arc<Store>,
-    pub workspace: Arc<WorkspaceManager>,
-    pub extensions: Arc<ExtensionRegistry>,
-    pub acp: Arc<AcpRouter>,
-    pub queue: Arc<ThreadQueueCoordinator>,
-    pub mcp_hub: Arc<McpHub>,
-    pub event_bus: Arc<SeqEventBus>,
     pub events: Arc<TauriEventSink>,
     pub logs: Arc<LogRingBuffer>,
     pub self_debug: Arc<SelfDebugManager>,
-    pub p2p_server: Arc<tokio::sync::RwLock<Option<Arc<KeelP2pServer>>>>,
-    pub remote_manager: Arc<RemoteHostManager>,
-    pub mesh_runtime: Arc<MeshRuntime>,
-    pub account: Arc<AccountManager>,
+    pub daemon_supervisor: Arc<DaemonSupervisor>,
+    pub embedded_kernel: Option<Arc<KernelServices>>,
+}
+
+impl AppState {
+    pub fn is_embedded_mode(&self) -> bool {
+        self.embedded_kernel.is_some()
+    }
+
+    pub fn embedded_kernel(&self) -> Result<&Arc<KernelServices>, String> {
+        self.embedded_kernel.as_ref().ok_or_else(|| {
+            "Keel desktop host is running in detached keeld daemon mode; invoke control-plane RPCs over keeld HTTP/WS transport (or enable KEEL_EMBEDDED_KERNEL=1)".to_string()
+        })
+    }
+
+    /// Dispatch a read-only control-plane RPC across either the embedded kernel or detached `keeld`.
+    pub async fn dispatch_host_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        if let Some(ref kernel) = self.embedded_kernel {
+            ControlPlaneRpc::dispatch_local(kernel, method, params)
+                .await
+                .map_err(|e| e.to_string())
+        } else {
+            self.daemon_supervisor
+                .call_rpc(method, params)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    /// Load `AppSettings` for desktop host utilities (`updater_check`, `updater_install`) without
+    /// touching SQLite directly in `HOST_ONLY_COMMANDS`.
+    pub async fn load_host_settings(&self) -> Result<AppSettings, String> {
+        if let Ok(val) = self
+            .dispatch_host_rpc("get_settings", Value::Object(serde_json::Map::new()))
+            .await
+        {
+            if let Ok(settings) = serde_json::from_value::<AppSettings>(val) {
+                return Ok(settings);
+            }
+        }
+        let dir = self.data_dir.clone();
+        if let Ok(Ok(Some(settings))) =
+            tokio::task::spawn_blocking(move || crate::store::files::read_config_toml(&dir)).await
+        {
+            return Ok(settings);
+        }
+        Ok(AppSettings::default())
+    }
 }

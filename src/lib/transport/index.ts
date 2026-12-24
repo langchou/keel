@@ -1,4 +1,6 @@
 export type {
+  DaemonRuntimeSnapshot,
+  HostDaemonStatus,
   HostShellBridge,
   KeelTransport,
   OpenArtifactBrowserParams,
@@ -47,6 +49,7 @@ export {
   DEFAULT_WS_TICKET_TIMEOUT_MS,
   createDaemonHttpWsTransport,
   generateIdempotencyKey,
+  isLoopbackHostname,
   isWriteRpcMethod,
   type DaemonHttpWsTransport,
   type DaemonHttpWsTransportDiagnostics,
@@ -55,6 +58,20 @@ export {
   type WebSocketLike,
 } from './daemonHttpWsTransport.ts';
 
+export {
+  DEFAULT_DAEMON_ENSURE_TIMEOUT_MS,
+  HOST_DAEMON_STATE_CHANGED_EVENT,
+  HOST_ONLY_EVENTS,
+  buildDaemonEndpointKey,
+  createDaemonRuntime,
+  isActivatableDaemonStatus,
+  isHostOnlyEvent,
+  normalizeHostDaemonStatus,
+  type DaemonRuntime,
+  type DaemonRuntimeOptions,
+} from './daemonRuntime.ts';
+
+import { createDaemonRuntime, type DaemonRuntime } from './daemonRuntime.ts';
 import { createHostShellBridge } from './hostCapabilities.ts';
 import { createTauriInProcessTransport } from './tauriInProcessTransport.ts';
 import type { HostShellBridge, KeelTransport } from './types.ts';
@@ -62,8 +79,30 @@ import type { HostShellBridge, KeelTransport } from './types.ts';
 const defaultTauriTransport: KeelTransport = createTauriInProcessTransport();
 const defaultHostShellBridge: HostShellBridge = createHostShellBridge();
 
-let activeTransport: KeelTransport = defaultTauriTransport;
 let activeHostShellBridge: HostShellBridge = defaultHostShellBridge;
+
+const defaultDaemonRuntime: DaemonRuntime = createDaemonRuntime({
+  fallbackTransport: defaultTauriTransport,
+  getHostBridge: () => activeHostShellBridge,
+});
+
+let activeDaemonRuntime: DaemonRuntime = defaultDaemonRuntime;
+let activeTransport: KeelTransport = defaultDaemonRuntime.transport;
+
+export function getDaemonRuntime(): DaemonRuntime {
+  return activeDaemonRuntime;
+}
+
+export function setDaemonRuntime(runtime: DaemonRuntime): void {
+  activeDaemonRuntime = runtime;
+  activeTransport = runtime.transport;
+}
+
+export function resetDaemonRuntime(): void {
+  defaultDaemonRuntime.reset();
+  activeDaemonRuntime = defaultDaemonRuntime;
+  activeTransport = defaultDaemonRuntime.transport;
+}
 
 export function getActiveTransport(): KeelTransport {
   return activeTransport;
@@ -74,7 +113,7 @@ export function setActiveTransport(transport: KeelTransport): void {
 }
 
 export function resetActiveTransport(): void {
-  activeTransport = defaultTauriTransport;
+  activeTransport = activeDaemonRuntime.transport;
 }
 
 export function isUsingDaemonTransport(): boolean {
@@ -82,7 +121,7 @@ export function isUsingDaemonTransport(): boolean {
 }
 
 export function hasCustomActiveTransport(): boolean {
-  return activeTransport !== defaultTauriTransport;
+  return activeTransport !== defaultDaemonRuntime.transport;
 }
 
 export function getHostShellBridge(): HostShellBridge {

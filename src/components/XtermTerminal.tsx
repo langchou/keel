@@ -3,8 +3,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { ipc, isTauriRuntime, subscribeEvent } from '../lib/ipc';
-import type { PtyExitEvent, PtyOutputEvent, ThemeId } from '../types/ipc';
+import { ipc, isTauriRuntime, watchPty } from '../lib/ipc';
+import type { ThemeId } from '../types/ipc';
 
 interface XtermTerminalProps {
   sessionKey: string;
@@ -225,27 +225,60 @@ export const XtermTerminal = React.memo(function XtermTerminal({
     });
 
     let snapshotLoaded = false;
+    let lagRecovering = false;
     const queuedChunks: string[] = [];
+    const lagQueue: string[] = [];
     const unlisteners: Array<() => void> = [];
 
     const setupSubscriptions = async () => {
-      const uOut = await subscribeEvent<PtyOutputEvent>('pty:output', (ev) => {
-        if (disposed || ev.sessionKey !== sessionKey) return;
-        if (!snapshotLoaded) {
-          queuedChunks.push(ev.data);
-          return;
-        }
-        term.write(ev.data);
+      const uWatch = await watchPty(sessionKey, {
+        onOutput: (data) => {
+          if (disposed) return;
+          if (!snapshotLoaded) {
+            queuedChunks.push(data);
+            return;
+          }
+          if (lagRecovering) {
+            lagQueue.push(data);
+            return;
+          }
+          term.write(data);
+        },
+        onExit: (exitCode) => {
+          if (disposed) return;
+          const codeLabel = exitCode != null ? ` (code ${exitCode})` : '';
+          term.writeln(`\r\n\x1b[2m[进程已退出${codeLabel}]\x1b[0m`);
+          onExitRef.current?.(exitCode ?? null);
+        },
+        onLagged: () => {
+          if (disposed || !snapshotLoaded || lagRecovering) return;
+          lagRecovering = true;
+          lagQueue.length = 0;
+          void ipc
+            .ptySnapshot(sessionKey)
+            .then((snap) => {
+              if (disposed) return;
+              if (snap) {
+                term.reset();
+                term.write(snap);
+              }
+              for (const chunk of lagQueue.splice(0)) {
+                term.write(chunk);
+              }
+            })
+            .catch(() => {
+              if (disposed) return;
+              for (const chunk of lagQueue.splice(0)) {
+                term.write(chunk);
+              }
+            })
+            .finally(() => {
+              lagRecovering = false;
+            });
+        },
       });
 
-      const uExit = await subscribeEvent<PtyExitEvent>('pty:exit', (ev) => {
-        if (disposed || ev.sessionKey !== sessionKey) return;
-        const codeLabel = ev.exitCode != null ? ` (code ${ev.exitCode})` : '';
-        term.writeln(`\r\n\x1b[2m[进程已退出${codeLabel}]\x1b[0m`);
-        onExitRef.current?.(ev.exitCode ?? null);
-      });
-
-      unlisteners.push(uOut, uExit);
+      unlisteners.push(uWatch);
       if (disposed) {
         unlisteners.forEach((fn) => fn());
         return;
@@ -276,7 +309,7 @@ export const XtermTerminal = React.memo(function XtermTerminal({
       });
     };
 
-    void setupSubscriptions();
+    void setupSubscriptions().catch(() => {});
 
     let resizeRaf: number | null = null;
     let lastCols = term.cols;

@@ -924,6 +924,14 @@ pub(crate) async fn try_dispatch(
             .delete_mesh_vault()
             .await
             .and_then(|v| Ok(serde_json::to_value(v)?)),
+        "account_handle_auth_deep_link" => match req_str(params, &["url"]) {
+            Ok(url) => kernel
+                .account
+                .handle_auth_deep_link(&url)
+                .await
+                .and_then(|v| Ok(serde_json::to_value(v)?)),
+            Err(e) => Err(e),
+        },
         _ => return None,
     };
     Some(res)
