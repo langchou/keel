@@ -85,10 +85,10 @@ pub fn ensure_thread_messages_tables(conn: &Connection) -> Result<()> {
 pub fn init_thread_messages_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
         PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
         "#,
     )
     .context("initialize thread_messages pragmas")?;
@@ -522,13 +522,52 @@ pub fn delete_thread_messages(data_dir: &Path, thread_id: &str) -> Result<usize>
     Ok(deleted)
 }
 
-/// Load a cursor-paginated slice of messages for `thread_id` in chronological order (`seq ASC`).
-///
-/// - When `before_seq` is `None`, returns the latest `limit` messages.
-/// - When `before_seq` is `Some(seq)`, returns up to `limit` messages strictly older (`< seq`).
-/// - Automatically runs one-time legacy backfill from `threads.stream_json` if needed.
-pub fn load_thread_messages_page(
-    data_dir: &Path,
+/// Read-only check returning `true` when `thread_id` has not yet been backfilled into
+/// `thread_messages_meta` AND has legacy rows in `threads.stream_json` (or existing unindexed
+/// `thread_messages` rows). Safe to run on a `query_only = 1` read-pool connection.
+pub fn thread_needs_legacy_backfill_conn(conn: &Connection, thread_id: &str) -> Result<bool> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Ok(false);
+    }
+
+    let meta_backfilled: Option<i64> = conn
+        .prepare_cached(
+            "SELECT backfilled_from_legacy FROM thread_messages_meta WHERE thread_id = ?1",
+        )?
+        .query_row(params![tid], |row| row.get(0))
+        .optional()?;
+    if meta_backfilled.unwrap_or(0) != 0 {
+        return Ok(false);
+    }
+
+    let has_norm_rows: i64 = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM thread_messages WHERE thread_id = ?1)")?
+        .query_row(params![tid], |row| row.get(0))?;
+    if has_norm_rows != 0 {
+        return Ok(false);
+    }
+
+    if !threads_table_exists(conn)? {
+        return Ok(false);
+    }
+
+    let has_legacy_payload: i64 = conn
+        .prepare_cached(
+            "SELECT EXISTS(\
+                SELECT 1 FROM threads \
+                WHERE id = ?1 AND LENGTH(TRIM(stream_json)) > 2\
+             )",
+        )?
+        .query_row(params![tid], |row| row.get(0))?;
+    Ok(has_legacy_payload != 0)
+}
+
+/// Pure read-only cursor-paginated query on an existing pooled reader connection.
+/// Caller should run `ensure_thread_backfilled` on the writer connection beforehand only when
+/// `thread_needs_legacy_backfill_conn` returned `true`.
+pub fn load_thread_messages_page_read_conn(
+    conn: &Connection,
     thread_id: &str,
     limit: usize,
     before_seq: Option<i64>,
@@ -541,20 +580,14 @@ pub fn load_thread_messages_page(
     let page_limit = limit.clamp(1, MAX_STREAM_PAGE_LIMIT);
     let fetch_limit = (page_limit + 1) as i64;
 
-    let conn = open_messages_db(data_dir)?;
-    ensure_thread_backfilled(&conn, tid)?;
-
     let total_count: usize = conn
-        .query_row(
-            "SELECT COUNT(*) FROM thread_messages WHERE thread_id = ?1",
-            params![tid],
-            |row| row.get::<_, i64>(0),
-        )?
+        .prepare_cached("SELECT COUNT(*) FROM thread_messages WHERE thread_id = ?1")?
+        .query_row(params![tid], |row| row.get::<_, i64>(0))?
         .max(0) as usize;
 
     let mut fetched: Vec<(i64, String)> = Vec::with_capacity(page_limit + 1);
     if let Some(cursor_seq) = before_seq {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT seq, payload_json
             FROM thread_messages
@@ -570,7 +603,7 @@ pub fn load_thread_messages_page(
             fetched.push(r?);
         }
     } else {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT seq, payload_json
             FROM thread_messages
@@ -617,16 +650,82 @@ pub fn load_thread_messages_page(
     })
 }
 
-/// Return lightweight per-thread message counts without reading `threads.stream_json` blobs into
-/// Rust memory (computes legacy array length inside SQLite via `json_array_length` when not yet
-/// backfilled).
-pub fn list_threads_lightweight_summary(data_dir: &Path) -> Result<Vec<ThreadMessageCount>> {
+/// Pure read-only message count for a single thread on an existing pooled reader connection.
+/// Uses `thread_messages` when present/backfilled and falls back to SQLite `json_array_length`
+/// without pulling `threads.stream_json` into Rust memory.
+pub fn count_thread_messages_conn(conn: &Connection, thread_id: &str) -> Result<usize> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        return Ok(0);
+    }
+
+    let norm_cnt: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM thread_messages WHERE thread_id = ?1")?
+        .query_row(params![tid], |row| row.get(0))?;
+    if norm_cnt > 0 {
+        return Ok(norm_cnt as usize);
+    }
+
+    let backfilled: Option<i64> = conn
+        .prepare_cached(
+            "SELECT backfilled_from_legacy FROM thread_messages_meta WHERE thread_id = ?1",
+        )?
+        .query_row(params![tid], |row| row.get(0))
+        .optional()?;
+    if backfilled.unwrap_or(0) != 0 {
+        return Ok(0);
+    }
+
+    if !threads_table_exists(conn)? {
+        return Ok(0);
+    }
+
+    let legacy_cnt: Option<i64> = conn
+        .prepare_cached(
+            r#"
+            SELECT CASE
+                WHEN json_valid(stream_json) AND json_type(stream_json) = 'array'
+                THEN json_array_length(stream_json)
+                ELSE 0
+            END
+            FROM threads
+            WHERE id = ?1
+            "#,
+        )?
+        .query_row(params![tid], |row| row.get(0))
+        .optional()?;
+    Ok(legacy_cnt.unwrap_or(0).max(0) as usize)
+}
+
+/// Load a cursor-paginated slice of messages for `thread_id` in chronological order (`seq ASC`).
+///
+/// - When `before_seq` is `None`, returns the latest `limit` messages.
+/// - When `before_seq` is `Some(seq)`, returns up to `limit` messages strictly older (`< seq`).
+/// - Automatically runs one-time legacy backfill from `threads.stream_json` if needed.
+pub fn load_thread_messages_page(
+    data_dir: &Path,
+    thread_id: &str,
+    limit: usize,
+    before_seq: Option<i64>,
+) -> Result<ThreadStreamPage> {
+    let tid = thread_id.trim();
+    if tid.is_empty() {
+        bail!("thread_id must not be empty");
+    }
+
     let conn = open_messages_db(data_dir)?;
+    ensure_thread_backfilled(&conn, tid)?;
+    load_thread_messages_page_read_conn(&conn, tid, limit, before_seq)
+}
+
+/// Return lightweight per-thread message counts on an existing pooled reader connection without
+/// reading `threads.stream_json` blobs into Rust memory.
+pub fn list_threads_lightweight_summary_conn(conn: &Connection) -> Result<Vec<ThreadMessageCount>> {
     let mut results = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    if threads_table_exists(&conn)? {
-        let mut stmt = conn.prepare(
+    if threads_table_exists(conn)? {
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT
                 t.id,
@@ -688,7 +787,7 @@ pub fn list_threads_lightweight_summary(data_dir: &Path) -> Result<Vec<ThreadMes
     }
 
     // Also surface any normalized threads that do not have a parent row in `threads`.
-    let mut orphan_stmt = conn.prepare(
+    let mut orphan_stmt = conn.prepare_cached(
         r#"
         SELECT
             m.thread_id,
@@ -722,13 +821,21 @@ pub fn list_threads_lightweight_summary(data_dir: &Path) -> Result<Vec<ThreadMes
     Ok(results)
 }
 
-/// Collect SQLite storage & active session performance diagnostics for `keel.db`.
-pub fn collect_perf_diagnostics(
+/// Return lightweight per-thread message counts without reading `threads.stream_json` blobs into
+/// Rust memory (computes legacy array length inside SQLite via `json_array_length` when not yet
+/// backfilled).
+pub fn list_threads_lightweight_summary(data_dir: &Path) -> Result<Vec<ThreadMessageCount>> {
+    let conn = open_messages_db(data_dir)?;
+    list_threads_lightweight_summary_conn(&conn)
+}
+
+/// Collect SQLite storage & active session performance diagnostics using an existing pooled reader.
+pub fn collect_perf_diagnostics_conn(
+    conn: &Connection,
     data_dir: &Path,
     active_acp_sessions: usize,
     active_ptys: usize,
 ) -> Result<PerfDiagnostics> {
-    let conn = open_messages_db(data_dir)?;
     let db_path = data_dir.join("keel.db");
     let wal_path = data_dir.join("keel.db-wal");
 
@@ -751,32 +858,26 @@ pub fn collect_perf_diagnostics(
         .unwrap_or(0)
         .max(0) as u64;
 
-    let total_threads: usize = if threads_table_exists(&conn)? {
-        conn.query_row("SELECT COUNT(*) FROM threads", [], |row| {
-            row.get::<_, i64>(0)
-        })?
-        .max(0) as usize
+    let total_threads: usize = if threads_table_exists(conn)? {
+        conn.prepare_cached("SELECT COUNT(*) FROM threads")?
+            .query_row([], |row| row.get::<_, i64>(0))?
+            .max(0) as usize
     } else {
-        conn.query_row(
-            "SELECT COUNT(DISTINCT thread_id) FROM thread_messages",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?
-        .max(0) as usize
+        conn.prepare_cached("SELECT COUNT(DISTINCT thread_id) FROM thread_messages")?
+            .query_row([], |row| row.get::<_, i64>(0))?
+            .max(0) as usize
     };
 
     let backfilled_threads: usize = conn
-        .query_row(
+        .prepare_cached(
             "SELECT COUNT(*) FROM thread_messages_meta WHERE backfilled_from_legacy != 0",
-            [],
-            |row| row.get::<_, i64>(0),
         )?
+        .query_row([], |row| row.get::<_, i64>(0))?
         .max(0) as usize;
 
     let total_messages: usize = conn
-        .query_row("SELECT COUNT(*) FROM thread_messages", [], |row| {
-            row.get::<_, i64>(0)
-        })?
+        .prepare_cached("SELECT COUNT(*) FROM thread_messages")?
+        .query_row([], |row| row.get::<_, i64>(0))?
         .max(0) as usize;
 
     Ok(PerfDiagnostics {
@@ -794,6 +895,16 @@ pub fn collect_perf_diagnostics(
         freelist_count,
         collected_at: chrono::Utc::now().to_rfc3339(),
     })
+}
+
+/// Collect SQLite storage & active session performance diagnostics for `keel.db`.
+pub fn collect_perf_diagnostics(
+    data_dir: &Path,
+    active_acp_sessions: usize,
+    active_ptys: usize,
+) -> Result<PerfDiagnostics> {
+    let conn = open_messages_db(data_dir)?;
+    collect_perf_diagnostics_conn(&conn, data_dir, active_acp_sessions, active_ptys)
 }
 
 #[cfg(test)]

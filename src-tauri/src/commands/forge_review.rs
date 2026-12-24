@@ -1,12 +1,7 @@
 use crate::state::AppState;
-use crate::traits::StoreApi;
-use crate::types::{AcpPromptRequest, EngineId, StreamItem};
-use crate::workspace::diff::{self, ScopedGitDiffResponse};
-use crate::workspace::forge::{
-    self, ForgeIssueItem, ForgePrStatus, ForgeRepoInfo,
-};
-use crate::workspace::git::expand_tilde;
-use chrono::{SecondsFormat, Utc};
+use crate::types::EngineId;
+use crate::workspace::diff::ScopedGitDiffResponse;
+use crate::workspace::forge::{ForgeIssueItem, ForgePrStatus, ForgeRepoInfo};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -641,48 +636,12 @@ fn default_review_summary(explicit: Option<String>, findings: &[AiReviewFinding]
  * Tauri Commands (Track Q: Forge PR/CI/Issues, Turn Diff & Independent AI Review)
  * ========================================================================= */
 
-async fn resolve_confined_git_repo(
-    state: &AppState,
-    raw_repo_path: &str,
-) -> Result<String, String> {
-    if raw_repo_path.contains('\0') {
-        return Err("repo_path must not contain NUL bytes".to_string());
-    }
-    let clean_repo = raw_repo_path.trim().to_string();
-    if clean_repo.is_empty() {
-        return Err("repo_path cannot be empty".to_string());
-    }
-    let active_cwds: Vec<String> = state
-        .acp
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| s.status != "closed" && !s.cwd.trim().is_empty())
-        .map(|s| s.cwd)
-        .collect();
-    let allowed_roots =
-        crate::workspace::path_guard::collect_store_allowed_roots(&state.store, &active_cwds);
-    tokio::task::spawn_blocking(move || {
-        let confined = crate::workspace::path_guard::validate_workspace_path(
-            &allowed_roots,
-            &clean_repo,
-            false,
-        )?;
-        let validated = forge::validate_git_repo_path(&confined.to_string_lossy())
-            .map_err(|e| e.to_string())?;
-        Ok::<String, String>(validated.display().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 #[tauri::command]
 pub async fn forge_detect_repo(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<ForgeRepoInfo, String> {
-    let confined = resolve_confined_git_repo(&state, &repo_path).await?;
-    forge::detect_forge_repo(&confined)
+    crate::control_plane::dispatch_git_files::forge_detect_repo_cmd(&state.kernel, repo_path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -692,8 +651,7 @@ pub async fn forge_get_pr_status(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<Option<ForgePrStatus>, String> {
-    let confined = resolve_confined_git_repo(&state, &repo_path).await?;
-    forge::get_pr_status(&confined)
+    crate::control_plane::dispatch_git_files::forge_get_pr_status_cmd(&state.kernel, repo_path)
         .await
         .map_err(|e| e.to_string())
 }
@@ -704,10 +662,13 @@ pub async fn forge_get_check_log(
     repo_path: String,
     check_id_or_url: String,
 ) -> Result<String, String> {
-    let confined = resolve_confined_git_repo(&state, &repo_path).await?;
-    forge::get_check_log(&confined, &check_id_or_url)
-        .await
-        .map_err(|e| e.to_string())
+    crate::control_plane::dispatch_git_files::forge_get_check_log_cmd(
+        &state.kernel,
+        repo_path,
+        check_id_or_url,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -716,8 +677,7 @@ pub async fn forge_list_issues(
     repo_path: String,
     limit: Option<usize>,
 ) -> Result<Vec<ForgeIssueItem>, String> {
-    let confined = resolve_confined_git_repo(&state, &repo_path).await?;
-    forge::list_issues(&confined, limit)
+    crate::control_plane::dispatch_git_files::forge_list_issues_cmd(&state.kernel, repo_path, limit)
         .await
         .map_err(|e| e.to_string())
 }
@@ -729,12 +689,13 @@ pub async fn git_diff_turn_scope(
     thread_id: String,
     checkpoint_ref: String,
 ) -> Result<ScopedGitDiffResponse, String> {
-    let confined = resolve_confined_git_repo(&state, &repo_path).await?;
-    tokio::task::spawn_blocking(move || {
-        forge::git_diff_turn_checkpoint(&confined, &thread_id, &checkpoint_ref)
-    })
+    crate::control_plane::dispatch_git_files::git_diff_turn_scope_cmd(
+        &state.kernel,
+        repo_path,
+        thread_id,
+        checkpoint_ref,
+    )
     .await
-    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
@@ -743,147 +704,9 @@ pub async fn run_independent_ai_review(
     state: State<'_, AppState>,
     req: AiSelfReviewRequest,
 ) -> Result<AiSelfReviewReport, String> {
-    let clean_thread = req.thread_id.trim().to_string();
-    if clean_thread.is_empty() {
-        return Err("thread_id cannot be empty".to_string());
-    }
-    let clean_repo = resolve_confined_git_repo(&state, &req.repo_path).await?;
-
-    // 1. Resolve review engine: explicit request > thread engine > app default > AGY
-    let resolved_engine = req
-        .engine
-        .or_else(|| {
-            state
-                .store
-                .get_thread(&clean_thread)
-                .ok()
-                .flatten()
-                .and_then(|t| t.acp_engine)
-        })
-        .or_else(|| state.store.get_settings().ok().map(|s| s.default_engine))
-        .unwrap_or(EngineId::Agy);
-
-    // 2. Compute scoped diff (either turn-checkpoint diff or standard scoped diff)
-    let diff_repo = clean_repo.clone();
-    let diff_thread = clean_thread.clone();
-    let diff_ckpt = req
-        .checkpoint_ref
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let diff_scope = req
-        .scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("all")
-        .to_string();
-    let diff_base = req.base_branch.clone();
-
-    let scoped = tokio::task::spawn_blocking(move || {
-        if let Some(ckpt_ref) = diff_ckpt {
-            forge::git_diff_turn_checkpoint(&diff_repo, &diff_thread, &ckpt_ref)
-        } else {
-            let expanded = expand_tilde(&diff_repo);
-            diff::git_diff_scoped_detailed(&expanded, &diff_scope, diff_base.as_deref())
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
-
-    let report_id = format!("air-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-    let created_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let reviewed_file_paths: Vec<String> =
-        scoped.diff.files.iter().map(|f| f.path.clone()).collect();
-    let reviewed_files = reviewed_file_paths.len();
-    let data_dir = state.store.data_dir().clone();
-
-    // 3. Deterministic static fallback when diff is empty (no unnecessary ACP turn)
-    if scoped.diff.files.is_empty() {
-        let report = AiSelfReviewReport {
-            id: report_id,
-            thread_id: clean_thread,
-            scope: scoped.scope,
-            engine: resolved_engine.as_str().to_string(),
-            summary: "当前评审范围内未检测到代码变更，无需执行 AI 自审。".to_string(),
-            reviewed_files,
-            reviewed_file_paths,
-            findings: Vec::new(),
-            created_at,
-        };
-        let report_for_db = report.clone();
-        tokio::task::spawn_blocking(move || {
-            persist_ai_review_report_in_dir(&data_dir, &report_for_db)
-        })
+    crate::control_plane::dispatch_git_files::run_independent_ai_review_cmd(&state.kernel, req)
         .await
-        .map_err(|e| e.to_string())??;
-        return Ok(report);
-    }
-
-    // 4. Launch clean-context read-only review turn on an ephemeral synthetic thread ID
-    //    so it NEVER reuses the code-writing session and avoids self-review blind spots.
-    let review_thread_id = format!(
-        "review::{}::{}",
-        clean_thread,
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
-    let review_prompt = build_independent_review_prompt(&scoped);
-    let expanded_cwd = expand_tilde(&clean_repo).display().to_string();
-
-    let acp_resp = state
-        .acp
-        .send_prompt(AcpPromptRequest {
-            thread_id: review_thread_id,
-            engine: resolved_engine,
-            text: review_prompt,
-            mention: None,
-            cwd: Some(expanded_cwd),
-            agent_handle: None,
-            custom_agent_id: None,
-            attachments: Vec::new(),
-            model_override: None,
-            effort_override: None,
-            skip_orchestration_hint: true,
-        })
-        .await
-        .map_err(|e| format!("独立 AI 自审执行失败: {e}"))?;
-
-    // Always tear down the ephemeral review session cleanly to avoid leaking processes.
-    let _ = state.acp.close_session(&acp_resp.session_id).await;
-
-    let reply_text = match &acp_resp.assistant_item {
-        StreamItem::Assistant { text, .. } => text.as_str(),
-        _ => "",
-    };
-
-    let (summary, findings) = parse_ai_review_response(
-        reply_text,
-        &report_id,
-        &clean_thread,
-        &created_at,
-        &reviewed_file_paths,
-    );
-
-    let report = AiSelfReviewReport {
-        id: report_id,
-        thread_id: clean_thread,
-        scope: scoped.scope,
-        engine: resolved_engine.as_str().to_string(),
-        summary,
-        reviewed_files,
-        reviewed_file_paths,
-        findings,
-        created_at,
-    };
-
-    let report_for_db = report.clone();
-    tokio::task::spawn_blocking(move || persist_ai_review_report_in_dir(&data_dir, &report_for_db))
-        .await
-        .map_err(|e| e.to_string())??;
-
-    Ok(report)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

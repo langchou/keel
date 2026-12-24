@@ -1,5 +1,4 @@
 use crate::state::AppState;
-use crate::traits::StoreApi;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -859,7 +858,7 @@ pub fn save_rule_or_skill_in(
     })
 }
 
-fn collect_repo_roots(
+pub(crate) fn collect_repo_roots(
     explicit_repo_path: Option<&str>,
     registered_repo_paths: Vec<String>,
     home_dir: Option<&Path>,
@@ -903,18 +902,13 @@ pub async fn read_rule_or_skill(
     path: String,
     repo_path: Option<String>,
 ) -> Result<RuleOrSkillDocument, String> {
-    let registered: Vec<String> = state
-        .store
-        .list_repos()
-        .map(|repos| repos.into_iter().map(|r| r.path).collect())
-        .unwrap_or_default();
-    tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir();
-        let roots = collect_repo_roots(repo_path.as_deref(), registered, home.as_deref());
-        read_rule_or_skill_in(&path, &roots, home.as_deref())
-    })
+    crate::control_plane::dispatch_security_rules::read_rule_or_skill_cmd(
+        &state.kernel,
+        path,
+        repo_path,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -924,23 +918,14 @@ pub async fn save_rule_or_skill(
     content: String,
     repo_path: Option<String>,
 ) -> Result<RuleOrSkillDocument, String> {
-    let registered: Vec<String> = state
-        .store
-        .list_repos()
-        .map(|repos| repos.into_iter().map(|r| r.path).collect())
-        .unwrap_or_default();
-    tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir();
-        let roots = if repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some() {
-            // When explicit `repo_path` is provided, confine workspace writes strictly to that repo.
-            collect_repo_roots(repo_path.as_deref(), Vec::new(), home.as_deref())
-        } else {
-            collect_repo_roots(None, registered, home.as_deref())
-        };
-        save_rule_or_skill_in(&path, &content, &roots, home.as_deref())
-    })
+    crate::control_plane::dispatch_security_rules::save_rule_or_skill_cmd(
+        &state.kernel,
+        path,
+        content,
+        repo_path,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /* =========================================================================

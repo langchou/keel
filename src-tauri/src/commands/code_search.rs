@@ -3,25 +3,11 @@ use crate::workspace::code_search::{
     extract_file_symbols, is_probably_binary, search_workspace_content, CodeSearchRequest,
     CodeSearchResponse, CodeSymbolItem, BINARY_PROBE_BYTES, MAX_FILE_BYTES,
 };
-use crate::workspace::path_guard::{
-    collect_store_allowed_roots, validate_workspace_path, validate_workspace_scan_root,
-};
+use crate::workspace::path_guard::{validate_workspace_path, validate_workspace_scan_root};
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use tauri::State;
-
-async fn collect_allowed_roots(state: &AppState) -> Vec<PathBuf> {
-    let active_cwds: Vec<String> = state
-        .acp
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| s.status != "closed" && !s.cwd.trim().is_empty())
-        .map(|s| s.cwd)
-        .collect();
-    collect_store_allowed_roots(&state.store, &active_cwds)
-}
 
 pub(crate) fn workspace_search_content_confined(
     allowed_roots: &[PathBuf],
@@ -94,12 +80,9 @@ pub async fn workspace_search_content(
     state: State<'_, AppState>,
     req: CodeSearchRequest,
 ) -> Result<CodeSearchResponse, String> {
-    let allowed_roots = collect_allowed_roots(&state).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        workspace_search_content_confined(&allowed_roots, req)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    crate::control_plane::dispatch_git_files::workspace_search_content_cmd(&state.kernel, req)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -108,12 +91,13 @@ pub async fn workspace_file_symbols(
     path: String,
     repo_root: Option<String>,
 ) -> Result<Vec<CodeSymbolItem>, String> {
-    let allowed_roots = collect_allowed_roots(&state).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        workspace_file_symbols_confined(&allowed_roots, &path, repo_root.as_deref())
-    })
+    crate::control_plane::dispatch_git_files::workspace_file_symbols_cmd(
+        &state.kernel,
+        path,
+        repo_root,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

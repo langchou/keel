@@ -1,6 +1,6 @@
 [package]
 name = "keel"
-version = "0.4.27"
+version = "0.4.28"
 description = "Keel — Lightweight Cross-Platform Personal ADE"
 authors = ["langchou"]
 license-file = "../LICENSE"
@@ -51,7 +51,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
 which = "7"
 toml = "0.8"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 async-trait = "0.1"
 base64 = "0.21"
 iroh = "1.6"

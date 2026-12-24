@@ -2677,6 +2677,7 @@ impl AcpRouter {
             .tx
             .send(option_id.to_string())
             .map_err(|_| anyhow!("Permission waiter for '{}' already dropped", request_id));
+        self.events.on_permission_resolved(request_id);
 
         if let Some(tid) = resolved_thread_id {
             self.notify_queue_wake(&tid).await;

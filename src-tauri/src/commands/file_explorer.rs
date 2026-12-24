@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use crate::workspace::gitignore::GitIgnoreMatcher;
-use crate::workspace::path_guard::{self, TccPathFilter, WalkTccGuard};
+use crate::workspace::path_guard::{TccPathFilter, WalkTccGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Component, Path, PathBuf};
@@ -613,23 +613,34 @@ fn search_workspace_files_sync_with_filter(
         .collect())
 }
 
-async fn collect_allowed_roots(state: &AppState) -> Vec<PathBuf> {
-    let active_cwds: Vec<String> = state
-        .acp
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| s.status != "closed" && !s.cwd.trim().is_empty())
-        .map(|s| s.cwd)
-        .collect();
-    crate::workspace::path_guard::collect_store_allowed_roots(&state.store, &active_cwds)
+/// Prefix returned when `workspace_write_file` rejects a stale `expected_etag`.
+pub const ERR_ETAG_MISMATCH_PREFIX: &str = "ERR_ETAG_MISMATCH:";
+
+/// Structured write response carrying bytes written and post-write `"<mtime_ns>-<size>"` ETag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceWriteResult {
+    pub bytes_written: u64,
+    pub etag: String,
 }
 
-pub(crate) fn write_workspace_file_confined(
+/// Compute `"<mtime_ns>-<size>"` optimistic-concurrency ETag from file metadata.
+pub fn compute_file_etag(meta: &std::fs::Metadata) -> String {
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{mtime_ns}-{}", meta.len())
+}
+
+pub(crate) fn write_workspace_file_confined_with_etag(
     path: &str,
     content: &str,
     allowed_roots: &[PathBuf],
-) -> Result<u64, String> {
+    expected_etag: Option<&str>,
+) -> Result<WorkspaceWriteResult, String> {
     let bytes = content.as_bytes();
     if bytes.len() > MAX_WRITE_BYTES {
         return Err(format!(
@@ -650,10 +661,52 @@ pub(crate) fn write_workspace_file_confined(
         return Err(format!("父目录不存在或不是目录：{}", parent.display()));
     }
 
+    if let Some(expected) = expected_etag.map(str::trim).filter(|s| !s.is_empty()) {
+        match std::fs::metadata(&target) {
+            Ok(meta) => {
+                let actual = compute_file_etag(&meta);
+                if actual != expected {
+                    return Err(format!(
+                        "{ERR_ETAG_MISMATCH_PREFIX} file modified concurrently (expected={expected}, actual={actual})"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "{ERR_ETAG_MISMATCH_PREFIX} target file does not exist on disk (expected={expected})"
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "无法读取目标文件元数据 {}：{err}",
+                    target.display()
+                ));
+            }
+        }
+    }
+
     std::fs::write(&target, bytes)
         .map_err(|e| format!("写入文件失败 {}：{e}", target.display()))?;
     invalidate_workspace_tree_cache(Some(&target));
-    Ok(bytes.len() as u64)
+    crate::workspace::git_cache::invalidate_git_read_cache(parent);
+
+    let etag = std::fs::metadata(&target)
+        .map(|m| compute_file_etag(&m))
+        .unwrap_or_else(|_| format!("0-{}", bytes.len()));
+    Ok(WorkspaceWriteResult {
+        bytes_written: bytes.len() as u64,
+        etag,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn write_workspace_file_confined(
+    path: &str,
+    content: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<u64, String> {
+    write_workspace_file_confined_with_etag(path, content, allowed_roots, None)
+        .map(|r| r.bytes_written)
 }
 
 #[cfg(test)]
@@ -677,14 +730,14 @@ pub async fn workspace_list_tree(
     max_depth: Option<usize>,
     max_entries: Option<usize>,
 ) -> Result<WorkspaceTreeResponse, String> {
-    let allowed_roots = collect_allowed_roots(&state).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let validated_root =
-            path_guard::validate_workspace_scan_root(&allowed_roots, &root_path)?;
-        list_workspace_tree_sync(&validated_root.to_string_lossy(), max_depth, max_entries)
-    })
+    crate::control_plane::dispatch_git_files::workspace_list_tree_cmd(
+        &state.kernel,
+        root_path,
+        max_depth,
+        max_entries,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -694,14 +747,14 @@ pub async fn workspace_search_files(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<WorkspaceTreeNode>, String> {
-    let allowed_roots = collect_allowed_roots(&state).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let validated_root =
-            path_guard::validate_workspace_scan_root(&allowed_roots, &root_path)?;
-        search_workspace_files_sync(&validated_root.to_string_lossy(), &query, limit)
-    })
+    crate::control_plane::dispatch_git_files::workspace_search_files_cmd(
+        &state.kernel,
+        root_path,
+        query,
+        limit,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -710,33 +763,33 @@ pub async fn workspace_write_file(
     path: String,
     content: String,
     repo_root: Option<String>,
+    expected_etag: Option<String>,
 ) -> Result<u64, String> {
-    let allowed_roots = collect_allowed_roots(&state).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let effective_roots = if let Some(raw_root) = repo_root
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let validated_root = crate::workspace::path_guard::validate_workspace_path(
-                &allowed_roots,
-                raw_root,
-                false,
-            )?;
-            if !validated_root.is_dir() {
-                return Err(format!(
-                    "拒绝写入：指定工作区根目录不是目录：{}",
-                    validated_root.display()
-                ));
-            }
-            vec![validated_root]
-        } else {
-            allowed_roots
-        };
-        write_workspace_file_confined(&path, &content, &effective_roots)
-    })
+    workspace_write_file_with_etag(state, path, content, repo_root, expected_etag)
+        .await
+        .map(|r| r.bytes_written)
+}
+
+/// Structured sibling of `workspace_write_file` returning both `bytesWritten` and the post-write
+/// `"<mtime_ns>-<size>"` `etag` so callers using `expectedEtag` can chain consecutive saves
+/// without an extra racy re-read.
+#[tauri::command]
+pub async fn workspace_write_file_with_etag(
+    state: State<'_, AppState>,
+    path: String,
+    content: String,
+    repo_root: Option<String>,
+    expected_etag: Option<String>,
+) -> Result<WorkspaceWriteResult, String> {
+    crate::control_plane::dispatch_git_files::workspace_write_file_with_etag_cmd(
+        &state.kernel,
+        path,
+        content,
+        repo_root,
+        expected_etag,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1184,6 +1237,68 @@ mod tests {
             hits.is_empty(),
             "media bundle internals must never appear in file search: {hits:?}"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_workspace_write_file_etag_optimistic_lock_and_backwards_compat() {
+        let base = make_temp_dir("etag-lock");
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let file = repo.join("notes.md");
+        fs::write(&file, "v1 content").unwrap();
+
+        let canonical_root = canonicalize_root_dir(&repo.display().to_string()).unwrap();
+        let roots = vec![canonical_root];
+        let file_str = file.display().to_string();
+
+        // 1. read_local_file_preview returns `<mtime_ns>-<size>` ETag
+        let preview =
+            crate::commands::store_workspace::read_local_file_preview(&file_str, None, &roots)
+                .expect("preview succeeds");
+        let etag_v1 = preview.etag.expect("file preview must include etag");
+        assert!(
+            etag_v1.ends_with(&format!("-{}", "v1 content".len())),
+            "unexpected etag format: {etag_v1}"
+        );
+
+        // 2. Write with matching expected_etag succeeds and advances etag
+        let res_v2 = write_workspace_file_confined_with_etag(
+            &file_str,
+            "v2 updated content",
+            &roots,
+            Some(&etag_v1),
+        )
+        .expect("matching etag write succeeds");
+        assert_eq!(res_v2.bytes_written, "v2 updated content".len() as u64);
+        assert_ne!(res_v2.etag, etag_v1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "v2 updated content");
+
+        // 3. Write with stale expected_etag fails with ERR_ETAG_MISMATCH: and leaves file untouched
+        let stale_err = write_workspace_file_confined_with_etag(
+            &file_str,
+            "stale overwrite attempt",
+            &roots,
+            Some(&etag_v1),
+        )
+        .expect_err("stale etag must be rejected");
+        assert!(
+            stale_err.starts_with(ERR_ETAG_MISMATCH_PREFIX),
+            "error must start with ERR_ETAG_MISMATCH:, got: {stale_err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "v2 updated content");
+
+        // 4. Write with expected_etag = None remains 100% backwards-compatible
+        let res_v3 = write_workspace_file_confined_with_etag(
+            &file_str,
+            "v3 unconditional",
+            &roots,
+            None,
+        )
+        .expect("unconditional write without expected_etag succeeds");
+        assert_eq!(res_v3.bytes_written, "v3 unconditional".len() as u64);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "v3 unconditional");
 
         let _ = fs::remove_dir_all(&base);
     }

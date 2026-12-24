@@ -12,7 +12,7 @@ use crate::types::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -729,7 +729,7 @@ impl Store {
     /* ── Personal Mesh Identity, Governance & Inbound Policy ── */
 
     pub fn get_inbound_policy(&self) -> Result<LocalInboundPolicy> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         load_inbound_policy_conn(&conn)
     }
 
@@ -754,7 +754,7 @@ impl Store {
         self_caps: NodeCapabilityManifest,
         relay_url: Option<String>,
     ) -> Result<MeshStatusSnapshot> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         Self::build_mesh_status_conn(&conn, self_caps, relay_url)
     }
 
@@ -819,7 +819,7 @@ impl Store {
         self_caps: NodeCapabilityManifest,
         relay_url: Option<String>,
     ) -> Result<MeshInitResult> {
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now();
         let now_iso = now.to_rfc3339();
         let now_ts = now.timestamp();
@@ -910,7 +910,7 @@ impl Store {
         }))?;
         let krot_hash = sha256_hex(&[b"keel.mesh.v2.key_rotation\0", &krot_blob]);
 
-        let tx = conn.unchecked_transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         tx.execute(
             r#"
@@ -1134,7 +1134,7 @@ impl Store {
         };
         let cert_expires_at = now_ts + cert_ttl_days * 86_400;
 
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
         let existing_ident = load_identity_conn(&conn)?;
         let token_hash = sha256_hex(&[b"keel.mesh.v2.enroll-token\0", ticket.token.as_bytes()]);
 
@@ -1215,7 +1215,7 @@ impl Store {
                     relay_url: ticket.relay_url.clone(),
                 })?;
 
-                let tx = conn.unchecked_transaction()?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
                 tx.execute(
                     "UPDATE mesh_enroll_tickets SET consumed_at = ?1 WHERE token_hash = ?2",
@@ -1335,7 +1335,7 @@ impl Store {
                     relay_url: ticket.relay_url.clone(),
                 })?;
 
-                let tx = conn.unchecked_transaction()?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
                 tx.execute(
                     r#"
@@ -1445,7 +1445,7 @@ impl Store {
         &self,
         self_caps: Option<&NodeCapabilityManifest>,
     ) -> Result<Vec<MeshNodeRecord>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let self_node_id = load_identity_conn(&conn)?.map(|i| i.self_node_id);
         list_nodes_conn(&conn, self_node_id.as_deref(), self_caps)
     }
@@ -1469,7 +1469,7 @@ impl Store {
             .to_string();
         let cascade = req.cascade.unwrap_or(true);
 
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
         let ident = load_identity_conn(&conn)?
             .ok_or_else(|| anyhow!("personal mesh identity not initialized"))?;
 
@@ -1518,7 +1518,7 @@ impl Store {
         }))?;
         let krot_hash = sha256_hex(&[b"keel.mesh.v2.key_rotation\0", &krot_blob]);
 
-        let tx = conn.unchecked_transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Find cascaded leaf certs issued by target before updating them
         let mut cascaded_ids: Vec<String> = Vec::new();
@@ -1613,9 +1613,9 @@ impl Store {
     }
 
     pub fn list_mesh_audit_log(&self, limit: usize) -> Result<Vec<MeshAuditLogEntry>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let cap = limit.clamp(1, 500) as i64;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT id, timestamp, event_kind, actor_node_id, target_node_id, scope_mask, detail_json
             FROM mesh_audit_log
@@ -1674,8 +1674,8 @@ impl Store {
             .to_uppercase()
             .to_string();
 
-        let conn = self.lock_conn()?;
-        let tx = conn.unchecked_transaction()?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         tx.execute(
             r#"
@@ -1720,8 +1720,8 @@ impl Store {
     }
 
     pub fn list_project_bindings(&self) -> Result<Vec<ProjectBindingRecord>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT project_key, local_repo_id, local_path, binding_role, preferred_remote,
                    disk_quota_bytes, estimated_disk_bytes, last_accessed_at
@@ -1984,8 +1984,8 @@ impl Store {
     }
 
     pub fn list_shared_bots(&self) -> Result<Vec<SharedBotRecord>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT id, name, handle, description, host_node_id, host_node_name, engine,
                    model_id, effort, schedule_cron, status, scope_summary, thread_id,
@@ -2007,8 +2007,8 @@ impl Store {
     }
 
     pub fn get_shared_bot(&self, bot_id: &str) -> Result<Option<SharedBotRecord>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT id, name, handle, description, host_node_id, host_node_name, engine,
                    model_id, effort, schedule_cron, status, scope_summary, thread_id,
@@ -2017,11 +2017,10 @@ impl Store {
             FROM shared_bots
             WHERE id = ?1 AND COALESCE(is_native, 0) = 0
             "#,
-            params![bot_id],
-            row_to_shared_bot,
-        )
-        .optional()
-        .map_err(Into::into)
+        )?;
+        stmt.query_row(params![bot_id], row_to_shared_bot)
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn upsert_shared_bot(&self, req: UpsertSharedBotRequest) -> Result<SharedBotRecord> {
@@ -2218,6 +2217,7 @@ impl Store {
         )
         .context("upsert shared_bots row")?;
 
+        self.bump_firewall_epoch();
         Ok(SharedBotRecord {
             id: final_id,
             name,
@@ -2245,6 +2245,9 @@ impl Store {
         let trimmed = bot_id.trim();
         let conn = self.lock_conn()?;
         let affected = conn.execute("DELETE FROM shared_bots WHERE id = ?1", params![trimmed])?;
+        if affected > 0 {
+            self.bump_firewall_epoch();
+        }
         Ok(affected > 0)
     }
 
@@ -2312,9 +2315,9 @@ impl Store {
             relay_url,
         })?;
 
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
         let existing = load_identity_conn(&conn)?;
-        let tx = conn.unchecked_transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         if let Some(prev) = existing {
             if prev.self_node_id != self_node_id {
@@ -2463,13 +2466,13 @@ impl Store {
         local_name_aliases: &[String],
     ) -> Result<usize> {
         let clean_host = canonical_hostname.trim();
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
         let Some(identity) = load_identity_conn(&conn)? else {
             return Ok(0);
         };
         let self_node_id = identity.self_node_id;
         let now_iso = chrono::Utc::now().to_rfc3339();
-        let tx = conn.unchecked_transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         if !clean_host.is_empty() && !clean_host.eq_ignore_ascii_case("localhost") {
             tx.execute(
@@ -2660,16 +2663,16 @@ impl Store {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        let conn = self.lock_conn()?;
-        conn.query_row(
+        let conn = self.read_conn()?;
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT node_id, transport_mode, ssh_target, ssh_port, ssh_identity_file,
                    remote_api_port, host_key_policy
             FROM mesh_node_transports
             WHERE node_id = ?1
             "#,
-            params![trimmed],
-            |row| {
+        )?;
+        stmt.query_row(params![trimmed], |row| {
                 let node_id: String = row.get(0)?;
                 let mode_raw: String = row.get(1)?;
                 let ssh_target: Option<String> = row.get(2)?;
@@ -2696,7 +2699,7 @@ impl Store {
     }
 
     pub fn list_node_transports(&self) -> Result<Vec<MeshNodeTransportConfig>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let map = load_node_transports_map_conn(&conn)?;
         Ok(map.into_values().collect())
     }

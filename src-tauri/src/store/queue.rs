@@ -6,7 +6,7 @@ use crate::types::{
     ThreadQueueStateRow, UpdateQueuedMessageRequest,
 };
 use anyhow::{anyhow, bail, Result};
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -314,7 +314,7 @@ impl Store {
     pub fn queue_reconcile_on_startup(&self) -> Result<Vec<String>> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // All in-memory editors died on process restart, so clear stale edit leases.
         tx.execute("DELETE FROM thread_queue_edit_leases", [])?;
@@ -376,17 +376,18 @@ impl Store {
     /// cards are explicitly exempt so main chat and follow-up queues remain completely free.
     /// Fast path: single indexed `EXISTS` query (zero `sqlite_master` / `pragma_table_info` overhead).
     pub fn queue_has_pending_questions(&self, thread_id: &str) -> Result<bool> {
-        let conn = self.lock_conn()?;
-        match conn.query_row(
-            "SELECT EXISTS( \
-                SELECT 1 FROM structured_question_sets \
-                WHERE thread_id = ?1 \
-                  AND status = 'pending' \
-                  AND COALESCE(surface, 'chat_dock') = 'chat_dock' \
-             )",
-            params![thread_id],
-            |r| r.get::<_, i64>(0),
-        ) {
+        let conn = self.read_conn()?;
+        match conn
+            .prepare_cached(
+                "SELECT EXISTS( \
+                    SELECT 1 FROM structured_question_sets \
+                    WHERE thread_id = ?1 \
+                      AND status = 'pending' \
+                      AND COALESCE(surface, 'chat_dock') = 'chat_dock' \
+                 )",
+            )
+            .and_then(|mut stmt| stmt.query_row(params![thread_id], |r| r.get::<_, i64>(0)))
+        {
             Ok(exists) => Ok(exists != 0),
             Err(err) => {
                 let msg = err.to_string();
@@ -409,7 +410,7 @@ impl Store {
     /// Load raw queue cards, state row, and active (unexpired) edit leases for a thread.
     pub fn queue_load_raw(&self, thread_id: &str, now_ms: i64) -> Result<QueueRawSnapshot> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let _ = cleanup_expired_leases_tx(&tx, thread_id, now_ms)?;
         let leases = load_active_leases_conn(&tx, thread_id, now_ms)?;
         let mut cards = load_visible_cards_conn(&tx, thread_id)?;
@@ -444,7 +445,7 @@ impl Store {
     ) -> Result<QueueAdmitResult> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // Idempotency check on `id` (`client_operation_id`).
         if let Some(existing) = get_card_by_id_conn(&tx, &params_in.id)? {
@@ -611,7 +612,7 @@ impl Store {
     ) -> Result<Option<QueuedMessageCard>> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let _ = cleanup_expired_leases_tx(&tx, thread_id, now_ms)?;
         let leases = load_active_leases_conn(&tx, thread_id, now_ms)?;
@@ -658,7 +659,7 @@ impl Store {
     pub fn queue_complete_card(&self, thread_id: &str, card_id: &str) -> Result<()> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE thread_queued_messages \
              SET state = 'withdrawn', updated_at = ?1 \
@@ -686,7 +687,7 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = bump_queue_seq_tx(&tx, thread_id, &now)?;
         tx.execute(
             "UPDATE thread_queued_messages \
@@ -717,7 +718,7 @@ impl Store {
     ) -> Result<Vec<String>> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let seq = bump_queue_seq_tx(&tx, thread_id, &now)?;
         tx.execute(
@@ -767,7 +768,7 @@ impl Store {
     pub fn queue_set_pause(&self, thread_id: &str, reason: QueuePauseReason) -> Result<i64> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = bump_queue_seq_tx(&tx, thread_id, &now)?;
         tx.execute(
             "UPDATE thread_queue_state \
@@ -782,7 +783,7 @@ impl Store {
     pub fn queue_resume(&self, thread_id: &str) -> Result<i64> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = bump_queue_seq_tx(&tx, thread_id, &now)?;
         tx.execute(
             "UPDATE thread_queue_state \
@@ -806,7 +807,7 @@ impl Store {
     ) -> Result<Option<QueuedMessageCard>> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let Some(existing) = get_card_by_id_conn(&tx, card_id)? else {
             tx.commit()?;
@@ -874,7 +875,7 @@ impl Store {
     ) -> Result<(bool, Option<String>, Option<i64>)> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let _ = cleanup_expired_leases_tx(&tx, &req.thread_id, now_ms)?;
 
@@ -952,7 +953,7 @@ impl Store {
     ) -> Result<(bool, Option<String>, Option<QueuedMessageCard>)> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let _ = cleanup_expired_leases_tx(&tx, &req.thread_id, now_ms)?;
 
@@ -1040,7 +1041,7 @@ impl Store {
     pub fn queue_move_message(&self, req: &MoveQueuedMessageRequest) -> Result<bool> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let cards = load_visible_cards_conn(&tx, &req.thread_id)?;
         let Some(current_idx) = cards.iter().position(|c| c.id == req.message_id) else {
@@ -1133,7 +1134,7 @@ impl Store {
     pub fn queue_withdraw_message(&self, thread_id: &str, message_id: &str) -> Result<bool> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let affected = tx.execute(
             "UPDATE thread_queued_messages \
@@ -1156,7 +1157,7 @@ impl Store {
     pub fn queue_clear_waiting(&self, thread_id: &str) -> Result<usize> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let affected = tx.execute(
             "UPDATE thread_queued_messages \
@@ -1195,7 +1196,7 @@ impl Store {
     ) -> Result<std::result::Result<QueuedMessageCard, BatchBlockReason>> {
         let mut conn = self.lock_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let _ = cleanup_expired_leases_tx(&tx, thread_id, now_ms)?;
         let state_row = load_state_tx(&tx, thread_id)?;
@@ -1319,14 +1320,13 @@ impl Store {
     }
 
     pub fn queue_next_lease_expiry_ms(&self, thread_id: &str, now_ms: i64) -> Result<Option<i64>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let min_exp: Option<i64> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT MIN(expires_at_ms) FROM thread_queue_edit_leases \
                  WHERE thread_id = ?1 AND expires_at_ms > ?2",
-                params![thread_id, now_ms],
-                |r| r.get(0),
-            )
+            )?
+            .query_row(params![thread_id, now_ms], |r| r.get(0))
             .optional()?
             .flatten();
         Ok(min_exp)

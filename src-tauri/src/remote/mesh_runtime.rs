@@ -2325,16 +2325,15 @@ impl MeshRuntime {
             .await?;
 
         let (mesh_id, self_node_id) = self.resolve_mesh_and_self_ids();
-        let all_threads = self.store.list_threads().unwrap_or_default();
         let target_threads: Vec<ProjectRun> = if let Some(tid) = req
             .thread_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            all_threads.into_iter().filter(|t| t.id == tid).collect()
+            self.store.get_thread(tid).ok().flatten().into_iter().collect()
         } else {
-            all_threads
+            self.store.list_threads_full().unwrap_or_default()
         };
 
         let repos = self.store.list_repos().unwrap_or_default();
@@ -3891,11 +3890,13 @@ impl MeshRuntime {
         }
 
         let res_val = rpc_res.map_err(|e| {
+            self.events.on_thread_permissions_cleared(thread_id);
             anyhow!(
                 "远端节点「{}」执行 ACP 对话失败：{e}",
                 bot.host_node_name
             )
         })?;
+        self.events.on_thread_permissions_cleared(thread_id);
 
         let session_id = res_val
             .get("sessionId")
@@ -4131,6 +4132,7 @@ impl MeshRuntime {
         )
         .await
         .map_err(|e| anyhow!("remote bot_acp_respond_permission failed: {e}"))?;
+        self.events.on_permission_resolved(request_id);
         Ok(true)
     }
 
@@ -5079,6 +5081,8 @@ fn is_git_repo_with_head(dir: &Path) -> bool {
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--verify", "HEAD"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)

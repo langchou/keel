@@ -699,19 +699,9 @@ pub async fn workspace_watch_start(
     state: State<'_, AppState>,
     repo_path: String,
 ) -> Result<WorkspaceWatchStatus, String> {
-    let active_cwds: Vec<String> = state
-        .acp
-        .list_sessions()
+    crate::control_plane::dispatch_git_files::workspace_watch_start_cmd(&state.kernel, repo_path)
         .await
-        .into_iter()
-        .filter(|s| s.status != "closed" && !s.cwd.trim().is_empty())
-        .map(|s| s.cwd)
-        .collect();
-    let allowed_roots = path_guard::collect_store_allowed_roots(&state.store, &active_cwds);
-    let sink: Arc<dyn EventSink> = state.events.clone();
-    global_watcher()
-        .start_confined(&allowed_roots, &repo_path, sink)
-        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

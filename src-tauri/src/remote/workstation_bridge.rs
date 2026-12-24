@@ -3921,7 +3921,9 @@ mod tests {
         .unwrap();
         let cert_b64 = encode_cert_header(&mobile_cert).unwrap();
 
-        for i in 0..2100u64 {
+        let overflow_count =
+            (crate::remote::event_bus::DEFAULT_EVENT_HISTORY_CAPACITY as u64) + 52;
+        for i in 0..overflow_count {
             kernel
                 .event_bus
                 .publish("store:threads_updated", json!({ "idx": i }));
@@ -3976,7 +3978,7 @@ mod tests {
                 latest_seq,
             } => {
                 assert!(oldest_available_seq > 1);
-                assert_eq!(latest_seq, 2100);
+                assert_eq!(latest_seq, overflow_count);
             }
             other => panic!("expected ReplayGap, got {other:?}"),
         }

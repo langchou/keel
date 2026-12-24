@@ -818,7 +818,7 @@ fn load_todo_detail_conn(conn: &Connection, todo_id: &str) -> Result<Option<BotT
     };
     hydrate_todo_records_conn(conn, std::slice::from_mut(&mut todo))?;
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         r#"
         SELECT id, todo_id, actor_kind, actor_id, actor_name, actor_handle, kind,
                from_status, to_status, body, thread_id, child_thread_id, meta_json,
@@ -1102,6 +1102,9 @@ impl Store {
                 let detail = load_todo_detail_conn(&tx, &dup_id)?
                     .ok_or_else(|| anyhow!("failed to reload deduped bot_todo `{dup_id}`"))?;
                 tx.commit()?;
+                if req.firewall_tainted {
+                    self.bump_firewall_epoch();
+                }
                 return Ok(BotTodoCreateOutcome {
                     detail,
                     deduped: true,
@@ -1125,6 +1128,9 @@ impl Store {
                 let detail = load_todo_detail_conn(&tx, &dup_id)?
                     .ok_or_else(|| anyhow!("failed to reload deduped bot_todo `{dup_id}`"))?;
                 tx.commit()?;
+                if req.firewall_tainted {
+                    self.bump_firewall_epoch();
+                }
                 return Ok(BotTodoCreateOutcome {
                     detail,
                     deduped: true,
@@ -1159,6 +1165,9 @@ impl Store {
                 let detail = load_todo_detail_conn(&tx, &dup_id)?
                     .ok_or_else(|| anyhow!("failed to reload deduped bot_todo `{dup_id}`"))?;
                 tx.commit()?;
+                if req.firewall_tainted {
+                    self.bump_firewall_epoch();
+                }
                 return Ok(BotTodoCreateOutcome {
                     detail,
                     deduped: true,
@@ -1265,6 +1274,7 @@ impl Store {
         let detail = load_todo_detail_conn(&tx, &todo_id)?
             .ok_or_else(|| anyhow!("failed to load newly created bot_todo `{todo_id}`"))?;
         tx.commit()?;
+        self.bump_firewall_epoch();
         Ok(BotTodoCreateOutcome {
             detail,
             deduped: false,
@@ -1690,6 +1700,7 @@ impl Store {
         let detail = load_todo_detail_conn(&tx, &existing.id)?
             .ok_or_else(|| anyhow!("failed to reload updated bot_todo `{}`", existing.id))?;
         tx.commit()?;
+        self.bump_firewall_epoch();
         Ok(detail)
     }
 
@@ -1750,7 +1761,7 @@ impl Store {
     }
 
     pub fn bot_todo_list(&self, req: ListBotTodosParams) -> Result<Vec<BotTodoRecord>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let limit = req
             .limit
             .unwrap_or(DEFAULT_LIST_LIMIT)
@@ -1814,7 +1825,7 @@ impl Store {
         );
         bind_params.push(SqlValue::Integer(limit));
 
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params_from_iter(bind_params), row_to_todo_base)?;
         let mut records = Vec::new();
         for row in rows {
@@ -1830,7 +1841,7 @@ impl Store {
         todo_ref: &str,
         _bot_id_hint: Option<&str>,
     ) -> Result<Option<BotTodoDetail>> {
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         load_todo_detail_conn(&conn, todo_ref)
     }
 
@@ -1859,6 +1870,7 @@ impl Store {
         tx.execute("DELETE FROM bot_todos WHERE id = ?1", params![existing.id])?;
 
         tx.commit()?;
+        self.bump_firewall_epoch();
         Ok(DeleteBotTodoResponse {
             deleted_id: existing.id,
             seq: existing.seq,
@@ -1953,7 +1965,7 @@ impl Store {
         if clean.is_empty() {
             return Ok(None);
         }
-        let conn = self.lock_conn()?;
+        let conn = self.read_conn()?;
         let cutoff = (Utc::now() - Duration::seconds(max_age_secs.max(1)))
             .to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut stmt = conn.prepare(&format!(
@@ -2083,6 +2095,7 @@ impl Store {
 
         let detail = load_todo_detail_conn(&tx, &existing.id)?;
         tx.commit()?;
+        self.bump_firewall_epoch();
         Ok(detail)
     }
 
@@ -2189,6 +2202,7 @@ impl Store {
 
         let detail = load_todo_detail_conn(&tx, &existing.id)?;
         tx.commit()?;
+        self.bump_firewall_epoch();
         Ok(detail)
     }
 

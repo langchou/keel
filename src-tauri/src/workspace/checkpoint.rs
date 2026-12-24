@@ -455,6 +455,8 @@ pub fn restore_turn_checkpoint(
         )
     };
 
+    crate::workspace::git_cache::invalidate_git_read_cache(repo_path);
+
     Ok(CheckpointRestoreResult {
         ok: true,
         checkpoint_id: target.checkpoint_id,
@@ -970,6 +972,7 @@ fn git_raw(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "Keel Checkpoint")
         .env("GIT_AUTHOR_EMAIL", "checkpoint@keel.local")

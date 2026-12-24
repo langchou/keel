@@ -24,7 +24,7 @@ fn resolve_preferred_default_base_branch(data_dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-async fn git_diff_scoped_in_dir(
+pub(crate) async fn git_diff_scoped_in_dir(
     data_dir: Option<PathBuf>,
     repo_path: String,
     scope: String,
@@ -56,7 +56,7 @@ async fn git_diff_scoped_in_dir(
     .map_err(|e| e.to_string())
 }
 
-async fn worktree_merge_back_in_dir(
+pub(crate) async fn worktree_merge_back_in_dir(
     data_dir: Option<PathBuf>,
     repo_path: String,
     branch: String,

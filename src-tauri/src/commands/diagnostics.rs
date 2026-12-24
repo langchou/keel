@@ -1,6 +1,6 @@
 use crate::diagnostics;
 use crate::state::AppState;
-use crate::store::{files, migration};
+use crate::store::migration;
 use crate::traits::StoreApi;
 use crate::types::{
     RuntimeDiagnostics, SelfCheckResult, SelfCheckStepResult, SelfDebugInstanceInfo,
@@ -19,32 +19,11 @@ const MAX_SELF_CHECK_OUTPUT_CHARS: usize = 12_000;
 pub async fn get_runtime_diagnostics(
     state: State<'_, AppState>,
 ) -> Result<RuntimeDiagnostics, String> {
-    let data_dir = state.store.data_dir().clone();
-    let db_path = data_dir.join("keel.db");
-    let config_path = files::config_path(&data_dir);
-    let mcp_hub = state.mcp_hub.info().await;
-    let acp_sessions = state.acp.list_sessions().await;
-    let pty_sessions = state.workspace.pty_list();
-    let recent_logs = state.logs.snapshot();
-    let managed_instances = state.self_debug.list_instances();
-    let last_self_check = state.self_debug.last_self_check();
-
-    Ok(RuntimeDiagnostics {
-        pid: std::process::id(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        instance_label: diagnostics::instance_label(),
-        is_debug_build: cfg!(debug_assertions),
-        data_dir: data_dir.display().to_string(),
-        db_path: db_path.display().to_string(),
-        config_path: config_path.display().to_string(),
-        dev_url: diagnostics::dev_url(),
-        mcp_hub,
-        acp_sessions,
-        pty_sessions,
-        recent_logs,
-        managed_instances,
-        last_self_check,
-    })
+    state
+        .kernel
+        .runtime_diagnostics(500)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -240,16 +219,18 @@ fn write_os_clipboard_text(text: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn launch_self_debug_instance(
+pub async fn launch_self_debug_instance(
     state: State<'_, AppState>,
     repo_path: Option<String>,
     web_only: Option<bool>,
 ) -> Result<SelfDebugLaunchResult, String> {
-    let repo_root = locate_keel_repo_root(&state, repo_path.as_deref()).ok_or_else(|| {
-        format!(
-            "未找到 {SELF_DEBUG_SCRIPT_REL}。请在 Keel 源码仓库目录中运行，或在侧边栏添加 Keel 仓库路径。"
-        )
-    })?;
+    let repo_root = locate_keel_repo_root_via_rpc(&state.kernel, repo_path.as_deref())
+        .await
+        .ok_or_else(|| {
+            format!(
+                "未找到 {SELF_DEBUG_SCRIPT_REL}。请在 Keel 源码仓库目录中运行，或在侧边栏添加 Keel 仓库路径。"
+            )
+        })?;
 
     let script_path = repo_root.join(SELF_DEBUG_SCRIPT_REL);
     let node_bin = resolve_node_binary();
@@ -316,59 +297,16 @@ pub async fn run_self_check(
     repo_path: Option<String>,
     scope: Option<String>,
 ) -> Result<SelfCheckResult, String> {
-    let repo_root = locate_keel_repo_root(&state, repo_path.as_deref()).ok_or_else(|| {
-        format!(
-            "未找到 {SELF_DEBUG_SCRIPT_REL}。请确认当前工作区已添加 Keel 源码仓库。"
-        )
-    })?;
-
-    let normalized_scope = match scope
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_lowercase)
-        .as_deref()
-    {
-        Some("frontend") | Some("ts") => "frontend".to_string(),
-        Some("rust") | Some("cargo") => "rust".to_string(),
-        _ => "all".to_string(),
-    };
-
-    let augmented_path = build_augmented_path();
-    let scope_for_task = normalized_scope.clone();
-    let repo_for_task = repo_root.clone();
-
-    let result = tokio::task::spawn_blocking(move || {
-        execute_self_check(&repo_for_task, &scope_for_task, augmented_path.as_deref())
-    })
+    crate::control_plane::dispatch_store_workspace::run_self_check_cmd(
+        &state.kernel,
+        repo_path,
+        scope,
+    )
     .await
-    .map_err(|e| format!("自检任务执行中断: {e}"))?;
-
-    if result.ok {
-        tracing::info!(
-            "Self-check passed (scope={}, duration_ms={})",
-            result.scope,
-            result.duration_ms
-        );
-    } else {
-        let failed_steps: Vec<&str> = result
-            .steps
-            .iter()
-            .filter(|s| !s.ok)
-            .map(|s| s.name.as_str())
-            .collect();
-        tracing::warn!(
-            "Self-check failed (scope={}, duration_ms={}, failed={})",
-            result.scope,
-            result.duration_ms,
-            failed_steps.join(", ")
-        );
-    }
-
-    state.self_debug.record_self_check(result.clone());
-    Ok(result)
+    .map_err(|e| e.to_string())
 }
 
-fn execute_self_check(
+pub(crate) fn execute_self_check(
     repo_root: &Path,
     scope: &str,
     augmented_path: Option<&str>,
@@ -509,7 +447,10 @@ fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
     None
 }
 
-fn locate_keel_repo_root(state: &AppState, explicit_repo_path: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn locate_keel_repo_root_in_store(
+    store: &crate::store::Store,
+    explicit_repo_path: Option<&str>,
+) -> Option<PathBuf> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
 
     // 1. Explicit repo_path parameter
@@ -524,11 +465,74 @@ fn locate_keel_repo_root(state: &AppState, explicit_repo_path: Option<&str>) -> 
     }
 
     // 2. Registered workspaces in Keel store
-    if let Ok(repos) = state.store.list_repos() {
+    if let Ok(repos) = store.list_repos() {
         for repo in repos {
             let expanded = migration::expand_tilde(&repo.path, &home);
             if let Some(found) = find_repo_root_from(&expanded) {
                 return Some(found);
+            }
+        }
+    }
+
+    // 3. Current working directory (e.g. repo root or src-tauri/)
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(found) = find_repo_root_from(&cwd) {
+            return Some(found);
+        }
+    }
+
+    // 4. Current executable ancestors (e.g. src-tauri/target/debug/keel)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if let Some(found) = find_repo_root_from(parent) {
+                return Some(found);
+            }
+        }
+    }
+
+    // 5. Compile-time Cargo manifest parent (local dev checkout)
+    if let Some(manifest_parent) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        if let Some(found) = find_repo_root_from(manifest_parent) {
+            return Some(found);
+        }
+    }
+
+    None
+}
+
+async fn locate_keel_repo_root_via_rpc(
+    kernel: &std::sync::Arc<crate::remote::rpc::KernelServices>,
+    explicit_repo_path: Option<&str>,
+) -> Option<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+
+    // 1. Explicit repo_path parameter
+    if let Some(raw) = explicit_repo_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let expanded = migration::expand_tilde(trimmed, &home);
+            if let Some(found) = find_repo_root_from(&expanded) {
+                return Some(found);
+            }
+        }
+    }
+
+    // 2. Registered workspaces queried through the ControlPlaneRpc boundary (never direct Store)
+    if let Ok(val) = crate::control_plane::ControlPlaneRpc::dispatch_local(
+        kernel,
+        "list_repos",
+        serde_json::Value::Object(serde_json::Map::new()),
+    )
+    .await
+    {
+        if let Some(arr) = val.as_array() {
+            for repo in arr {
+                if let Some(p) = repo.get("path").and_then(serde_json::Value::as_str) {
+                    let expanded = migration::expand_tilde(p, &home);
+                    if let Some(found) = find_repo_root_from(&expanded) {
+                        return Some(found);
+                    }
+                }
             }
         }
     }
@@ -582,7 +586,7 @@ fn resolve_node_binary() -> PathBuf {
     resolve_binary("node", &["/opt/homebrew/bin/node", "/usr/local/bin/node"])
 }
 
-fn build_augmented_path() -> Option<String> {
+pub(crate) fn build_augmented_path() -> Option<String> {
     #[cfg(unix)]
     {
         let current = std::env::var("PATH").unwrap_or_default();

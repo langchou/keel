@@ -20,6 +20,7 @@ use crate::commands::plan_qa::{
     deliver_structured_question_answers, submit_structured_question_answers_in_dir_with_status,
     StructuredQuestionAnswer, StructuredQuestionSet,
 };
+use crate::control_plane::idempotency::{IdempotencyAcquire, InFlightIdempotencyMap};
 use crate::remote::capability_probe::detect_hostname;
 use crate::remote::mobile_contract::{
     MobileRpcError, MobileRpcInnerRequest, MobileRpcInnerResponse, ERR_ATTACHMENT_TOO_LARGE,
@@ -44,14 +45,12 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
-use tokio::sync::watch;
 
 pub const FIREWALL_MOBILE_POLICY_ENV: &str = "KEEL_FIREWALL_MOBILE_POLICY";
 pub const MAX_MOBILE_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB (Spec §3.2)
 pub const MAX_MOBILE_PROMPT_IMAGES: usize = 4; // Spec §3.3.5
 pub const MAX_WORKSPACE_THREADS_RESPONSE_BYTES: usize = 60 * 1024; // Safe headroom under 64 KiB
 const MAX_MANAGED_ATTACHMENT_ENTRIES: usize = 512;
-const MAX_IDEMPOTENCY_ENTRIES: usize = 512;
 const MAX_SNIPPET_CHARS: usize = 120;
 const MAX_TITLE_CHARS: usize = 140;
 
@@ -166,135 +165,6 @@ impl ManagedAttachmentRegistry {
 
     fn get_by_id(&self, attachment_id: &str) -> Option<ManagedAttachmentEntry> {
         self.by_id.get(attachment_id).cloned()
-    }
-}
-
-#[derive(Clone)]
-enum IdempotencySlot {
-    /// Watch channel carries:
-    /// - `None` while leader is still executing
-    /// - `Some(Some(val))` when leader succeeded and cached `val`
-    /// - `Some(None)` when leader failed/aborted so waiting followers re-elect a leader
-    InFlight(watch::Receiver<Option<Option<Value>>>),
-    Done(Value),
-}
-
-/// Per-key non-blocking in-flight deduplication + bounded result cache backed by `watch::channel`.
-/// Different keys execute concurrently with zero global lock contention across `.await`, while
-/// concurrent retries of the SAME key wait without any lost-wakeup race window (P0-2).
-#[derive(Default)]
-struct InFlightIdempotencyInner {
-    entries: HashMap<String, IdempotencySlot>,
-    done_order: VecDeque<String>,
-}
-
-#[derive(Default)]
-struct InFlightIdempotencyMap {
-    inner: StdMutex<InFlightIdempotencyInner>,
-}
-
-enum IdempotencyAcquire {
-    Cached(Value),
-    Leader(InFlightLeaderGuard),
-}
-
-struct InFlightLeaderGuard {
-    map: Arc<InFlightIdempotencyMap>,
-    key: String,
-    tx: watch::Sender<Option<Option<Value>>>,
-    completed: bool,
-}
-
-impl InFlightLeaderGuard {
-    fn complete(mut self, value: Value) {
-        self.completed = true;
-        {
-            let mut guard = match self.map.inner.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !matches!(guard.entries.get(&self.key), Some(IdempotencySlot::Done(_))) {
-                guard.done_order.push_back(self.key.clone());
-            }
-            guard
-                .entries
-                .insert(self.key.clone(), IdempotencySlot::Done(value.clone()));
-            while guard.done_order.len() > MAX_IDEMPOTENCY_ENTRIES {
-                if let Some(oldest) = guard.done_order.pop_front() {
-                    if matches!(guard.entries.get(&oldest), Some(IdempotencySlot::Done(_))) {
-                        guard.entries.remove(&oldest);
-                    }
-                } else {
-                    break;
-                }
-            }
-        }
-        let _ = self.tx.send(Some(Some(value)));
-    }
-}
-
-impl Drop for InFlightLeaderGuard {
-    fn drop(&mut self) {
-        if !self.completed {
-            {
-                let mut guard = match self.map.inner.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                if matches!(
-                    guard.entries.get(&self.key),
-                    Some(IdempotencySlot::InFlight(rx)) if rx.same_channel(&self.tx.subscribe())
-                ) {
-                    guard.entries.remove(&self.key);
-                }
-            }
-            let _ = self.tx.send(Some(None));
-        }
-    }
-}
-
-impl InFlightIdempotencyMap {
-    async fn acquire(self: &Arc<Self>, key: &str) -> IdempotencyAcquire {
-        loop {
-            let wait_rx = {
-                let mut guard = match self.inner.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                match guard.entries.get(key) {
-                    Some(IdempotencySlot::Done(val)) => {
-                        return IdempotencyAcquire::Cached(val.clone());
-                    }
-                    Some(IdempotencySlot::InFlight(rx)) => Some(rx.clone()),
-                    None => {
-                        let (tx, rx) = watch::channel(None);
-                        guard
-                            .entries
-                            .insert(key.to_string(), IdempotencySlot::InFlight(rx));
-                        return IdempotencyAcquire::Leader(InFlightLeaderGuard {
-                            map: self.clone(),
-                            key: key.to_string(),
-                            tx,
-                            completed: false,
-                        });
-                    }
-                }
-            };
-            if let Some(mut rx) = wait_rx {
-                loop {
-                    if let Some(outcome) = rx.borrow_and_update().clone() {
-                        if let Some(val) = outcome {
-                            return IdempotencyAcquire::Cached(val);
-                        }
-                        // Leader failed/aborted: retry outer loop to elect a new leader
-                        break;
-                    }
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
     }
 }
 

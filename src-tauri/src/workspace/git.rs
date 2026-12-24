@@ -105,9 +105,7 @@ pub fn init_local_project(req: InitLocalProjectRequest) -> Result<RepoWorkspace>
             .with_context(|| format!("write {}", readme_path.display()))?;
         }
 
-        if let Ok(out) = Command::new("git")
-            .arg("-C")
-            .arg(&project_dir)
+        if let Ok(out) = readonly_git_cmd(&project_dir)
             .args(["symbolic-ref", "--short", "HEAD"])
             .output()
         {
@@ -162,9 +160,7 @@ pub fn list_worktrees(repo_path: &str) -> Result<Vec<WorktreeInfo>> {
         bail!("repository path does not exist: {}", repo.display());
     }
 
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
+    let out = readonly_git_cmd(&repo)
         .args(["worktree", "list", "--porcelain"])
         .output()
         .with_context(|| format!("run git worktree list in {}", repo.display()))?;
@@ -296,9 +292,7 @@ pub fn create_worktree(
     std::fs::create_dir_all(&wt_root)
         .with_context(|| format!("create {}", wt_root.display()))?;
 
-    let branch_exists = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
+    let branch_exists = readonly_git_cmd(&repo)
         .args([
             "show-ref",
             "--verify",
@@ -309,8 +303,8 @@ pub fn create_worktree(
         .map(|s| s.success())
         .unwrap_or(false);
 
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(&repo).args(["worktree", "add"]);
+    let mut cmd = clean_git_cmd(&repo);
+    cmd.args(["worktree", "add"]);
     if branch_exists {
         cmd.arg(&wt_path).arg(clean_branch);
     } else {
@@ -332,6 +326,7 @@ pub fn create_worktree(
     }
 
     let created_canon = std::fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     if let Ok(updated) = list_worktrees(repo_path) {
         if let Some(found) = updated.into_iter().find(|wt| {
             wt.branch == clean_branch
@@ -356,9 +351,12 @@ pub fn remove_worktree(repo_path: &str, worktree_path: &str, force: bool) -> Res
         bail!("repository path does not exist: {}", repo.display());
     }
     let wt = expand_tilde(worktree_path);
+    // Resolve canonical worktree path BEFORE deletion so symlinked paths (e.g. `/tmp` ->
+    // `/private/tmp`) still match the canonical cache key after `git worktree remove`.
+    let wt_canon = crate::workspace::git_cache::canonical_repo_key(&wt);
 
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(&repo).args(["worktree", "remove"]);
+    let mut cmd = clean_git_cmd(&repo);
+    cmd.args(["worktree", "remove"]);
     if force {
         cmd.arg("--force");
     }
@@ -372,11 +370,12 @@ pub fn remove_worktree(repo_path: &str, worktree_path: &str, force: bool) -> Res
     let remove_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
 
     // Always prune stale administrative worktree entries.
-    let _ = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
+    let _ = clean_git_cmd(&repo)
         .args(["worktree", "prune"])
         .output();
+
+    crate::workspace::git_cache::invalidate_git_read_cache(&wt_canon);
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
 
     if !remove_ok && wt.exists() {
         return Err(anyhow!("git worktree remove failed: {remove_err}"));
@@ -408,9 +407,7 @@ pub fn create_pr(req: CreatePrRequest) -> Result<CreatePrResponse> {
         bail!("未检测到 GitHub CLI (`gh`)。请先安装 `gh` 并执行 `gh auth login` 后再创建 PR。");
     };
 
-    let remotes = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
+    let remotes = readonly_git_cmd(&repo)
         .arg("remote")
         .output()
         .ok()
@@ -537,9 +534,7 @@ pub fn extract_pr_number(url: &str) -> Option<i64> {
 }
 
 fn ensure_local_git_exclude(repo: &Path) {
-    let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let Ok(out) = readonly_git_cmd(repo)
         .args(["rev-parse", "--git-common-dir"])
         .output()
     else {
@@ -668,6 +663,15 @@ fn clean_git_cmd(repo: &Path) -> Command {
     cmd
 }
 
+/// Read-only `git` command helper that disables optional index locking (`GIT_OPTIONAL_LOCKS=0`)
+/// and interactive terminal prompts (`GIT_TERMINAL_PROMPT=0`) so background status/diff probes
+/// never race with active `git commit` or worktree operations for `.git/index.lock`.
+fn readonly_git_cmd(repo: &Path) -> Command {
+    let mut cmd = clean_git_cmd(repo);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
 fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> Result<Output> {
     let mut cmd = clean_git_cmd(repo);
     cmd.args(args)
@@ -760,7 +764,7 @@ fn normalize_patch_text(patch_text: &str) -> Result<String> {
 }
 
 fn has_head_commit(repo: &Path) -> bool {
-    clean_git_cmd(repo)
+    readonly_git_cmd(repo)
         .args(["rev-parse", "--verify", "--quiet", "HEAD"])
         .output()
         .map(|o| o.status.success())
@@ -769,7 +773,7 @@ fn has_head_commit(repo: &Path) -> bool {
 
 fn git_ref_exists(repo: &Path, rev: &str) -> bool {
     let spec = format!("{rev}^{{commit}}");
-    clean_git_cmd(repo)
+    readonly_git_cmd(repo)
         .args(["rev-parse", "--verify", "--quiet", &spec])
         .output()
         .map(|o| o.status.success())
@@ -777,7 +781,7 @@ fn git_ref_exists(repo: &Path, rev: &str) -> bool {
 }
 
 fn current_branch_name(repo: &Path) -> String {
-    if let Ok(out) = clean_git_cmd(repo)
+    if let Ok(out) = readonly_git_cmd(repo)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .output()
     {
@@ -788,7 +792,7 @@ fn current_branch_name(repo: &Path) -> String {
             }
         }
     }
-    if let Ok(out) = clean_git_cmd(repo)
+    if let Ok(out) = readonly_git_cmd(repo)
         .args(["symbolic-ref", "--short", "HEAD"])
         .output()
     {
@@ -817,6 +821,7 @@ pub fn stage_file(repo_path: &str, rel_path: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -843,6 +848,7 @@ pub fn unstage_file(repo_path: &str, rel_path: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -862,6 +868,7 @@ pub fn stage_hunk(repo_path: &str, patch_text: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -888,6 +895,7 @@ pub fn unstage_hunk(repo_path: &str, patch_text: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -899,7 +907,7 @@ pub fn discard_file(repo_path: &str, rel_path: &str, is_untracked: bool) -> Resu
     let clean_rel = validate_rel_path(rel_path)?;
 
     if is_untracked {
-        let tracked = clean_git_cmd(&repo)
+        let tracked = readonly_git_cmd(&repo)
             .args(["ls-files", "--error-unmatch", "--", &clean_rel])
             .output()
             .map(|o| o.status.success())
@@ -928,6 +936,7 @@ pub fn discard_file(repo_path: &str, rel_path: &str, is_untracked: bool) -> Resu
         std::fs::remove_file(&full_path)
             .with_context(|| format!("delete untracked file `{clean_rel}`"))?;
         prune_empty_dirs(full_path.parent(), &repo);
+        crate::workspace::git_cache::invalidate_git_read_cache(&repo);
         return Ok(());
     }
 
@@ -941,6 +950,7 @@ pub fn discard_file(repo_path: &str, rel_path: &str, is_untracked: bool) -> Resu
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -960,6 +970,7 @@ pub fn discard_hunk(repo_path: &str, patch_text: &str) -> Result<()> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
     Ok(())
 }
 
@@ -988,7 +999,7 @@ pub fn commit_staged(
         }
     }
 
-    let staged_names_out = clean_git_cmd(&repo)
+    let staged_names_out = readonly_git_cmd(&repo)
         .args(["diff", "--cached", "--name-only", "-z"])
         .output()
         .context("inspect staged files before commit")?;
@@ -1017,14 +1028,16 @@ pub fn commit_staged(
         bail!("git commit 失败：{detail}");
     }
 
-    let commit_oid = clean_git_cmd(&repo)
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
+
+    let commit_oid = readonly_git_cmd(&repo)
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let short_oid = clean_git_cmd(&repo)
+    let short_oid = readonly_git_cmd(&repo)
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()
@@ -1047,7 +1060,7 @@ pub fn commit_staged(
 pub fn list_branches(repo_path: &str) -> Result<Vec<GitBranchInfo>> {
     let repo = validate_repo_dir(repo_path)?;
 
-    let out = clean_git_cmd(&repo)
+    let out = readonly_git_cmd(&repo)
         .args([
             "for-each-ref",
             "--sort=-committerdate",
@@ -1158,6 +1171,8 @@ pub fn checkout_branch(
         );
     }
 
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
+
     if let Ok(list) = list_branches(repo_path) {
         if let Some(cur) = list.into_iter().find(|b| b.is_current) {
             return Ok(cur);
@@ -1194,7 +1209,7 @@ pub fn push_current_branch(
         }
         explicit.to_string()
     } else {
-        let configured = clean_git_cmd(&repo)
+        let configured = readonly_git_cmd(&repo)
             .args(["config", "--get", &format!("branch.{branch}.remote")])
             .output()
             .ok()
@@ -1205,7 +1220,7 @@ pub fn push_current_branch(
         if let Some(cfg) = configured {
             cfg
         } else {
-            let remotes_out = clean_git_cmd(&repo)
+            let remotes_out = readonly_git_cmd(&repo)
                 .arg("remote")
                 .output()
                 .context("list git remotes")?;
@@ -1250,6 +1265,8 @@ pub fn push_current_branch(
         bail!("git push 失败：{combined}");
     }
 
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
+
     Ok(GitPushResult {
         ok: true,
         remote: remote_name,
@@ -1258,10 +1275,16 @@ pub fn push_current_branch(
     })
 }
 
-/// Returns rich status for every worktree in the repository (dirty counts + ahead/behind).
+/// Returns rich status for every worktree in the repository (dirty counts + ahead/behind),
+/// coalesced across concurrent callers via Singleflight with a 1500ms lightweight cache.
 pub fn worktree_rich_status(repo_path: &str) -> Result<Vec<WorktreeRichStatus>> {
     let repo = validate_repo_dir(repo_path)?;
-    let out = clean_git_cmd(&repo)
+    crate::workspace::git_cache::worktree_rich_status_cache()
+        .get_or_compute(&repo, || worktree_rich_status_uncached(&repo))
+}
+
+fn worktree_rich_status_uncached(repo: &Path) -> Result<Vec<WorktreeRichStatus>> {
+    let out = readonly_git_cmd(repo)
         .args(["worktree", "list", "--porcelain"])
         .output()
         .with_context(|| format!("run git worktree list in {}", repo.display()))?;
@@ -1416,6 +1439,7 @@ pub fn worktree_merge_back_with_default(
                 String::from_utf8_lossy(&co.stderr).trim()
             );
         }
+        crate::workspace::git_cache::invalidate_git_read_cache(&main_wt);
         main_wt
     };
 
@@ -1443,7 +1467,10 @@ pub fn worktree_merge_back_with_default(
         bail!("合并 `{source_branch}` 到 `{resolved_target}` 时发生冲突，已自动中止合并：\n{detail}");
     }
 
-    let merge_commit_oid = clean_git_cmd(&target_wt_dir)
+    crate::workspace::git_cache::invalidate_git_read_cache(&target_wt_dir);
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
+
+    let merge_commit_oid = readonly_git_cmd(&target_wt_dir)
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()
@@ -1508,6 +1535,8 @@ pub fn worktree_prune(repo_path: &str) -> Result<WorktreePruneResult> {
     if wt_root.is_dir() {
         let _ = std::fs::remove_dir(&wt_root);
     }
+
+    crate::workspace::git_cache::invalidate_git_read_cache(&repo);
 
     Ok(WorktreePruneResult {
         ok: true,
@@ -1615,7 +1644,7 @@ fn parse_worktree_porcelain_extended(text: &str) -> Vec<ExtendedWorktreeEntry> {
 }
 
 pub(crate) fn inspect_worktree_dirty_counts(wt_dir: &Path) -> (usize, usize, usize, usize) {
-    let Ok(out) = clean_git_cmd(wt_dir)
+    let Ok(out) = readonly_git_cmd(wt_dir)
         .args(["status", "--porcelain=v1", "-uall"])
         .output()
     else {
@@ -1661,7 +1690,7 @@ fn inspect_worktree_ahead_behind(
     main_branch: &str,
 ) -> (Option<String>, i64, i64) {
     // 1. Prefer configured upstream tracking branch (`@{upstream}`) when available.
-    if let Ok(up_out) = clean_git_cmd(wt_dir)
+    if let Ok(up_out) = readonly_git_cmd(wt_dir)
         .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
         .output()
     {
@@ -1690,7 +1719,7 @@ fn inspect_worktree_ahead_behind(
 
 fn rev_list_ahead_behind(wt_dir: &Path, base_ref: &str) -> (i64, i64) {
     let range = format!("{base_ref}...HEAD");
-    let Ok(out) = clean_git_cmd(wt_dir)
+    let Ok(out) = readonly_git_cmd(wt_dir)
         .args(["rev-list", "--left-right", "--count", &range])
         .output()
     else {

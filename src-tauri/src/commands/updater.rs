@@ -1,20 +1,32 @@
-use crate::remote::push;
+use crate::control_plane::ControlPlaneRpc;
 use crate::state::AppState;
-use crate::traits::{EventSink, StoreApi};
+use crate::traits::EventSink;
 use crate::types::{
-    PushWebhookTestResult, UpdateCheckRequest, UpdateCheckResult, UpdateInstallRequest,
-    UpdateInstallResult, UpdateRelaunchRequest, UpdateRelaunchResult, UpdaterStateSnapshot,
+    AppSettings, PushWebhookTestResult, UpdateCheckRequest, UpdateCheckResult,
+    UpdateInstallRequest, UpdateInstallResult, UpdateRelaunchRequest, UpdateRelaunchResult,
+    UpdaterStateSnapshot,
 };
 use crate::updater;
 use std::sync::Arc;
 use tauri::State;
+
+async fn load_host_updater_settings(state: &AppState) -> Result<AppSettings, String> {
+    let val = ControlPlaneRpc::dispatch_local(
+        &state.kernel,
+        "get_settings",
+        serde_json::Value::Object(serde_json::Map::new()),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    serde_json::from_value(val).map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn updater_check(
     state: State<'_, AppState>,
     req: Option<UpdateCheckRequest>,
 ) -> Result<UpdateCheckResult, String> {
-    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
+    let settings = load_host_updater_settings(&state).await?;
     Ok(updater::check_for_updates(&settings, env!("CARGO_PKG_VERSION"), req).await)
 }
 
@@ -23,8 +35,8 @@ pub async fn updater_install(
     state: State<'_, AppState>,
     req: Option<UpdateInstallRequest>,
 ) -> Result<UpdateInstallResult, String> {
-    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
-    let data_dir = state.store.data_dir().to_path_buf();
+    let settings = load_host_updater_settings(&state).await?;
+    let data_dir = state.data_dir.clone();
     let events: Arc<dyn EventSink> = state.events.clone();
     // Two-stage updater contract: `updater_install` ONLY downloads, verifies, stages, and
     // persists metadata. It NEVER exits or relaunches the running app automatically.
@@ -35,12 +47,9 @@ pub async fn updater_install(
 
 #[tauri::command]
 pub async fn updater_get_state(state: State<'_, AppState>) -> Result<UpdaterStateSnapshot, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        updater::read_updater_state_snapshot(&data_dir, env!("CARGO_PKG_VERSION"))
-    })
-    .await
-    .map_err(|e| format!("读取更新状态失败: {e}"))
+    crate::control_plane::dispatch_store_workspace::updater_get_state_cmd(&state.kernel)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -48,18 +57,11 @@ pub async fn updater_mark_version_seen(
     state: State<'_, AppState>,
     version: Option<String>,
 ) -> Result<UpdaterStateSnapshot, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
-    let target = version
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(env!("CARGO_PKG_VERSION"))
-        .to_string();
-    tokio::task::spawn_blocking(move || {
-        updater::mark_version_seen(&data_dir, env!("CARGO_PKG_VERSION"), &target)
-    })
+    crate::control_plane::dispatch_store_workspace::updater_mark_version_seen_cmd(
+        &state.kernel,
+        version,
+    )
     .await
-    .map_err(|e| format!("更新版本已读状态失败: {e}"))?
     .map_err(|e| e.to_string())
 }
 
@@ -69,7 +71,7 @@ pub async fn updater_relaunch(
     state: State<'_, AppState>,
     req: Option<UpdateRelaunchRequest>,
 ) -> Result<UpdateRelaunchResult, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
+    let data_dir = state.data_dir.clone();
     let events: Arc<dyn EventSink> = state.events.clone();
     // Offload synchronous filesystem swap / cross-volume cp / xattr work off the Tokio runtime.
     let outcome = tokio::task::spawn_blocking(move || {
@@ -111,12 +113,11 @@ pub async fn updater_test_push_webhook(
     state: State<'_, AppState>,
     webhook_url: String,
 ) -> Result<PushWebhookTestResult, String> {
-    let host_name = {
-        let guard = state.p2p_server.read().await;
-        guard
-            .as_ref()
-            .map(|srv| srv.status().host_name)
-            .unwrap_or_else(push::default_host_name)
-    };
-    Ok(push::send_test_push_webhook(&webhook_url, &host_name).await)
+    Ok(
+        crate::control_plane::dispatch_store_workspace::updater_test_push_webhook_cmd(
+            &state.kernel,
+            webhook_url,
+        )
+        .await,
+    )
 }

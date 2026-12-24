@@ -3078,18 +3078,15 @@ pub fn stop_desktop_bot_scheduler() {
     }
 }
 
-#[tauri::command]
-pub async fn bot_scheduler_status(
-    state: tauri::State<'_, AppState>,
-) -> Result<BotSchedulerStatus, String> {
+pub(crate) fn bot_scheduler_status_for_store(store: &Store) -> BotSchedulerStatus {
     if let Ok(guard) = global_scheduler_slot().read() {
         if let Some(scheduler) = guard.as_ref() {
-            return Ok(scheduler.status());
+            return scheduler.status();
         }
     }
 
-    let scheduled_bot_count = count_scheduled_local_bots(&state.store);
-    Ok(BotSchedulerStatus {
+    let scheduled_bot_count = count_scheduled_local_bots(store);
+    BotSchedulerStatus {
         running: false,
         poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
         scheduled_bot_count,
@@ -3100,48 +3097,16 @@ pub async fn bot_scheduler_status(
         started_at: None,
         last_tick_at: None,
         last_fired_minute: HashMap::new(),
-    })
+    }
 }
 
-#[tauri::command]
-pub async fn list_bot_runs(
-    state: tauri::State<'_, AppState>,
-    bot_id: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<BotRunRecord>, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
-    tokio::task::spawn_blocking(move || list_bot_runs_from_db(&data_dir, bot_id.as_deref(), limit))
-        .await
-        .map_err(|e| format!("failed to join bot_runs query task: {e}"))?
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn execute_shared_bot_live(
-    state: tauri::State<'_, AppState>,
-    bot_id: String,
-    prompt: Option<String>,
-) -> Result<BotRunRecord, String> {
-    execute_bot_with_acp(
-        state.store.clone(),
-        state.acp.clone(),
-        state.event_bus.clone(),
-        &bot_id,
-        prompt,
-        "manual",
-    )
-    .await
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn read_bot_disk_profile(
-    state: tauri::State<'_, AppState>,
+pub(crate) async fn read_bot_disk_profile_for_store(
+    store: &Arc<Store>,
     bot_id: String,
     handle: Option<String>,
-) -> Result<BotDiskProfile, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
-    let bot_opt = state.store.get_shared_bot(&bot_id).ok().flatten();
+) -> Result<BotDiskProfile> {
+    let data_dir = store.data_dir().to_path_buf();
+    let bot_opt = store.get_shared_bot(&bot_id).ok().flatten();
     tokio::task::spawn_blocking(move || {
         let resolved_handle = handle
             .as_deref()
@@ -3158,11 +3123,7 @@ pub async fn read_bot_disk_profile(
         let soul_md = if soul_exists {
             std::fs::read_to_string(&soul_path).unwrap_or_default()
         } else if let Some(ref bot) = bot_opt {
-            let meta = parse_bot_metadata_with_config(
-                &bot.description,
-                Some(&extra.config_json),
-                None,
-            );
+            let meta = parse_bot_metadata_with_config(&bot.description, Some(&extra.config_json), None);
             compose_fallback_soul_from_meta(&bot.name, &meta)
         } else {
             String::new()
@@ -3192,13 +3153,12 @@ pub async fn read_bot_disk_profile(
         })
     })
     .await
-    .map_err(|e| format!("failed to join read_bot_disk_profile: {e}"))?
-    .map_err(|e| e.to_string())
+    .map_err(|e| anyhow::anyhow!("failed to join read_bot_disk_profile: {e}"))?
 }
 
-#[tauri::command]
-pub async fn save_bot_disk_profile(
-    state: tauri::State<'_, AppState>,
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn save_bot_disk_profile_for_store(
+    store: &Arc<Store>,
     bot_id: String,
     handle: String,
     soul_md: Option<String>,
@@ -3206,11 +3166,11 @@ pub async fn save_bot_disk_profile(
     timezone: Option<String>,
     config_json: Option<String>,
     reset_circuit: Option<bool>,
-) -> Result<BotDiskProfile, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
+) -> Result<BotDiskProfile> {
+    let data_dir = store.data_dir().to_path_buf();
     let bot_id_clone = bot_id.clone();
     let handle_clone = handle.clone();
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         let slug = sanitize_bot_slug(&handle_clone);
         let soul_path = data_dir.join("bots").join(&slug).join("SOUL.md");
         let memory_path = data_dir.join("bots").join(&slug).join("MEMORY.md");
@@ -3264,7 +3224,82 @@ pub async fn save_bot_disk_profile(
         })
     })
     .await
-    .map_err(|e| format!("failed to join save_bot_disk_profile: {e}"))?
+    .map_err(|e| anyhow::anyhow!("failed to join save_bot_disk_profile: {e}"))??;
+    store.bump_firewall_epoch();
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn bot_scheduler_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<BotSchedulerStatus, String> {
+    Ok(crate::control_plane::dispatch_mcp_bots::bot_scheduler_status_cmd(&state.kernel))
+}
+
+#[tauri::command]
+pub async fn list_bot_runs(
+    state: tauri::State<'_, AppState>,
+    bot_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<BotRunRecord>, String> {
+    crate::control_plane::dispatch_mcp_bots::list_bot_runs_cmd(&state.kernel, bot_id, limit)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn execute_shared_bot_live(
+    state: tauri::State<'_, AppState>,
+    bot_id: String,
+    prompt: Option<String>,
+) -> Result<BotRunRecord, String> {
+    crate::control_plane::dispatch_mcp_bots::execute_shared_bot_live_cmd(
+        &state.kernel,
+        &bot_id,
+        prompt,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn read_bot_disk_profile(
+    state: tauri::State<'_, AppState>,
+    bot_id: String,
+    handle: Option<String>,
+) -> Result<BotDiskProfile, String> {
+    crate::control_plane::dispatch_mcp_bots::read_bot_disk_profile_cmd(
+        &state.kernel,
+        bot_id,
+        handle,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn save_bot_disk_profile(
+    state: tauri::State<'_, AppState>,
+    bot_id: String,
+    handle: String,
+    soul_md: Option<String>,
+    memory_md: Option<String>,
+    timezone: Option<String>,
+    config_json: Option<String>,
+    reset_circuit: Option<bool>,
+) -> Result<BotDiskProfile, String> {
+    crate::control_plane::dispatch_mcp_bots::save_bot_disk_profile_cmd(
+        &state.kernel,
+        bot_id,
+        handle,
+        soul_md,
+        memory_md,
+        timezone,
+        config_json,
+        reset_circuit,
+    )
+    .await
     .map_err(|e| e.to_string())
 }
 

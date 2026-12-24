@@ -179,6 +179,13 @@ import {
   sanitizeAssistantDisplayText,
 } from './lib/assistantSanitize';
 import { ipc, isTauriRuntime, openExternalUrl, setActiveRemoteHost, subscribeEvent } from './lib/ipc';
+import {
+  dedupeAppendStreamItem,
+  hasStreamOverlap,
+  isConfirmedEmptyThread,
+  mergeHydratedThreadStream,
+  mergeLightweightThreadMeta,
+} from './lib/streamHydration';
 import { formatMeshNetworkChannelSummary } from './lib/meshDisplay';
 import {
   matchModelAndEffortFromQuery,
@@ -270,6 +277,7 @@ import {
 import {
   makeExtensionStageTab,
   type StageTab,
+  type ThreadUiMetaPatch,
 } from './types/ipc';
 import type {
   ExtGrantsUpdatedEvent,
@@ -406,14 +414,7 @@ function dedupeBoardPosts(posts: SwarmBoardPost[]): SwarmBoardPost[] {
 }
 
 function upsertStreamItem(stream: StreamItem[], item: StreamItem): StreamItem[] {
-  if (!item?.id) return stream;
-  const idx = stream.findIndex((s) => s.id === item.id);
-  if (idx >= 0) {
-    const next = [...stream];
-    next[idx] = item;
-    return next;
-  }
-  return [...stream, item];
+  return dedupeAppendStreamItem(stream, item);
 }
 
 function nowTimeStr(): string {
@@ -746,9 +747,19 @@ export default function App() {
   const [streamPageMetaByThread, setStreamPageMetaByThread] = useState<
     Record<
       string,
-      { hasMore: boolean; oldestSeq: number | null; totalCount: number; loading: boolean }
+      {
+        hasMore: boolean;
+        oldestSeq: number | null;
+        totalCount: number;
+        loading: boolean;
+        loadFailed?: boolean;
+      }
     >
   >({});
+  const streamPageMetaByThreadRef = useRef(streamPageMetaByThread);
+  streamPageMetaByThreadRef.current = streamPageMetaByThread;
+  const sessionCreatedEmptyThreadIdsRef = useRef<Set<string>>(new Set());
+  const hydratedChildBootstrapSeqRef = useRef<Map<string, number>>(new Map());
 
   // Real-time ACP Permission Requests & Backend-Authoritative SQLite Prompt Queue Snapshots
   const [pendingPermissions, setPendingPermissions] = useState<AcpPermissionRequestEvent[]>([]);
@@ -1136,7 +1147,16 @@ export default function App() {
       setGlobalAgents(boot.globalAgents);
       setExtensions(boot.extensions);
       const reconciledProjects = reconcileSettledSubagents(boot.projects);
-      setProjects(reconciledProjects);
+      if (hydration?.preserveCurrentThread) {
+        const prevById = new Map(projectsRef.current.map((p) => [p.id, p]));
+        setProjects(
+          reconciledProjects.map((p) => mergeLightweightThreadMeta(prevById.get(p.id), p)),
+        );
+      } else {
+        sessionCreatedEmptyThreadIdsRef.current.clear();
+        setStreamPageMetaByThread({});
+        setProjects(reconciledProjects);
+      }
       setBootstrapSeq((n) => n + 1);
       // Prune stale busy flags for threads that are already settled in the authoritative snapshot
       if (busyThreadsRef.current.size > 0) {
@@ -2530,16 +2550,17 @@ export default function App() {
                     const next = prev.map((p) => {
                       if (!staleIds.has(p.id)) return p;
                       const updated = freshById.get(p.id);
+                      if (!updated) return p;
+                      const merged = mergeLightweightThreadMeta(p, updated);
                       if (
-                        !updated ||
-                        (updated.delegatedStatus === p.delegatedStatus &&
-                          updated.projectState === p.projectState &&
-                          updated.stream.length === p.stream.length)
+                        merged.delegatedStatus === p.delegatedStatus &&
+                        merged.projectState === p.projectState &&
+                        merged.stream.length === p.stream.length
                       ) {
                         return p;
                       }
                       patched = true;
-                      return { ...p, ...updated };
+                      return merged;
                     });
                     return patched ? next : prev;
                   });
@@ -2632,6 +2653,43 @@ export default function App() {
             .catch(() => {});
         }
       });
+
+      const u19b = await subscribeEvent<{ expectedSeq?: number; latestSeq?: number }>(
+        'transport:replay_gap',
+        () => {
+          if (disposed) return;
+          const targetHostId = activeHostIdRef.current;
+          const botsSeq = ++sharedBotsSeqRef.current;
+          void Promise.all([
+            ipc.bootstrapState(),
+            ipc.listThreadFlags().catch(() => null),
+            ipc.listSharedBots().catch(() => null),
+          ])
+            .then(([boot, flagsList, botsList]) => {
+              if (disposed || targetHostId !== activeHostIdRef.current) return;
+              let resolvedFlags = threadFlagsRef.current;
+              if (Array.isArray(flagsList)) {
+                const map: Record<string, ThreadFlagsRecord> = {};
+                for (const item of flagsList) {
+                  map[item.threadId] = item;
+                }
+                resolvedFlags = map;
+                threadFlagsRef.current = map;
+                setThreadFlags(map);
+              }
+              let resolvedBots = sharedBotsRef.current;
+              if (Array.isArray(botsList) && commitSharedBots(botsList, botsSeq, targetHostId)) {
+                resolvedBots = botsList;
+              }
+              applyBootstrapState(boot, {
+                threadFlags: resolvedFlags,
+                bots: resolvedBots,
+                preserveCurrentThread: true,
+              });
+            })
+            .catch(() => {});
+        },
+      );
 
       const u20 = await subscribeEvent<UpdateProgressEvent>('updater:progress', (ev) => {
         if (disposed || !ev?.stage) return;
@@ -3144,12 +3202,19 @@ export default function App() {
         if (ev.userItem) {
           const userItem = ev.userItem;
           markRecentStreamIds(userItem.id);
+          sessionCreatedEmptyThreadIdsRef.current.delete(threadId);
           const textForTitle =
             userItem.type === 'user'
               ? userItem.text.trim() || userItem.attachments?.[0]?.name || '新对话'
               : '新对话';
           const autoTitle =
             textForTitle.length > 16 ? `${textForTitle.slice(0, 16)}…` : textForTitle;
+          const isCurrentUntitled = Boolean(
+            currentThread &&
+              (currentThread.slug === '新对话' ||
+                currentThread.titleSource === 'default' ||
+                (boundBot != null && currentThread.slug === `${boundBot.name} · 新对话`)),
+          );
           setProjects((prev) =>
             prev.map((p) => {
               if (p.id !== threadId) return p;
@@ -3157,20 +3222,24 @@ export default function App() {
                 p.slug === '新对话' ||
                 p.titleSource === 'default' ||
                 (boundBot != null && p.slug === `${boundBot.name} · 新对话`);
-              const already = p.stream.some((s) => s.id === userItem.id);
-              if (already && !isDefaultUntitled) return p;
-              const next: ProjectRun = {
+              const nextStream = dedupeAppendStreamItem(p.stream, userItem);
+              if (nextStream === p.stream && !isDefaultUntitled) return p;
+              return {
                 ...p,
                 slug: isDefaultUntitled ? autoTitle : p.slug,
                 titleSource: isDefaultUntitled ? 'auto_seed' : p.titleSource,
-                stream: already ? p.stream : [...p.stream, userItem],
+                stream: nextStream,
               };
-              if (isDefaultUntitled) {
-                void ipc.saveThread(next).catch(() => {});
-              }
-              return next;
             }),
           );
+          if (isCurrentUntitled) {
+            void ipc
+              .patchThreadUiMeta(threadId, {
+                slug: autoTitle,
+                titleSource: 'auto_seed',
+              })
+              .catch(() => {});
+          }
         }
 
         if (ev.isSteer) {
@@ -3412,8 +3481,7 @@ export default function App() {
           setProjects((prev) =>
             prev.map((p) => {
               if (p.id !== threadId) return p;
-              const exists = p.stream.some((s) => s.id === settledItem.id);
-              const next: ProjectRun = {
+              return {
                 ...p,
                 ...(p.projectState === 'running' ? { projectState: 'ready' as const } : {}),
                 ...(p.threadSource === 'subagent' &&
@@ -3428,13 +3496,10 @@ export default function App() {
                   !meta?.isCrossTargetMention && (ev.acpSessionId || !isCancelledReply)
                     ? targetEngine
                     : p.acpEngine,
-                stream:
-                  shouldSkipSettledItem || exists ? p.stream : [...p.stream, settledItem],
+                stream: shouldSkipSettledItem
+                  ? p.stream
+                  : dedupeAppendStreamItem(p.stream, settledItem),
               };
-              if (!shouldSkipSettledItem && !exists) {
-                void ipc.saveThread(next).catch(() => {});
-              }
-              return next;
             }),
           );
 
@@ -3517,12 +3582,7 @@ export default function App() {
               .gitDiffSummary(effectiveCwd)
               .then((diff) => {
                 setProjects((prev) =>
-                  prev.map((p) => {
-                    if (p.id !== threadId) return p;
-                    const next = { ...p, files: diff.files };
-                    void ipc.saveThread(next).catch(() => {});
-                    return next;
-                  }),
+                  prev.map((p) => (p.id === threadId ? { ...p, files: diff.files } : p)),
                 );
               })
               .catch(() => {});
@@ -3648,7 +3708,7 @@ export default function App() {
       });
 
       unlisteners.push(
-        u1, u2, u3, u4, u5, u6, u7, u8, u10, u11, u12, u13, u14, u15, u16, u17, u18, u19, u20,
+        u1, u2, u3, u4, u5, u6, u7, u8, u10, u11, u12, u13, u14, u15, u16, u17, u18, u19, u19b, u20,
         u21, u21b, u22, u24, u25, u26, u27, u28, u29, u29b, u30, u31, u32, u33, u34, u36, u37, u38,
         u40, u41, u42, u43, u44, u45,
       );
@@ -4169,17 +4229,19 @@ export default function App() {
     }
   }, [activeCustomAgent, leadEngine, proj.id, activeRepoObj?.path]);
 
-  const updateProj = (updater: (p: ProjectRun) => ProjectRun, persist = false) => {
-    setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== proj.id) return p;
-        const next = updater(p);
-        if (persist) {
-          void ipc.saveThread(next).catch(() => {});
-        }
-        return next;
-      }),
-    );
+  const updateProj = (
+    updater: (p: ProjectRun) => ProjectRun,
+    uiMetaPatch?: ThreadUiMetaPatch | null,
+  ) => {
+    const targetId = proj.id;
+    setProjects((prev) => prev.map((p) => (p.id === targetId ? updater(p) : p)));
+    if (
+      uiMetaPatch &&
+      !targetId.startsWith('draft-') &&
+      Object.keys(uiMetaPatch).length > 0
+    ) {
+      void ipc.patchThreadUiMeta(targetId, uiMetaPatch).catch(() => {});
+    }
   };
 
   const openRightTab = useCallback((tab: StageTab) => {
@@ -4287,29 +4349,21 @@ export default function App() {
         !protectedBotThreadIds.has(p.id) &&
         !p.id.includes('::swarm::') &&
         !p.id.startsWith('side:') &&
-        p.projectState === 'chat' &&
-        p.stream.length === 0 &&
-        !p.acpSessionId &&
+        isConfirmedEmptyThread(
+          p,
+          streamPageMetaByThreadRef.current[p.id],
+          sessionCreatedEmptyThreadIdsRef.current,
+        ) &&
         p.id !== targetId,
     );
     emptyToDrop.forEach((e) => {
+      sessionCreatedEmptyThreadIdsRef.current.delete(e.id);
       void ipc.deleteThread(e.id).catch(() => {});
     });
-    setProjects((prev) =>
-      prev.filter(
-        (p) =>
-          !(
-            p.threadSource !== 'subagent' &&
-            !protectedBotThreadIds.has(p.id) &&
-            !p.id.includes('::swarm::') &&
-            !p.id.startsWith('side:') &&
-            p.projectState === 'chat' &&
-            p.stream.length === 0 &&
-            !p.acpSessionId &&
-            p.id !== targetId
-          ),
-      ),
-    );
+    if (emptyToDrop.length > 0) {
+      const dropIds = new Set(emptyToDrop.map((e) => e.id));
+      setProjects((prev) => prev.filter((p) => !dropIds.has(p.id)));
+    }
     if (targetProj) {
       const boundBot = findThreadBoundBot(targetProj, sharedBotsRef.current, {
         excludeSubagent: true,
@@ -4438,9 +4492,11 @@ export default function App() {
         !p.id.includes('::swarm::') &&
         !p.id.startsWith('side:') &&
         p.repo === targetRepo &&
-        p.projectState === 'chat' &&
-        p.stream.length === 0 &&
-        !p.acpSessionId,
+        isConfirmedEmptyThread(
+          p,
+          streamPageMetaByThreadRef.current[p.id],
+          sessionCreatedEmptyThreadIdsRef.current,
+        ),
     );
     if (existingEmpty) {
       setActiveRepo(targetRepo);
@@ -4469,6 +4525,7 @@ export default function App() {
       notes: [],
       stream: [],
     };
+    sessionCreatedEmptyThreadIdsRef.current.add(id);
     setProjects((prev) => [
       fresh,
       ...prev.filter(
@@ -4478,9 +4535,11 @@ export default function App() {
             !isBotOwnedThread(p) &&
             !p.id.includes('::swarm::') &&
             !p.id.startsWith('side:') &&
-            p.projectState === 'chat' &&
-            p.stream.length === 0 &&
-            !p.acpSessionId &&
+            isConfirmedEmptyThread(
+              p,
+              streamPageMetaByThreadRef.current[p.id],
+              sessionCreatedEmptyThreadIdsRef.current,
+            ) &&
             !hasComposerDraft(p.id)
           ),
       ),
@@ -4979,6 +5038,21 @@ export default function App() {
       });
       const prNum = res.prNumber ?? null;
       const shipId = `ship-${Date.now()}`;
+      const shipSummaryItem: StreamItem = {
+        id: shipId,
+        type: 'auto_summary',
+        headline: prNum ? `已创建 PR #${prNum}` : '已创建 PR',
+        duration: nowTimeStr(),
+        steps: [
+          {
+            id: `sh-${Date.now()}`,
+            actors: [leadEngine],
+            tag: 'PR',
+            summary: res.url || (prNum ? `PR #${prNum} 已创建` : '已提交远端 PR'),
+            time: nowTimeStr(),
+          },
+        ],
+      };
       markRecentStreamIds(shipId);
       updateProj(
         (p) => ({
@@ -4986,27 +5060,16 @@ export default function App() {
           prNumber: prNum,
           prUrl: res.url,
           projectState: 'shipped',
-          stream: [
-            ...p.stream,
-            {
-              id: shipId,
-              type: 'auto_summary',
-              headline: prNum ? `已创建 PR #${prNum}` : '已创建 PR',
-              duration: nowTimeStr(),
-              steps: [
-                {
-                  id: `sh-${Date.now()}`,
-                  actors: [leadEngine],
-                  tag: 'PR',
-                  summary: res.url || (prNum ? `PR #${prNum} 已创建` : '已提交远端 PR'),
-                  time: nowTimeStr(),
-                },
-              ],
-            },
-          ],
+          stream: dedupeAppendStreamItem(p.stream, shipSummaryItem),
         }),
-        true,
+        {
+          prNumber: prNum,
+          prUrl: res.url || null,
+        },
       );
+      if (!proj.id.startsWith('draft-')) {
+        void ipc.appendStreamItem(proj.id, shipSummaryItem).catch(() => {});
+      }
       notify(prNum ? `PR #${prNum} 已创建` : 'PR 已创建', 'emerald');
       scrollFeedToBottom();
     } catch (err) {
@@ -5030,7 +5093,7 @@ export default function App() {
           s.id === itemId && s.type === 'product_decision' ? { ...s, resolved: label } : s,
         ),
       }),
-      true,
+      { ambient: 'emerald' },
     );
     notify(`已确认决策「${label}」，正在通知智能体继续…`, 'emerald');
     await sendPrompt(`我确认选择「${label}」，请基于这个决定继续推进。`);
@@ -5582,6 +5645,15 @@ export default function App() {
         if (resp.userItem) {
           const userItem = resp.userItem;
           markRecentStreamIds(userItem.id);
+          sessionCreatedEmptyThreadIdsRef.current.delete(threadId);
+          const targetBefore =
+            projectsRef.current.find((p) => p.id === threadId) ?? initialThread ?? null;
+          const isTargetUntitled = Boolean(
+            targetBefore &&
+              (targetBefore.slug === '新对话' ||
+                targetBefore.titleSource === 'default' ||
+                (boundBot != null && targetBefore.slug === `${boundBot.name} · 新对话`)),
+          );
           setProjects((prev) => {
             const exists = prev.some((p) => p.id === threadId);
             const baseList = !exists && initialThread ? [initialThread, ...prev] : prev;
@@ -5591,21 +5663,23 @@ export default function App() {
                 p.slug === '新对话' ||
                 p.titleSource === 'default' ||
                 (boundBot != null && p.slug === `${boundBot.name} · 新对话`);
-              const next: ProjectRun = {
+              return {
                 ...p,
                 slug: isDefaultUntitled ? autoTitle : p.slug,
                 titleSource: isDefaultUntitled ? 'auto_seed' : p.titleSource,
                 acpEngine: !routing.isCrossTargetMention ? targetEngine : p.acpEngine,
-                stream: p.stream.some((s) => s.id === userItem.id)
-                  ? p.stream
-                  : [...p.stream, userItem],
+                stream: dedupeAppendStreamItem(p.stream, userItem),
               };
-              if (isDefaultUntitled) {
-                void ipc.saveThread(next).catch(() => {});
-              }
-              return next;
             });
           });
+          if (isTargetUntitled) {
+            void ipc
+              .patchThreadUiMeta(threadId, {
+                slug: autoTitle,
+                titleSource: 'auto_seed',
+              })
+              .catch(() => {});
+          }
         }
         setThreadAcpError(threadId, null);
         setTurnErrorByThread((prev) => {
@@ -5759,7 +5833,6 @@ export default function App() {
           if (!isEphemeralDraft) {
             const latestTarget = projectsRef.current.find((p) => p.id === tid);
             if (latestTarget) {
-              const nextStream = upsertStreamItem(latestTarget.stream, dividerItem);
               setProjects((prev) =>
                 prev.map((p) =>
                   p.id === tid
@@ -5767,11 +5840,9 @@ export default function App() {
                     : p,
                 ),
               );
-              // Persist empty string `""` outside React state updater so StrictMode never double-writes,
-              // and SQLite `COALESCE(excluded.acp_session_id, threads.acp_session_id)` clears the binding cleanly.
-              void ipc
-                .saveThread({ ...latestTarget, acpSessionId: '', stream: nextStream })
-                .catch(() => {});
+              // Persist append-only divider item and clear `acpSessionId` via narrow single-writer RPCs
+              void ipc.appendStreamItem(tid, dividerItem).catch(() => {});
+              void ipc.patchThreadUiMeta(tid, { acpSessionId: null }).catch(() => {});
             }
           }
           notify(
@@ -5963,9 +6034,14 @@ export default function App() {
     }
 
     // Materialize ephemeral welcome draft (or empty cross-repo switch) into a real persisted thread
+    const isWorkingEmpty = isConfirmedEmptyThread(
+      workingProj,
+      streamPageMetaByThreadRef.current[workingProj.id],
+      sessionCreatedEmptyThreadIdsRef.current,
+    );
     const shouldMaterializeDraft =
       !explicitTargetThread &&
-      (isEphemeralDraft || (Boolean(requestedRepoId) && workingProj.stream.length === 0 && !workingProj.acpSessionId));
+      (isEphemeralDraft || (Boolean(requestedRepoId) && isWorkingEmpty));
 
     if (requestedRepoId) {
       setActiveRepo(requestedRepoId);
@@ -5984,10 +6060,7 @@ export default function App() {
     setAttachMenuOpen(false);
 
     if (shouldMaterializeDraft) {
-      const oldEmptyId =
-        !isEphemeralDraft && workingProj.stream.length === 0 && !workingProj.acpSessionId
-          ? workingProj.id
-          : null;
+      const oldEmptyId = !isEphemeralDraft && isWorkingEmpty ? workingProj.id : null;
       const inheritedMode = sessionModeByThreadRef.current[sourceThreadId];
       const realId = `chat-${Date.now()}`;
       const titleSeed = clean || attachmentsForTurn[0]?.name || '新对话';
@@ -6039,7 +6112,9 @@ export default function App() {
       openRightTab('review');
       if (!slashAction.target) {
         if (prefetchedReviewFiles && !shouldMaterializeDraft) {
-          updateProj((p) => ({ ...p, files: prefetchedReviewFiles!, activeFileIdx: 0 }), true);
+          updateProj((p) => ({ ...p, files: prefetchedReviewFiles!, activeFileIdx: 0 }), {
+            activeFileIdx: 0,
+          });
         }
         await dispatchAcpPromptTurn({
           threadId: workingProj.id,
@@ -6163,17 +6238,20 @@ export default function App() {
           text: clean,
         };
         markRecentStreamIds(userItem.id);
+        sessionCreatedEmptyThreadIdsRef.current.delete(workingProj.id);
+        const swarmAutoTitle = goal.length > 16 ? `${goal.slice(0, 16)}…` : goal;
+        const swarmWasUntitled =
+          workingProj.slug === '新对话' || workingProj.titleSource === 'default';
         setProjects((prev) =>
           prev.map((p) =>
             p.id === workingProj.id
               ? {
                   ...p,
-                  slug:
-                    p.slug === '新对话'
-                      ? goal.length > 16
-                        ? `${goal.slice(0, 16)}…`
-                        : goal
-                      : p.slug,
+                  slug: p.slug === '新对话' ? swarmAutoTitle : p.slug,
+                  titleSource:
+                    p.slug === '新对话' || p.titleSource === 'default'
+                      ? 'auto_seed'
+                      : p.titleSource,
                   stream: upsertStreamItem(p.stream, userItem),
                 }
               : p,
@@ -6181,6 +6259,14 @@ export default function App() {
         );
         try {
           await ipc.appendStreamItem(workingProj.id, userItem).catch(() => {});
+          if (swarmWasUntitled) {
+            void ipc
+              .patchThreadUiMeta(workingProj.id, {
+                slug: swarmAutoTitle,
+                titleSource: 'auto_seed',
+              })
+              .catch(() => {});
+          }
           const res = await ipc.startSwarmRun({
             threadId: workingProj.id,
             goal,
@@ -6260,6 +6346,9 @@ export default function App() {
         ...(storedAttachments.length > 0 ? { attachments: storedAttachments } : {}),
       };
       markRecentStreamIds(userItem.id);
+      sessionCreatedEmptyThreadIdsRef.current.delete(workingProj.id);
+      const routedWasUntitled =
+        workingProj.slug === '新对话' || workingProj.titleSource === 'default';
       setProjects((prev) =>
         prev.map((p) => {
           if (p.id !== workingProj.id) return p;
@@ -6273,6 +6362,14 @@ export default function App() {
         }),
       );
       await ipc.appendStreamItem(workingProj.id, userItem).catch(() => {});
+      if (routedWasUntitled) {
+        void ipc
+          .patchThreadUiMeta(workingProj.id, {
+            slug: autoTitle,
+            titleSource: 'auto_seed',
+          })
+          .catch(() => {});
+      }
 
       const workerTargets = routedTargets.filter((t) => t.kind === 'worker' && t.workerSlug);
       const delegationTargets = routedTargets.filter(
@@ -6437,7 +6534,9 @@ export default function App() {
     try {
       const res = await ipc.gitDiffSummary(repoPath);
       if (res.files.length > 0) {
-        updateProj((p) => ({ ...p, files: res.files, activeFileIdx: 0 }), true);
+        updateProj((p) => ({ ...p, files: res.files, activeFileIdx: 0 }), {
+          activeFileIdx: 0,
+        });
         notify(`已刷新 ${res.files.length} 个文件的改动`, 'emerald');
       } else {
         notify('当前没有未提交的改动', 'emerald');
@@ -6460,9 +6559,9 @@ export default function App() {
     };
     try {
       const saved = await ipc.addInlineNote(proj.id, note);
-      updateProj((p) => ({ ...p, notes: [...p.notes, saved] }), false);
+      updateProj((p) => ({ ...p, notes: [...p.notes, saved] }));
     } catch {
-      updateProj((p) => ({ ...p, notes: [...p.notes, note] }), true);
+      updateProj((p) => ({ ...p, notes: [...p.notes, note] }));
     }
   };
 
@@ -6476,15 +6575,12 @@ export default function App() {
     try {
       await ipc.markNotesDispatched(proj.id);
     } catch {
-      // fallback via saveThread
+      // keep optimistic UI update; Rust single-writer owns notes persistence
     }
-    updateProj(
-      (p) => ({
-        ...p,
-        notes: p.notes.map((n) => ({ ...n, dispatched: true })),
-      }),
-      true,
-    );
+    updateProj((p) => ({
+      ...p,
+      notes: p.notes.map((n) => ({ ...n, dispatched: true })),
+    }));
     await sendPrompt(`请按以下行内代码验收意见修改并验证：\n${summaryLines.join('\n')}`);
   };
 
@@ -7042,10 +7138,9 @@ export default function App() {
           }
         }
         if (updated && !busyThreadsRef.current.has(targetThread.id)) {
-          const latest = projectsRef.current.find((p) => p.id === targetThread.id) ?? targetThread;
-          const patched: ProjectRun = { ...latest, ptyLogs: nextLogs };
-          setProjects((prev) => prev.map((p) => (p.id === targetThread.id ? patched : p)));
-          await ipc.saveThread(patched).catch(() => {});
+          setProjects((prev) =>
+            prev.map((p) => (p.id === targetThread.id ? { ...p, ptyLogs: nextLogs } : p)),
+          );
         }
       } catch {
         // Non-fatal; backend will fall back to existing `ptyLogs`
@@ -7277,13 +7372,13 @@ export default function App() {
     const clean = nextTitle.trim();
     if (!clean) return;
     setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== threadId) return p;
-        const next: ProjectRun = { ...p, slug: clean, titleSource: 'user' };
-        void ipc.saveThread(next).catch(() => {});
-        return next;
-      }),
+      prev.map((p) => (p.id === threadId ? { ...p, slug: clean, titleSource: 'user' } : p)),
     );
+    if (!threadId.startsWith('draft-')) {
+      void ipc
+        .patchThreadUiMeta(threadId, { slug: clean, titleSource: 'user' })
+        .catch(() => {});
+    }
     notify(`对话已重命名为「${clean}」`, 'emerald');
   }, []);
 
@@ -7509,17 +7604,51 @@ export default function App() {
         stream: forkedStream,
         acpSessionId: undefined,
       };
-      setProjects((prev) => [forkedThread, ...prev]);
-      setActiveProjId(forkId);
-      setMainView('chat');
       try {
-        await ipc.createThread({ id: forkId, slug: forkSlug, repo: proj.repo });
+        await ipc.createThread({
+          id: forkId,
+          slug: forkSlug,
+          repo: proj.repo,
+          titleSource: 'user',
+          threadSource: proj.threadSource ?? undefined,
+          delegatedAgentHandle: proj.delegatedAgentHandle ?? undefined,
+        });
+        for (const item of forkedStream) {
+          await ipc.appendStreamItem(forkId, item);
+        }
+        await ipc
+          .patchThreadUiMeta(forkId, {
+            ambient: proj.ambient,
+            testsLabel: proj.testsLabel || null,
+            worktreePath: proj.worktreePath ?? null,
+            branchName: proj.branchName ?? null,
+            threadSource: proj.threadSource ?? null,
+            delegatedAgentHandle: proj.delegatedAgentHandle ?? null,
+          })
+          .catch(() => {});
+        // Seed pagination metadata before activating `forkId` so `loadThreadStream` never caches totalCount=0 mid-persist
+        setStreamPageMetaByThread((prev) => ({
+          ...prev,
+          [forkId]: {
+            hasMore: false,
+            oldestSeq: forkedStream.length > 0 ? 1 : null,
+            totalCount: forkedStream.length,
+            loading: false,
+          },
+        }));
+        setProjects((prev) => [forkedThread, ...prev]);
+        setActiveProjId(forkId);
+        setMainView('chat');
         const forkSession = await ipc.forkAcpSession(proj.id, forkId).catch(() => null);
-        const persisted: ProjectRun = forkSession?.acpSessionId
-          ? { ...forkedThread, acpSessionId: forkSession.acpSessionId, acpEngine: leadEngine }
-          : forkedThread;
-        setProjects((prev) => prev.map((p) => (p.id === forkId ? persisted : p)));
-        await ipc.saveThread(persisted);
+        if (forkSession?.acpSessionId) {
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === forkId
+                ? { ...p, acpSessionId: forkSession.acpSessionId, acpEngine: leadEngine }
+                : p,
+            ),
+          );
+        }
         notify(`已从该轮分叉创建新对话「${forkSlug}」`, 'emerald');
       } catch (err) {
         notify(`分叉保存遇到问题：${String(err)}`, 'amber');
@@ -8104,13 +8233,10 @@ export default function App() {
   };
 
   const updateStreamItem = (itemId: string, patch: Record<string, unknown>) => {
-    updateProj(
-      (p) => ({
-        ...p,
-        stream: p.stream.map((it) => (it.id === itemId ? ({ ...it, ...patch } as StreamItem) : it)),
-      }),
-      true,
-    );
+    updateProj((p) => ({
+      ...p,
+      stream: p.stream.map((it) => (it.id === itemId ? ({ ...it, ...patch } as StreamItem) : it)),
+    }));
   };
 
   const handleToggleExtInstall = async (ext: KeelExtension) => {
@@ -9174,15 +9300,16 @@ export default function App() {
                     let changed = false;
                     const next = prev.map((p) => {
                       if (p.id !== tid) return p;
+                      const merged = mergeLightweightThreadMeta(p, authoritative);
                       if (
-                        p.delegatedStatus === authoritative.delegatedStatus &&
-                        p.projectState === authoritative.projectState &&
-                        p.stream.length === authoritative.stream.length
+                        p.delegatedStatus === merged.delegatedStatus &&
+                        p.projectState === merged.projectState &&
+                        p.stream.length === merged.stream.length
                       ) {
                         return p;
                       }
                       changed = true;
-                      return { ...p, ...authoritative };
+                      return merged;
                     });
                     return changed ? next : prev;
                   });
@@ -9618,7 +9745,15 @@ export default function App() {
         acpEngine: target.acpEngine ?? bot.engine,
       };
       setProjects((prev) => prev.map((p) => (p.id === target.id ? patched : p)));
-      void ipc.saveThread(patched).catch(() => {});
+      if (!target.id.startsWith('draft-')) {
+        void ipc
+          .patchThreadUiMeta(target.id, {
+            threadSource: 'bot',
+            delegatedAgentHandle: bot.handle,
+            acpEngine: target.acpEngine ?? bot.engine,
+          })
+          .catch(() => {});
+      }
       return patched;
     };
 
@@ -9921,7 +10056,8 @@ export default function App() {
 
   /* ── Wave 2 Tracks M + L + Q + R Integration Effects & Handlers ── */
 
-  // Load paginated stream metadata (`load_thread_stream`) & structured clarification Q&A (`list_structured_questions`) per active thread
+  // Load paginated stream metadata (`load_thread_stream`) & structured clarification Q&A (`list_structured_questions`) per active thread.
+  // Also re-hydrates after bootstrap/reconnect (`bootstrapSeq`) so lightweight `list_threads` projections (`stream: []`) never flash blank.
   useEffect(() => {
     if (isEphemeralDraft || !proj.id) return;
     let cancelled = false;
@@ -9931,29 +10067,68 @@ export default function App() {
       .loadThreadStream(tid, 60, null)
       .then((page) => {
         if (cancelled) return;
-        setStreamPageMetaByThread((prev) => ({
-          ...prev,
-          [tid]: {
-            hasMore: page.hasMore,
-            oldestSeq: page.oldestSeq,
-            totalCount: page.totalCount,
-            loading: false,
-          },
-        }));
-        // Hydrate stream if local bootstrap has no items yet while normalized table has messages
+        const currentProj = projectsRef.current.find((p) => p.id === tid);
+        const existingMeta = streamPageMetaByThreadRef.current[tid];
+        const currentWasHydrated = Boolean(existingMeta && !existingMeta.loadFailed);
+        const overlapsCurrent =
+          currentProj != null && hasStreamOverlap(page.items, currentProj.stream);
+
+        setStreamPageMetaByThread((prev) => {
+          const existing = prev[tid];
+          const keepOlderBoundary =
+            overlapsCurrent &&
+            existing != null &&
+            !existing.loadFailed &&
+            existing.oldestSeq != null &&
+            page.oldestSeq != null &&
+            existing.oldestSeq < page.oldestSeq;
+          return {
+            ...prev,
+            [tid]: {
+              hasMore: keepOlderBoundary ? existing.hasMore : page.hasMore,
+              oldestSeq: keepOlderBoundary ? existing.oldestSeq : page.oldestSeq,
+              totalCount: keepOlderBoundary
+                ? Math.max(existing.totalCount, page.totalCount)
+                : page.totalCount,
+              loading: false,
+              loadFailed: false,
+            },
+          };
+        });
+        if (page.totalCount > 0) {
+          sessionCreatedEmptyThreadIdsRef.current.delete(tid);
+        }
+        // Merge hydrated tail page cleanly with any in-flight live items (or replace on disjoint replay_gap)
         if (page.items.length > 0) {
           setProjects((prev) =>
             prev.map((p) => {
               if (p.id !== tid) return p;
-              if (p.stream.length === 0) {
-                return { ...p, stream: page.items };
-              }
-              return p;
+              const merged = mergeHydratedThreadStream(page.items, p.stream, {
+                currentWasHydrated,
+              });
+              return merged === p.stream ? p : { ...p, stream: merged };
             }),
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cancelled) return;
+        setStreamPageMetaByThread((prev) => {
+          const existing = prev[tid];
+          return {
+            ...prev,
+            [tid]: existing
+              ? { ...existing, loading: false, loadFailed: true }
+              : {
+                  hasMore: false,
+                  oldestSeq: null,
+                  totalCount: 0,
+                  loading: false,
+                  loadFailed: true,
+                },
+          };
+        });
+      });
 
     void ipc
       .listStructuredQuestions(tid)
@@ -9966,7 +10141,41 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [proj.id, isEphemeralDraft]);
+  }, [proj.id, isEphemeralDraft, bootstrapSeq]);
+
+  // On-demand stream hydration & replay_gap re-hydration for selected child thread under lightweight `list_threads` projection
+  useEffect(() => {
+    if (!selectedChildThreadId) return;
+    const child = projectsRef.current.find((p) => p.id === selectedChildThreadId);
+    if (!child) return;
+    const alreadyHydratedForBoot =
+      hydratedChildBootstrapSeqRef.current.get(selectedChildThreadId) === bootstrapSeq;
+    if (child.stream.length > 0 && alreadyHydratedForBoot) return;
+    let cancelled = false;
+    const tid = selectedChildThreadId;
+    const bootSnap = bootstrapSeq;
+    const childWasHydrated = hydratedChildBootstrapSeqRef.current.has(tid);
+    void ipc
+      .loadThreadStream(tid, 60, null)
+      .then((page) => {
+        if (cancelled) return;
+        hydratedChildBootstrapSeqRef.current.set(tid, bootSnap);
+        if (page.items.length === 0) return;
+        setProjects((prev) =>
+          prev.map((p) => {
+            if (p.id !== tid) return p;
+            const merged = mergeHydratedThreadStream(page.items, p.stream, {
+              currentWasHydrated: childWasHydrated,
+            });
+            return merged === p.stream ? p : { ...p, stream: merged };
+          }),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChildThreadId, bootstrapSeq]);
 
   const activeStreamPageMeta = streamPageMetaByThread[proj.id];
 
@@ -10283,12 +10492,20 @@ export default function App() {
     }));
   }, [engineHealthById, engines]);
 
+  const isHydratingActiveStream =
+    !isEphemeralDraft &&
+    proj.stream.length === 0 &&
+    !activeLiveSessionId &&
+    !sessionCreatedEmptyThreadIdsRef.current.has(proj.id) &&
+    (activeStreamPageMeta == null || activeStreamPageMeta.loading);
+
   const showOnboardingWizard =
     forceShowOnboarding ||
     (enginesProbedOnce &&
       !onboardingSkipped &&
       proj.stream.length === 0 &&
-      !activeLiveSessionId);
+      !activeLiveSessionId &&
+      !isHydratingActiveStream);
 
   const activeTurnError = turnErrorByThread[proj.id] ?? null;
   const activeHandoff = handoffByThread[proj.id] ?? null;
@@ -10363,7 +10580,7 @@ export default function App() {
       setExpandedCapsules((prev) => ({ ...prev, [itemId]: !prev[itemId] })),
     onOpenRightTab: openRightTab,
     onSelectDiffFile: (fIdx) => {
-      updateProj((p) => ({ ...p, activeFileIdx: fIdx }));
+      updateProj((p) => ({ ...p, activeFileIdx: fIdx }), { activeFileIdx: fIdx });
       openRightTab('review');
     },
     onShipPr: () => void handleShipPr(),
@@ -12115,6 +12332,7 @@ export default function App() {
                         ) : (
                           proj.stream.length === 0 &&
                           !activeLiveSessionId &&
+                          !isHydratingActiveStream &&
                           (activeChatBot ? (
                             <div className="chat-empty bot-chat-welcome">
                               <div className="chat-empty-bot-head">
@@ -12567,15 +12785,21 @@ export default function App() {
                   setMainView('extensions');
                   setMarketCat('ADE 扩展');
                 }}
-                onSelectFileIdx={(idx) => updateProj((p) => ({ ...p, activeFileIdx: idx }))}
+                onSelectFileIdx={(idx) =>
+                  updateProj((p) => ({ ...p, activeFileIdx: idx }), { activeFileIdx: idx })
+                }
                 onRefreshGitDiff={handleRefreshGitDiff}
                 onAddInlineNote={handleAddInlineNote}
                 onRemoveInlineNote={(noteId) =>
-                  updateProj((p) => ({ ...p, notes: p.notes.filter((x) => x.id !== noteId) }), true)
+                  updateProj((p) => ({ ...p, notes: p.notes.filter((x) => x.id !== noteId) }))
                 }
                 onDispatchFeedback={handleDispatchFeedback}
                 onSelectArtifact={setSelectedArtId}
-                onSelectWorker={(wid) => updateProj((p) => ({ ...p, selectedWorkerId: wid }))}
+                onSelectWorker={(wid) =>
+                  updateProj((p) => ({ ...p, selectedWorkerId: wid }), {
+                    selectedWorkerId: wid || null,
+                  })
+                }
                 onDispatchSwarmWorker={handleDispatchSwarmWorker}
                 onStopAllSwarm={handleStopAllSwarmWorkers}
                 onSteerWorker={(workerSlug) => {
@@ -12866,14 +13090,14 @@ export default function App() {
           const repoCwd = proj.worktreePath || activeRepoObj?.path;
           if (!repoCwd) return;
           await ipc.gitCheckoutBranch(repoCwd, branch, false);
-          updateProj((p) => ({ ...p, branchName: branch }), true);
+          updateProj((p) => ({ ...p, branchName: branch }), { branchName: branch });
           await Promise.all([handleRefreshGitDiff(), refreshGitPopoverData()]);
         }}
         onCreateBranch={async (branch) => {
           const repoCwd = proj.worktreePath || activeRepoObj?.path;
           if (!repoCwd) return;
           await ipc.gitCheckoutBranch(repoCwd, branch, true);
-          updateProj((p) => ({ ...p, branchName: branch }), true);
+          updateProj((p) => ({ ...p, branchName: branch }), { branchName: branch });
           await refreshGitPopoverData();
         }}
         onCreateWorktree={async (branch, baseBranch) => {
@@ -12903,7 +13127,10 @@ export default function App() {
           return { prunedCount: res.prunedCount, message: res.output || `已清理 ${res.prunedCount} 个失效工作树` };
         }}
         onSelectWorktree={(wt) => {
-          updateProj((p) => ({ ...p, worktreePath: wt.isMain ? undefined : wt.path, branchName: wt.branch }), true);
+          updateProj(
+            (p) => ({ ...p, worktreePath: wt.isMain ? undefined : wt.path, branchName: wt.branch }),
+            { worktreePath: wt.isMain ? null : wt.path, branchName: wt.branch },
+          );
           setGitPopoverOpen(false);
           notify(`当前线程已关联工作树分支 ${wt.branch}`, 'emerald');
         }}

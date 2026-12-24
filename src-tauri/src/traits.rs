@@ -2,16 +2,26 @@ use crate::types::{
     AddBotTodoActivityParams, AgentMemoryItem, AppSettings, BotTodoCreateOutcome, BotTodoDetail,
     BotTodoRecord, CreateBotTodoParams, CreateGlobalAgentRequest, DeleteBotTodoResponse,
     GlobalAgent, ListBotTodosParams, LivingArtifact, MemoryQueryRequest, MemoryUpsertRequest,
-    ProjectRun, RepoWorkspace, SharedBotRecord, StreamItem, SwarmBoardPost, UpdateBotTodoParams,
-    UpdateGlobalAgentRequest, WorkerNode,
+    ProjectRun, RepoWorkspace, SharedBotRecord, StreamItem, SwarmBoardPost, ThreadUiMetaPatch,
+    UpdateBotTodoParams, UpdateGlobalAgentRequest, WorkerNode,
 };
 use anyhow::{bail, Result};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Event emitter abstraction so backend modules (ACP, MCP Hub, Lazy PTY) can
 /// broadcast real-time updates to Tauri webviews while remaining 100% unit-testable.
 pub trait EventSink: Send + Sync {
     fn emit_json(&self, event: &str, payload: Value);
+
+    /// Internal control-plane hook invoked when an ACP permission request is resolved or timed out.
+    fn on_permission_resolved(&self, _request_id: &str) {}
+
+    /// Internal control-plane hook invoked when all pending permissions for a session are cleared.
+    fn on_session_permissions_cleared(&self, _session_id: &str) {}
+
+    /// Internal control-plane hook invoked when all pending permissions for a thread are cleared.
+    fn on_thread_permissions_cleared(&self, _thread_id: &str) {}
 }
 
 pub struct NoopEventSink;
@@ -32,6 +42,27 @@ pub trait StoreApi: Send + Sync {
     }
     fn list_child_threads(&self, parent_thread_id: &str) -> Result<Vec<ProjectRun>>;
     fn save_thread(&self, thread: &ProjectRun) -> Result<()>;
+    fn patch_thread_ui_meta(
+        &self,
+        _thread_id: &str,
+        _patch: &ThreadUiMetaPatch,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+    fn list_unresolved_decision_thread_ids(&self) -> Result<HashSet<String>> {
+        let mut out = HashSet::new();
+        for t in self.list_threads()? {
+            if t.stream.iter().any(|item| {
+                matches!(
+                    item,
+                    StreamItem::ProductDecision { resolved: None, .. }
+                )
+            }) {
+                out.insert(t.id);
+            }
+        }
+        Ok(out)
+    }
     fn update_thread_title_if_eligible(
         &self,
         _thread_id: &str,

@@ -4,6 +4,7 @@ pub mod diff;
 pub mod editor;
 pub mod forge;
 pub mod git;
+pub mod git_cache;
 pub mod gitignore;
 pub mod ipc_batcher;
 pub mod path_guard;

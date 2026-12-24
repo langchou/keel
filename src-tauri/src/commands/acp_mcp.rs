@@ -1,10 +1,10 @@
 use crate::acp::config::{AcpEngineConfigState, SetAcpConfigRequest};
 use crate::state::AppState;
 use crate::types::{
-    AcpLoginResult, AcpPlanEntry, AcpPromptRequest, AcpPromptResponse, AcpSessionInfo,
-    AcpSessionModeState, AcpSlashCommand, AcpTestRequest, AcpTestResult, AgyDaemonStatus,
-    DelegateTaskRequest, DispatchSwarmWorkerRequest, EditLeaseResult, EngineId, EngineInfo,
-    EnqueueThreadPromptRequest, EnqueueThreadPromptResponse, HandoffThreadRequest,
+    AcpLoginResult, AcpPermissionRequestEvent, AcpPlanEntry, AcpPromptRequest, AcpPromptResponse,
+    AcpSessionInfo, AcpSessionModeState, AcpSlashCommand, AcpTestRequest, AcpTestResult,
+    AgyDaemonStatus, DelegateTaskRequest, DispatchSwarmWorkerRequest, EditLeaseResult, EngineId,
+    EngineInfo, EnqueueThreadPromptRequest, EnqueueThreadPromptResponse, HandoffThreadRequest,
     ManageQueuedEditLeaseRequest, McpHubInfo, MoveQueuedMessageRequest, NativeSwarmSnapshot,
     ProjectRun, QueuedSendNowMode, ReplyDelegatedQuestionRequest, SendAllQueuedRequest,
     SendAllQueuedResponse, SendChildMessageRequest, SummarizeThreadTitleRequest,
@@ -77,14 +77,9 @@ pub async fn send_acp_prompt(
     state: State<'_, AppState>,
     req: AcpPromptRequest,
 ) -> Result<AcpPromptResponse, String> {
-    if let Some(remote_bot) = state.mesh_runtime.resolve_remote_bot_for_prompt(&req) {
-        return state
-            .mesh_runtime
-            .send_remote_bot_prompt(req, remote_bot)
-            .await
-            .map_err(|e| e.to_string());
-    }
-    state.acp.send_prompt(req).await.map_err(|e| e.to_string())
+    crate::control_plane::dispatch_acp_queue::send_acp_prompt_cmd(&state.kernel, req)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -104,17 +99,7 @@ pub async fn cancel_acp_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    if state
-        .mesh_runtime
-        .cancel_remote_bot_session(&session_id)
-        .await
-        .unwrap_or(false)
-    {
-        return Ok(());
-    }
-    state
-        .acp
-        .cancel_session(&session_id)
+    crate::control_plane::dispatch_acp_queue::cancel_acp_session_cmd(&state.kernel, &session_id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -260,20 +245,24 @@ pub async fn respond_acp_permission(
     request_id: String,
     option_id: String,
 ) -> Result<(), String> {
-    match state
-        .mesh_runtime
-        .try_respond_remote_permission(&request_id, &option_id)
-        .await
-    {
-        Ok(true) => return Ok(()),
-        Ok(false) => {}
-        Err(err) => return Err(err.to_string()),
-    }
-    state
-        .acp
-        .respond_permission(&request_id, &option_id)
-        .await
-        .map_err(|e| e.to_string())
+    crate::control_plane::dispatch_acp_queue::respond_acp_permission_cmd(
+        &state.kernel,
+        &request_id,
+        &option_id,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_pending_approvals(
+    state: State<'_, AppState>,
+    thread_id: Option<String>,
+) -> Result<Vec<AcpPermissionRequestEvent>, String> {
+    Ok(crate::control_plane::dispatch_acp_queue::get_pending_approvals_cmd(
+        &state.kernel,
+        thread_id.as_deref(),
+    ))
 }
 
 #[tauri::command]

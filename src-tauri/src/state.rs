@@ -40,6 +40,7 @@ impl EventSink for TauriEventSink {
 }
 
 pub struct AppState {
+    pub data_dir: std::path::PathBuf,
     pub kernel: Arc<KernelServices>,
     pub store: Arc<Store>,
     pub workspace: Arc<WorkspaceManager>,
@@ -51,7 +52,7 @@ pub struct AppState {
     pub events: Arc<TauriEventSink>,
     pub logs: Arc<LogRingBuffer>,
     pub self_debug: Arc<SelfDebugManager>,
-    pub p2p_server: tokio::sync::RwLock<Option<Arc<KeelP2pServer>>>,
+    pub p2p_server: Arc<tokio::sync::RwLock<Option<Arc<KeelP2pServer>>>>,
     pub remote_manager: Arc<RemoteHostManager>,
     pub mesh_runtime: Arc<MeshRuntime>,
     pub account: Arc<AccountManager>,

@@ -2,10 +2,6 @@ use crate::acp::engine_catalog::ENGINE_CATALOG;
 use crate::acp::registry;
 use crate::remote::SeqEventBus;
 use crate::state::AppState;
-use crate::store::messages::{
-    collect_perf_diagnostics, load_thread_messages_page, DEFAULT_STREAM_PAGE_LIMIT,
-};
-use crate::traits::StoreApi;
 use crate::types::{AppSettings, EngineId, EngineInfo};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -265,17 +261,13 @@ pub async fn load_thread_stream(
     limit: Option<usize>,
     before_seq: Option<i64>,
 ) -> Result<ThreadStreamPage, String> {
-    let trimmed = thread_id.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("thread_id must not be empty".to_string());
-    }
-    let page_limit = limit.unwrap_or(DEFAULT_STREAM_PAGE_LIMIT);
-    let data_dir = state.store.data_dir().clone();
-    tokio::task::spawn_blocking(move || {
-        load_thread_messages_page(&data_dir, &trimmed, page_limit, before_seq)
-    })
+    crate::control_plane::dispatch_store_workspace::load_thread_stream_cmd(
+        &state.kernel,
+        thread_id,
+        limit,
+        before_seq,
+    )
     .await
-    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
@@ -284,37 +276,26 @@ pub async fn load_thread_stream(
 /// emitting `"acp:engines_probed"` on `state.event_bus` when finished.
 #[tauri::command]
 pub async fn probe_engines_async(state: State<'_, AppState>) -> Result<Vec<EngineInfo>, String> {
-    let settings = state.store.get_settings().unwrap_or_default();
-    let running: HashSet<EngineId> = state
-        .acp
-        .list_sessions()
+    crate::control_plane::dispatch_acp_queue::probe_engines_async_cmd(&state.kernel)
         .await
-        .into_iter()
-        .filter(|s| s.status != "closed")
-        .map(|s| s.engine)
-        .collect();
-    probe_engines_async_inner(settings, running, state.event_bus.clone()).await
+        .map_err(|e| e.to_string())
 }
 
 /// Collect SQLite storage metrics (DB/WAL size, thread/message counts, journal mode) and live
 /// ACP/PTY concurrency counts.
 #[tauri::command]
 pub async fn get_perf_diagnostics(state: State<'_, AppState>) -> Result<PerfDiagnostics, String> {
-    let active_acp_sessions = state.acp.connected_session_count().await;
-    let active_ptys = state.workspace.pty_list().len();
-    let data_dir = state.store.data_dir().clone();
-    tokio::task::spawn_blocking(move || {
-        collect_perf_diagnostics(&data_dir, active_acp_sessions, active_ptys)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    crate::control_plane::dispatch_store_workspace::get_perf_diagnostics_cmd(&state.kernel)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::messages::append_thread_message;
+    use crate::store::messages::{
+        append_thread_message, collect_perf_diagnostics, load_thread_messages_page,
+    };
     use crate::types::StreamItem;
     use tempfile::TempDir;
 

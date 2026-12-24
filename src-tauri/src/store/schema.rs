@@ -6,10 +6,10 @@ use rusqlite::Connection;
 pub fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA foreign_keys = ON;
         PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
 
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
@@ -758,6 +758,17 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "active_turn_firewall_tainted",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    ensure_column(
+        conn,
+        "threads",
+        "unresolved_decision_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_threads_unresolved_decisions \
+         ON threads(id) WHERE unresolved_decision_count > 0",
+        [],
+    )?;
 
     // Orca Bot v2 authoritative config, IANA timezone & 3-failure circuit breaker columns
     ensure_column(
@@ -829,6 +840,25 @@ fn migrate_schema(conn: &Connection) -> Result<()> {
         "#,
     )?;
     ensure_column(conn, "bot_runs", "precheck_exit_code", "INTEGER")?;
+
+    // Control-plane pending ACP permission approvals light persistence table (M1-C).
+    // Cleared automatically on process startup by PendingApprovalsRegistry.
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS pending_acp_permissions (
+            request_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            engine TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            options_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pending_acp_permissions_thread
+            ON pending_acp_permissions(thread_id, created_at ASC);
+        "#,
+    )?;
 
     // Lossless migration: drop legacy `REFERENCES global_agents(id)` FK on `memories.agent_id`
     // so pure `SharedBot` private memories (`agent_id = shared_bots.id`) persist without falling to NULL.

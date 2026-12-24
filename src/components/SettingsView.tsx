@@ -751,7 +751,7 @@ export function SettingsView({
         </div>
 
         <div className="ks-rail-foot">
-          <span className="mono">Keel v{diagnostics?.version ?? currentAppVersion ?? '0.4.27'}</span>
+          <span className="mono">Keel v{diagnostics?.version ?? currentAppVersion ?? '0.4.28'}</span>
           <span>{diagnostics?.instanceLabel ? diagnostics.instanceLabel : '主实例'}</span>
         </div>
       </nav>

@@ -3807,14 +3807,19 @@ fn exec_list_active_tasks(args: &Value, swarm: &SwarmRuntime) -> Result<Value> {
         repos.into_iter().map(|r| (r.id, r.name)).collect();
 
     let threads = swarm.store.list_threads().unwrap_or_default();
+    let unresolved_decision_ids = swarm
+        .store
+        .list_unresolved_decision_thread_ids()
+        .unwrap_or_default();
     let mut items: Vec<Value> = Vec::new();
     for t in threads {
-        let has_unresolved_decision = t.stream.iter().any(|item| {
-            matches!(
-                item,
-                crate::types::StreamItem::ProductDecision { resolved: None, .. }
-            )
-        });
+        let has_unresolved_decision = unresolved_decision_ids.contains(&t.id)
+            || t.stream.iter().any(|item| {
+                matches!(
+                    item,
+                    crate::types::StreamItem::ProductDecision { resolved: None, .. }
+                )
+            });
         let is_settled_subagent = t.thread_source.as_deref() == Some("subagent")
             && t.delegated_status.as_deref().is_some_and(|s| {
                 matches!(

@@ -138,6 +138,7 @@ fn git_cmd(repo_path: &Path) -> Command {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0");
     cmd
 }
@@ -341,9 +342,11 @@ fn is_generated_or_lock_path(path: &str) -> bool {
     .any(|suffix| lower.ends_with(suffix))
 }
 
-/// Backwards-compatible default diff summary (`HEAD` + working tree + untracked files).
+/// Backwards-compatible default diff summary (`HEAD` + working tree + untracked files),
+/// coalesced across concurrent callers via Singleflight with a 1500ms lightweight cache.
 pub fn run_git_diff(repo_path: &Path) -> Result<GitDiffResponse> {
-    git_diff_scoped(repo_path, "all", None)
+    crate::workspace::git_cache::git_diff_summary_cache()
+        .get_or_compute(repo_path, || git_diff_scoped(repo_path, "all", None))
 }
 
 /// Alias matching the Tauri command name `git_diff_summary`.

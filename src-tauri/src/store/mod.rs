@@ -3,6 +3,7 @@ pub mod files;
 pub mod mesh_store;
 pub mod messages;
 pub mod migration;
+pub mod pool;
 pub mod queue;
 pub mod schema;
 pub mod seed;
@@ -13,15 +14,17 @@ use crate::types::{
     CustomAcpAgent, DeviceScope, DiffFile, EngineId, GlobalAgent, InlineNote, KeelExtension,
     LivingArtifact, MemoryProjects, MemoryQueryRequest, MemoryScope, MemoryTier,
     MemoryUpsertRequest, PairedDevice, PermissionMode, ProjectRun, RemoteHostRecord, RepoWorkspace,
-    StreamItem, SwarmBoardPost, SwarmSnapshot, ThemeId, UpdateGlobalAgentRequest, WorkerNode,
-    WorkerStatus, DEFAULT_UPDATE_GITEA_REPO, DEFAULT_UPDATE_GITEA_URL,
+    StreamItem, SwarmBoardPost, SwarmSnapshot, ThemeId, ThreadUiMetaPatch,
+    UpdateGlobalAgentRequest, WorkerNode, WorkerStatus, DEFAULT_UPDATE_GITEA_REPO,
+    DEFAULT_UPDATE_GITEA_URL,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use std::collections::HashMap;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::MutexGuard;
 
 const REPO_ACCENTS: &[&str] = &[
     "var(--accent-ink)",
@@ -34,7 +37,8 @@ const REPO_ACCENTS: &[&str] = &[
 /// SQLite + FTS5 persistent store (`~/.keel/keel.db` + `~/.keel/agents/*.toml` + `~/.keel/config.toml`).
 pub struct Store {
     data_dir: PathBuf,
-    conn: Mutex<Connection>,
+    pool: pool::SqlitePool,
+    firewall_epoch: AtomicU64,
 }
 
 impl Store {
@@ -44,36 +48,55 @@ impl Store {
     }
 
     pub fn open_in_dir(data_dir: PathBuf) -> Result<Self> {
+        Self::open_in_dir_with_options(data_dir, pool::single_conn_env_enabled(), None)
+    }
+
+    /// Open a store in `data_dir` with explicit pool options (used by tests to verify
+    /// `KEEL_STORE_SINGLE_CONN` fallback and custom reader counts deterministically).
+    pub fn open_in_dir_with_options(
+        data_dir: PathBuf,
+        force_single_conn: bool,
+        reader_count_override: Option<usize>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("create data dir {}", data_dir.display()))?;
         std::fs::create_dir_all(files::agents_dir(&data_dir))
             .with_context(|| format!("create agents dir under {}", data_dir.display()))?;
 
         let db_path = data_dir.join("keel.db");
-        let mut conn = Connection::open(&db_path)
-            .with_context(|| format!("open sqlite database {}", db_path.display()))?;
-        schema::init_schema(&conn)?;
-        messages::init_thread_messages_schema(&conn)?;
-        // Clear transient active-turn firewall taint left over from any unclean previous exit
-        // (persistent `threads.firewall_tainted` and queued card flags are preserved).
-        conn.execute(
-            "UPDATE threads SET active_turn_firewall_tainted = 0 WHERE active_turn_firewall_tainted != 0",
-            [],
+        let data_dir_for_init = data_dir.clone();
+        let pool = pool::SqlitePool::open_with_options(
+            &db_path,
+            force_single_conn,
+            reader_count_override,
+            |conn| {
+                schema::init_schema(conn)?;
+                messages::init_thread_messages_schema(conn)?;
+                // Clear transient active-turn firewall taint left over from any unclean previous exit
+                // (persistent `threads.firewall_tainted` and queued card flags are preserved).
+                conn.execute(
+                    "UPDATE threads SET active_turn_firewall_tainted = 0 WHERE active_turn_firewall_tainted != 0",
+                    [],
+                )?;
+
+                let seeded: Option<String> = conn
+                    .query_row("SELECT value FROM meta WHERE key = 'seeded'", [], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+
+                if seeded.is_none() {
+                    Self::seed_initial_data(conn, &data_dir_for_init)?;
+                }
+                Self::backfill_unresolved_decision_count_once(conn)?;
+                Ok(())
+            },
         )?;
-
-        let seeded: Option<String> = conn
-            .query_row("SELECT value FROM meta WHERE key = 'seeded'", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-
-        if seeded.is_none() {
-            Self::seed_initial_data(&mut conn, &data_dir)?;
-        }
 
         let store = Self {
             data_dir,
-            conn: Mutex::new(conn),
+            pool,
+            firewall_epoch: AtomicU64::new(1),
         };
 
         store.sync_config_toml_on_startup()?;
@@ -97,15 +120,25 @@ impl Store {
         &self.data_dir
     }
 
-    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
-        self.conn
-            .lock()
-            .map_err(|_| anyhow!("SQLite store mutex poisoned"))
+    pub fn is_single_conn_mode(&self) -> bool {
+        self.pool.is_single_conn()
+    }
+
+    pub fn reader_pool_size(&self) -> usize {
+        self.pool.reader_count()
+    }
+
+    pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.pool.lock_write()
+    }
+
+    pub(crate) fn read_conn(&self) -> Result<pool::PooledReadConn<'_>> {
+        self.pool.lock_read()
     }
 
     fn seed_initial_data(conn: &mut Connection, data_dir: &Path) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         // 1. Default settings (Geist light theme by default)
         tx.execute(
@@ -635,7 +668,7 @@ impl Store {
             ],
         )?;
 
-        Ok(RepoWorkspace {
+        let repo_out = RepoWorkspace {
             id,
             short,
             name: clean_name.to_string(),
@@ -644,12 +677,23 @@ impl Store {
             default_branch: Some(default_branch),
             firewall,
             created_at: Some(created_at),
-        })
+        };
+        self.bump_firewall_epoch();
+        Ok(repo_out)
+    }
+
+    pub fn firewall_epoch(&self) -> u64 {
+        self.firewall_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn bump_firewall_epoch(&self) {
+        self.firewall_epoch.fetch_add(1, Ordering::Release);
     }
 
     pub fn remove_repo(&self, repo_id: &str) -> Result<()> {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM repos WHERE id = ?1", params![repo_id])?;
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -662,7 +706,7 @@ impl Store {
         if affected == 0 {
             bail!("repository not found: {repo_id}");
         }
-        conn.query_row(
+        let repo = conn.query_row(
             r#"
             SELECT id, short, name, path, accent, default_branch, firewall, created_at
             FROM repos
@@ -670,42 +714,469 @@ impl Store {
             "#,
             params![repo_id],
             row_to_repo,
-        )
-        .map_err(Into::into)
+        )?;
+        self.bump_firewall_epoch();
+        Ok(repo)
     }
 
-    pub fn list_threads(&self) -> Result<Vec<ProjectRun>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
-                   t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
-                   t.swarm_goal, t.swarm_board_json, t.swarm_snapshots_json, t.artifacts_json,
-                   t.workers_json, t.pty_mounted_json, t.pty_logs_json, t.files_json, t.notes_json, t.stream_json,
-                   t.acp_session_id, t.acp_engine,
-                   t.parent_thread_id, t.thread_source, t.delegated_role, t.delegated_status,
-                   t.delegated_engine, t.delegated_model, t.delegated_effort, t.pending_question_json,
-                   t.delegated_agent_handle, t.title_source, t.linked_todo_id, bt.seq
-            FROM threads t
-            LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
-            WHERE t.id NOT LIKE '%::swarm::%'
-              AND t.id NOT LIKE 'side:%'
-              AND t.id NOT LIKE 'titlegen::%'
-              AND t.id NOT LIKE 'review::%'
-            ORDER BY t.sort_order ASC, t.updated_at DESC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_project_run)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
+    /// One-time startup backfill for `threads.unresolved_decision_count` on pre-existing DBs.
+    /// Touches only rows containing `"product_decision"` so normal databases complete in <1ms.
+    fn backfill_unresolved_decision_count_once(conn: &mut Connection) -> Result<()> {
+        const MIGRATION_KEY: &str = "backfilled_unresolved_decision_count_v1";
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![MIGRATION_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if already.is_some() {
+            return Ok(());
         }
-        Ok(out)
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let candidates: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, stream_json FROM threads WHERE stream_json LIKE '%\"product_decision\"%'",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        if !candidates.is_empty() {
+            let mut upd = tx.prepare(
+                "UPDATE threads SET unresolved_decision_count = ?1 WHERE id = ?2",
+            )?;
+            for (id, stream_json) in candidates {
+                let count = serde_json::from_str::<Vec<StreamItem>>(&stream_json)
+                    .map(|items| count_unresolved_decisions(&items))
+                    .unwrap_or(0);
+                if count > 0 {
+                    upd.execute(params![count, id])?;
+                }
+            }
+        }
+
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+            params![MIGRATION_KEY],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ultra-light thread summary projection: strips all five heavy JSON columns
+    /// (`stream_json`, `files_json`, `pty_logs_json`, `artifacts_json`, `swarm_snapshots_json`).
+    pub fn list_thread_summaries(&self) -> Result<Vec<ProjectRun>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
+                       t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
+                       t.swarm_goal, t.swarm_board_json, t.workers_json, t.pty_mounted_json, t.notes_json,
+                       t.acp_session_id, t.acp_engine,
+                       t.parent_thread_id, t.thread_source, t.delegated_role, t.delegated_status,
+                       t.delegated_engine, t.delegated_model, t.delegated_effort, t.pending_question_json,
+                       t.delegated_agent_handle, t.title_source, t.linked_todo_id, bt.seq
+                FROM threads t
+                LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
+                WHERE t.id NOT LIKE '%::swarm::%'
+                  AND t.id NOT LIKE 'side:%'
+                  AND t.id NOT LIKE 'titlegen::%'
+                  AND t.id NOT LIKE 'review::%'
+                ORDER BY t.sort_order ASC, t.updated_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_project_run_summary)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Lightweight thread list projection for `bootstrap_state` and sidebar refreshes:
+    /// strips heavy `stream_json`, `files_json`, and `pty_logs_json` (each lazily hydrated via
+    /// `load_thread_stream`, `git_diff_summary`, and `pty_snapshot`) while retaining
+    /// `artifacts_json` and `swarm_snapshots_json` so persisted deliverables remain immediately
+    /// visible across restarts without requiring an extra frontend hydration round-trip.
+    pub fn list_threads(&self) -> Result<Vec<ProjectRun>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
+                       t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
+                       t.swarm_goal, t.swarm_board_json, t.swarm_snapshots_json, t.artifacts_json,
+                       t.workers_json, t.pty_mounted_json, t.notes_json,
+                       t.acp_session_id, t.acp_engine,
+                       t.parent_thread_id, t.thread_source, t.delegated_role, t.delegated_status,
+                       t.delegated_engine, t.delegated_model, t.delegated_effort, t.pending_question_json,
+                       t.delegated_agent_handle, t.title_source, t.linked_todo_id, bt.seq
+                FROM threads t
+                LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
+                WHERE t.id NOT LIKE '%::swarm::%'
+                  AND t.id NOT LIKE 'side:%'
+                  AND t.id NOT LIKE 'titlegen::%'
+                  AND t.id NOT LIKE 'review::%'
+                ORDER BY t.sort_order ASC, t.updated_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_project_run_lightweight)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Full thread list including heavy JSON fields (`stream`, `files`, `pty_logs`, `artifacts`,
+    /// `swarm_snapshots`). Reserved for internal backend sync/export paths that genuinely require
+    /// every thread's full body.
+    pub fn list_threads_full(&self) -> Result<Vec<ProjectRun>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
+                       t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
+                       t.swarm_goal, t.swarm_board_json, t.swarm_snapshots_json, t.artifacts_json,
+                       t.workers_json, t.pty_mounted_json, t.pty_logs_json, t.files_json, t.notes_json, t.stream_json,
+                       t.acp_session_id, t.acp_engine,
+                       t.parent_thread_id, t.thread_source, t.delegated_role, t.delegated_status,
+                       t.delegated_engine, t.delegated_model, t.delegated_effort, t.pending_question_json,
+                       t.delegated_agent_handle, t.title_source, t.linked_todo_id, bt.seq
+                FROM threads t
+                LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
+                WHERE t.id NOT LIKE '%::swarm::%'
+                  AND t.id NOT LIKE 'side:%'
+                  AND t.id NOT LIKE 'titlegen::%'
+                  AND t.id NOT LIKE 'review::%'
+                ORDER BY t.sort_order ASC, t.updated_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_project_run)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Return thread IDs that currently contain at least one unresolved `ProductDecision` card
+    /// using the partial index `idx_threads_unresolved_decisions` (O(active decision rows), zero
+    /// `stream_json` scan).
+    pub fn list_unresolved_decision_thread_ids(&self) -> Result<HashSet<String>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT id
+                FROM threads
+                WHERE unresolved_decision_count > 0
+                  AND id NOT LIKE '%::swarm::%'
+                  AND id NOT LIKE 'side:%'
+                  AND id NOT LIKE 'titlegen::%'
+                  AND id NOT LIKE 'review::%'
+                "#,
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = HashSet::new();
+            for row in rows {
+                out.insert(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Load a cursor-paginated slice of normalized thread messages via the shared `SqlitePool`
+    /// without opening a new SQLite connection on every call. Uses a single reader checkout on the
+    /// already-backfilled hot path.
+    pub fn load_thread_stream(
+        &self,
+        thread_id: &str,
+        limit: usize,
+        before_seq: Option<i64>,
+    ) -> Result<messages::ThreadStreamPage> {
+        let tid = thread_id.trim();
+        if tid.is_empty() {
+            bail!("thread_id must not be empty");
+        }
+        if let Some(page) = self.pool.read(|conn| {
+            if messages::thread_needs_legacy_backfill_conn(conn, tid)? {
+                Ok(None)
+            } else {
+                messages::load_thread_messages_page_read_conn(conn, tid, limit, before_seq)
+                    .map(Some)
+            }
+        })? {
+            return Ok(page);
+        }
+
+        self.pool.write_tx(|tx| {
+            messages::ensure_thread_backfilled(tx, tid)?;
+            Ok(())
+        })?;
+        self.pool
+            .read(|conn| messages::load_thread_messages_page_read_conn(conn, tid, limit, before_seq))
+    }
+
+    /// Count messages in `thread_id` via the shared read pool without loading `stream_json`.
+    pub fn count_thread_messages(&self, thread_id: &str) -> Result<usize> {
+        self.pool
+            .read(|conn| messages::count_thread_messages_conn(conn, thread_id))
+    }
+
+    /// Lightweight message-count summary across all threads via the shared read pool.
+    pub fn list_threads_lightweight_summary(&self) -> Result<Vec<messages::ThreadMessageCount>> {
+        self.pool
+            .read(messages::list_threads_lightweight_summary_conn)
+    }
+
+    /// Collect SQLite & runtime performance diagnostics via the shared read pool.
+    pub fn collect_perf_diagnostics(
+        &self,
+        active_acp_sessions: usize,
+        active_ptys: usize,
+    ) -> Result<messages::PerfDiagnostics> {
+        self.pool.read(|conn| {
+            messages::collect_perf_diagnostics_conn(
+                conn,
+                &self.data_dir,
+                active_acp_sessions,
+                active_ptys,
+            )
+        })
+    }
+
+    /// O(1) incremental append to normalized `thread_messages` using the pooled `BEGIN IMMEDIATE`
+    /// writer connection (never rewrites `threads.stream_json`).
+    pub fn append_thread_message(&self, thread_id: &str, item: &StreamItem) -> Result<i64> {
+        self.pool.write_tx(|tx| {
+            let seq = messages::append_thread_message_conn(tx, thread_id, item)?;
+            if matches!(item, StreamItem::ProductDecision { resolved: None, .. }) {
+                let _ = tx.execute(
+                    "UPDATE threads SET unresolved_decision_count = unresolved_decision_count + 1 WHERE id = ?1",
+                    params![thread_id.trim()],
+                );
+            }
+            Ok(seq)
+        })
+    }
+
+    /// Narrow single-writer UI metadata patch: updates ONLY the explicitly supplied columns in
+    /// `threads` inside a `BEGIN IMMEDIATE` transaction and NEVER touches backend source-of-truth
+    /// columns (`stream_json`, `files_json`, `pty_logs_json`, `project_state`, `delegated_status`,
+    /// `workers_json`, `artifacts_json`, `swarm_board_json`, `swarm_snapshots_json`, `notes_json`).
+    ///
+    /// Returns `Ok(true)` if the row existed and was updated, `Ok(false)` if the patch was empty
+    /// or the thread ID did not exist.
+    pub fn patch_thread_ui_meta(
+        &self,
+        thread_id: &str,
+        patch: &ThreadUiMetaPatch,
+    ) -> Result<bool> {
+        let tid = thread_id.trim();
+        if tid.is_empty() {
+            bail!("thread_id must not be empty");
+        }
+
+        let updated = self.pool.write_tx(|tx| {
+            let mut set_clauses: Vec<&'static str> = Vec::new();
+            let mut values: Vec<SqlValue> = Vec::new();
+
+            if let Some(ref selected_worker_id) = patch.selected_worker_id {
+                set_clauses.push("selected_worker_id = ?");
+                values.push(SqlValue::Text(
+                    selected_worker_id.clone().unwrap_or_default(),
+                ));
+            }
+            if let Some(active_file_idx) = patch.active_file_idx {
+                set_clauses.push("active_file_idx = ?");
+                values.push(SqlValue::Integer(active_file_idx as i64));
+            }
+            if let Some(ref ambient) = patch.ambient {
+                set_clauses.push("ambient = ?");
+                let next_ambient = ambient
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("emerald");
+                values.push(SqlValue::Text(next_ambient.to_string()));
+            }
+            if let Some(pr_number) = patch.pr_number {
+                set_clauses.push("pr_number = ?");
+                values.push(match pr_number {
+                    Some(n) => SqlValue::Integer(n),
+                    None => SqlValue::Null,
+                });
+            }
+            if let Some(ref pr_url) = patch.pr_url {
+                set_clauses.push("pr_url = ?");
+                values.push(match pr_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(u) => SqlValue::Text(u.to_string()),
+                    None => SqlValue::Null,
+                });
+            }
+            if let Some(ref tests_label) = patch.tests_label {
+                set_clauses.push("tests_label = ?");
+                let next_label = tests_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("—");
+                values.push(SqlValue::Text(next_label.to_string()));
+            }
+
+            // Mirror `insert_thread_conn` / `update_thread_title_if_eligible` precedence:
+            // - A `"user"` title can only be overwritten by an explicit `title_source = "user"`.
+            // - An `"ai_summary"` title can only be overwritten by `"user"` or `"ai_summary"`.
+            let mut allow_slug_update = true;
+            if patch.slug.is_some() || patch.title_source.is_some() {
+                let incoming_source = patch
+                    .title_source
+                    .as_ref()
+                    .and_then(|inner| inner.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let existing_source: Option<String> = tx
+                    .prepare_cached("SELECT title_source FROM threads WHERE id = ?1")?
+                    .query_row(params![tid], |r| r.get(0))
+                    .optional()?
+                    .flatten();
+                allow_slug_update = match existing_source.as_deref() {
+                    Some("user") => incoming_source == Some("user"),
+                    Some("ai_summary") => {
+                        matches!(incoming_source, Some("user") | Some("ai_summary"))
+                    }
+                    _ => true,
+                };
+            }
+
+            if allow_slug_update {
+                if let Some(ref slug) = patch.slug {
+                    let clean_slug = slug.trim();
+                    if !clean_slug.is_empty() {
+                        set_clauses.push("slug = ?");
+                        values.push(SqlValue::Text(clean_slug.to_string()));
+                    }
+                }
+                if let Some(ref title_source) = patch.title_source {
+                    set_clauses.push("title_source = ?");
+                    values.push(
+                        match title_source
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(src) => SqlValue::Text(src.to_string()),
+                            None => SqlValue::Null,
+                        },
+                    );
+                }
+            }
+
+            if let Some(ref worktree_path) = patch.worktree_path {
+                set_clauses.push("worktree_path = ?");
+                values.push(
+                    match worktree_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(p) => SqlValue::Text(p.to_string()),
+                        None => SqlValue::Null,
+                    },
+                );
+            }
+            if let Some(ref branch_name) = patch.branch_name {
+                set_clauses.push("branch_name = ?");
+                values.push(
+                    match branch_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(b) => SqlValue::Text(b.to_string()),
+                        None => SqlValue::Null,
+                    },
+                );
+            }
+            if let Some(ref acp_session_id) = patch.acp_session_id {
+                set_clauses.push("acp_session_id = ?");
+                values.push(
+                    match acp_session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(sid) => SqlValue::Text(sid.to_string()),
+                        None => SqlValue::Null,
+                    },
+                );
+            }
+            if let Some(acp_engine) = patch.acp_engine {
+                set_clauses.push("acp_engine = ?");
+                values.push(match acp_engine {
+                    Some(eng) => SqlValue::Text(eng.as_str().to_string()),
+                    None => SqlValue::Null,
+                });
+            }
+            if let Some(ref thread_source) = patch.thread_source {
+                set_clauses.push("thread_source = ?");
+                values.push(
+                    match thread_source
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(src) => SqlValue::Text(src.to_string()),
+                        None => SqlValue::Null,
+                    },
+                );
+            }
+            if let Some(ref delegated_agent_handle) = patch.delegated_agent_handle {
+                set_clauses.push("delegated_agent_handle = ?");
+                values.push(
+                    match delegated_agent_handle
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(h) => SqlValue::Text(files::normalize_handle(h)),
+                        None => SqlValue::Null,
+                    },
+                );
+            }
+
+            if set_clauses.is_empty() {
+                return Ok(false);
+            }
+
+            let now = chrono::Utc::now().to_rfc3339();
+            set_clauses.push("updated_at = ?");
+            values.push(SqlValue::Text(now));
+            values.push(SqlValue::Text(tid.to_string()));
+
+            let sql = format!("UPDATE threads SET {} WHERE id = ?", set_clauses.join(", "));
+            let affected = tx.execute(&sql, params_from_iter(values.iter()))?;
+            Ok(affected > 0)
+        })?;
+        if updated && (patch.worktree_path.is_some() || patch.delegated_agent_handle.is_some()) {
+            self.bump_firewall_epoch();
+        }
+        Ok(updated)
     }
 
     pub fn list_child_threads(&self, parent_thread_id: &str) -> Result<Vec<ProjectRun>> {
-        let conn = self.lock_conn()?;
-        Self::list_child_threads_conn(&conn, parent_thread_id)
+        self.pool
+            .read(|conn| Self::list_child_threads_conn(conn, parent_thread_id))
     }
 
     pub fn create_thread(&self, req: CreateThreadRequest) -> Result<ProjectRun> {
@@ -793,6 +1264,7 @@ impl Store {
             |row| row.get(0),
         )?;
         Self::insert_thread_conn(&conn, &thread, min_sort, &now)?;
+        self.bump_firewall_epoch();
         Ok(thread)
     }
 
@@ -800,6 +1272,7 @@ impl Store {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
         let _ = messages::delete_thread_messages_conn(&conn, thread_id);
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -809,42 +1282,44 @@ impl Store {
         decision_id: &str,
         option_id: &str,
     ) -> Result<Option<ProjectRun>> {
-        let conn = self.lock_conn()?;
-        let Some(mut thread) = Self::get_thread_conn(&conn, thread_id)? else {
-            return Ok(None);
-        };
+        self.pool.write_tx(|tx| {
+            let Some(mut thread) = Self::get_thread_conn(tx, thread_id)? else {
+                return Ok(None);
+            };
 
-        let mut matched = false;
-        for item in &mut thread.stream {
-            if let StreamItem::ProductDecision { id, resolved, .. } = item {
-                if id == decision_id {
-                    *resolved = Some(option_id.to_string());
-                    matched = true;
-                }
-            }
-        }
-
-        if matched {
-            let has_unresolved = thread.stream.iter().any(|item| {
-                matches!(
-                    item,
-                    StreamItem::ProductDecision { resolved: None, .. }
-                )
-            });
-            if !has_unresolved && thread.project_state == "decision" {
-                thread.project_state = "ready".into();
-                thread.ambient = "emerald".into();
-                for w in &mut thread.workers {
-                    if w.status == WorkerStatus::Gate {
-                        w.status = WorkerStatus::Done;
+            let mut matched = false;
+            for item in &mut thread.stream {
+                if let StreamItem::ProductDecision { id, resolved, .. } = item {
+                    if id == decision_id {
+                        *resolved = Some(option_id.to_string());
+                        matched = true;
                     }
                 }
             }
-            Self::save_thread_conn(&conn, &thread)?;
-            let _ = messages::sync_thread_messages_snapshot_conn(&conn, &thread.id, &thread.stream);
-        }
 
-        Ok(Some(thread))
+            if matched {
+                let has_unresolved = thread.stream.iter().any(|item| {
+                    matches!(
+                        item,
+                        StreamItem::ProductDecision { resolved: None, .. }
+                    )
+                });
+                if !has_unresolved && thread.project_state == "decision" {
+                    thread.project_state = "ready".into();
+                    thread.ambient = "emerald".into();
+                    for w in &mut thread.workers {
+                        if w.status == WorkerStatus::Gate {
+                            w.status = WorkerStatus::Done;
+                        }
+                    }
+                }
+                Self::save_thread_conn(tx, &thread)?;
+                let _ =
+                    messages::sync_thread_messages_snapshot_conn(tx, &thread.id, &thread.stream);
+            }
+
+            Ok(Some(thread))
+        })
     }
 
     pub fn add_inline_note(&self, thread_id: &str, mut note: InlineNote) -> Result<InlineNote> {
@@ -1109,20 +1584,21 @@ impl Store {
     }
 
     pub fn list_extensions(&self) -> Result<Vec<KeelExtension>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, name, category, author, desc, installed, connected, panel_enabled, vendor_logo
-            FROM extensions
-            ORDER BY sort_order ASC, id ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_extension)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT id, name, category, author, desc, installed, connected, panel_enabled, vendor_logo
+                FROM extensions
+                ORDER BY sort_order ASC, id ASC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_extension)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn toggle_extension_install(
@@ -1131,7 +1607,7 @@ impl Store {
         installed: bool,
     ) -> Result<KeelExtension> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let affected = tx.execute(
             "UPDATE extensions SET installed = ?1 WHERE id = ?2",
             params![bool_to_int(installed), ext_id],
@@ -1176,39 +1652,40 @@ impl Store {
     }
 
     pub fn list_extension_states(&self) -> Result<Vec<ExtensionStateRow>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT ext_id, source_kind, manifest_format, manifest_version, version,
-                   installed, source_path, bundle_sha256, installed_at, enabled_at,
-                   disabled_at, last_reloaded_at, last_error, updated_at
-            FROM extension_states
-            ORDER BY ext_id ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_extension_state)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT ext_id, source_kind, manifest_format, manifest_version, version,
+                       installed, source_path, bundle_sha256, installed_at, enabled_at,
+                       disabled_at, last_reloaded_at, last_error, updated_at
+                FROM extension_states
+                ORDER BY ext_id ASC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_extension_state)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn get_extension_state(&self, ext_id: &str) -> Result<Option<ExtensionStateRow>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            r#"
-            SELECT ext_id, source_kind, manifest_format, manifest_version, version,
-                   installed, source_path, bundle_sha256, installed_at, enabled_at,
-                   disabled_at, last_reloaded_at, last_error, updated_at
-            FROM extension_states
-            WHERE ext_id = ?1
-            "#,
-            params![ext_id],
-            row_to_extension_state,
-        )
-        .optional()
-        .map_err(Into::into)
+        self.pool.read(|conn| {
+            conn.prepare_cached(
+                r#"
+                SELECT ext_id, source_kind, manifest_format, manifest_version, version,
+                       installed, source_path, bundle_sha256, installed_at, enabled_at,
+                       disabled_at, last_reloaded_at, last_error, updated_at
+                FROM extension_states
+                WHERE ext_id = ?1
+                "#,
+            )?
+            .query_row(params![ext_id], row_to_extension_state)
+            .optional()
+            .map_err(Into::into)
+        })
     }
 
     /// Upsert a discovered extension without clobbering user's existing `installed` flag in SQLite.
@@ -1218,7 +1695,7 @@ impl Store {
         ext: &KeelExtension,
     ) -> Result<ExtensionStateRow> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = chrono::Utc::now().to_rfc3339();
         let existing = tx
             .query_row(
@@ -1352,7 +1829,7 @@ impl Store {
         ext: Option<&KeelExtension>,
     ) -> Result<()> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = if state.updated_at.is_empty() {
             chrono::Utc::now().to_rfc3339()
         } else {
@@ -1444,7 +1921,7 @@ impl Store {
 
     pub fn delete_extension_state(&self, ext_id: &str) -> Result<()> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM extension_states WHERE ext_id = ?1", params![ext_id])?;
         tx.execute("DELETE FROM extensions WHERE id = ?1", params![ext_id])?;
         tx.commit()?;
@@ -1452,37 +1929,38 @@ impl Store {
     }
 
     pub fn list_extension_grants(&self) -> Result<Vec<ExtensionGrantRow>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT ext_id, capability_fingerprint, granted_capabilities_json,
-                   approved_origins_json, granted_at, updated_at
-            FROM extension_grants
-            ORDER BY ext_id ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_extension_grant)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT ext_id, capability_fingerprint, granted_capabilities_json,
+                       approved_origins_json, granted_at, updated_at
+                FROM extension_grants
+                ORDER BY ext_id ASC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_extension_grant)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn get_extension_grant(&self, ext_id: &str) -> Result<Option<ExtensionGrantRow>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            r#"
-            SELECT ext_id, capability_fingerprint, granted_capabilities_json,
-                   approved_origins_json, granted_at, updated_at
-            FROM extension_grants
-            WHERE ext_id = ?1
-            "#,
-            params![ext_id],
-            row_to_extension_grant,
-        )
-        .optional()
-        .map_err(Into::into)
+        self.pool.read(|conn| {
+            conn.prepare_cached(
+                r#"
+                SELECT ext_id, capability_fingerprint, granted_capabilities_json,
+                       approved_origins_json, granted_at, updated_at
+                FROM extension_grants
+                WHERE ext_id = ?1
+                "#,
+            )?
+            .query_row(params![ext_id], row_to_extension_grant)
+            .optional()
+            .map_err(Into::into)
+        })
     }
 
     pub fn upsert_extension_grant(&self, row: &ExtensionGrantRow) -> Result<()> {
@@ -1524,6 +2002,7 @@ impl Store {
             "UPDATE shared_bots SET thread_id = ?1, updated_at = ?2 WHERE id = ?3",
             params![thread_id, now, bot_id],
         )?;
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -1532,15 +2011,13 @@ impl Store {
         if clean.is_empty() || clean.eq_ignore_ascii_case("local") {
             return Ok(false);
         }
-        let conn = self.lock_conn()?;
-        let revoked: Option<i64> = conn
-            .query_row(
-                "SELECT is_revoked FROM mesh_node_certs WHERE node_id = ?1",
-                params![clean],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(revoked == Some(1))
+        self.pool.read(|conn| {
+            let revoked: Option<i64> = conn
+                .prepare_cached("SELECT is_revoked FROM mesh_node_certs WHERE node_id = ?1")?
+                .query_row(params![clean], |r| r.get(0))
+                .optional()?;
+            Ok(revoked == Some(1))
+        })
     }
 
     pub fn is_thread_firewall_tainted(&self, thread_id: &str) -> Result<bool> {
@@ -1548,25 +2025,224 @@ impl Store {
         if clean.is_empty() {
             return Ok(false);
         }
-        let conn = self.lock_conn()?;
-        let tainted: Option<i64> = conn
-            .query_row(
+        self.pool.read(|conn| {
+            let tainted: Option<i64> = conn
+                .prepare_cached(
+                    r#"
+                    SELECT CASE
+                        WHEN COALESCE(t.firewall_tainted, 0) != 0
+                          OR COALESCE(t.active_turn_firewall_tainted, 0) != 0
+                          OR COALESCE(bt.firewall_tainted, 0) != 0
+                        THEN 1 ELSE 0
+                    END
+                    FROM threads t
+                    LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
+                    WHERE t.id = ?1
+                    "#,
+                )?
+                .query_row(params![clean], |r| r.get(0))
+                .optional()?;
+            Ok(tainted == Some(1))
+        })
+    }
+
+    /// Single-query batch projection of thread firewall ownership and taint flags for O(1) snapshot construction.
+    /// Returns `(id, slug, repo, worktree_path, delegated_agent_handle, tainted)`.
+    pub fn list_thread_firewall_rows(
+        &self,
+    ) -> Result<Vec<(String, String, String, Option<String>, Option<String>, bool)>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
-                SELECT CASE
-                    WHEN COALESCE(t.firewall_tainted, 0) != 0
-                      OR COALESCE(t.active_turn_firewall_tainted, 0) != 0
-                      OR COALESCE(bt.firewall_tainted, 0) != 0
-                    THEN 1 ELSE 0
-                END
+                SELECT t.id, t.slug, t.repo, t.worktree_path, t.delegated_agent_handle,
+                    CASE
+                        WHEN COALESCE(t.firewall_tainted, 0) != 0
+                          OR COALESCE(t.active_turn_firewall_tainted, 0) != 0
+                          OR COALESCE(bt.firewall_tainted, 0) != 0
+                        THEN 1 ELSE 0
+                    END
                 FROM threads t
                 LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
-                WHERE t.id = ?1
                 "#,
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Single-query batch projection of bot todo firewall ownership
+    /// (`id, seq, bot_id, bot_handle, thread_id, repo_id, firewall_tainted`).
+    pub fn list_bot_todo_firewall_rows(
+        &self,
+    ) -> Result<Vec<(String, i64, String, String, String, Option<String>, bool)>> {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, seq, bot_id, bot_handle, thread_id, repo_id, COALESCE(firewall_tainted, 0) FROM bot_todos",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, i64>(6)? != 0,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Single-query batch projection of shared bots including `description` and `config_json`
+    /// so firewall classification accurately parses UI-created `boundRepos` bindings.
+    pub fn list_shared_bot_firewall_rows(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>, String, String, Option<String>)>> {
+        self.pool.read(|conn| {
+            let query_with_cfg = conn.prepare(
+                "SELECT id, handle, thread_id, scope_summary, description, config_json FROM shared_bots",
+            );
+            match query_with_cfg {
+                Ok(mut stmt) => {
+                    let rows = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                        ))
+                    })?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        out.push(row?);
+                    }
+                    Ok(out)
+                }
+                Err(_) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT id, handle, thread_id, scope_summary, description FROM shared_bots",
+                    )?;
+                    let rows = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            None,
+                        ))
+                    })?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        out.push(row?);
+                    }
+                    Ok(out)
+                }
+            }
+        })
+    }
+
+    pub fn get_memory(&self, memory_id: &str) -> Result<Option<AgentMemoryItem>> {
+        let clean = memory_id.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.pool.read(|conn| Self::get_memory_conn(conn, clean))
+    }
+
+    pub fn lookup_structured_question_thread_id(
+        &self,
+        question_set_id: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let clean = question_set_id.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.pool.read(|conn| {
+            match conn.query_row(
+                "SELECT thread_id, todo_id FROM structured_question_sets WHERE id = ?1",
                 params![clean],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(tainted == Some(1))
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            ) {
+                Ok(row) => Ok(Some(row)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                    if msg.contains("no such table") =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e.into()),
+            }
+        })
+    }
+
+    pub fn lookup_document_annotation_thread_id(
+        &self,
+        annotation_id: &str,
+    ) -> Result<Option<String>> {
+        let clean = annotation_id.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.pool.read(|conn| {
+            match conn.query_row(
+                "SELECT thread_id FROM document_annotations WHERE id = ?1",
+                params![clean],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(tid) => Ok(Some(tid)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                    if msg.contains("no such table") =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e.into()),
+            }
+        })
+    }
+
+    pub fn lookup_ai_review_finding_thread_id(&self, finding_id: &str) -> Result<Option<String>> {
+        let clean = finding_id.trim();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        self.pool.read(|conn| {
+            match conn.query_row(
+                "SELECT thread_id FROM ai_review_findings WHERE id = ?1",
+                params![clean],
+                |r| r.get::<_, String>(0),
+            ) {
+                Ok(tid) => Ok(Some(tid)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+                    if msg.contains("no such table") =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e.into()),
+            }
+        })
     }
 
     pub fn set_thread_firewall_tainted(&self, thread_id: &str, tainted: bool) -> Result<()> {
@@ -1575,6 +2251,7 @@ impl Store {
             "UPDATE threads SET firewall_tainted = ?1 WHERE id = ?2",
             params![bool_to_int(tainted), thread_id],
         )?;
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -1588,6 +2265,7 @@ impl Store {
             "UPDATE threads SET active_turn_firewall_tainted = ?1 WHERE id = ?2",
             params![bool_to_int(tainted), thread_id],
         )?;
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -1597,6 +2275,7 @@ impl Store {
             "UPDATE bot_todos SET firewall_tainted = 1 WHERE id = ?1 AND firewall_tainted = 0",
             params![todo_id],
         )?;
+        self.bump_firewall_epoch();
         Ok(())
     }
 
@@ -1630,6 +2309,7 @@ impl Store {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let unresolved_decisions = count_unresolved_decisions(&thread.stream);
         tx.execute(
             r#"
             INSERT OR REPLACE INTO threads (
@@ -1640,7 +2320,8 @@ impl Store {
                 stream_json, acp_session_id, acp_engine,
                 parent_thread_id, thread_source, delegated_role, delegated_status,
                 delegated_engine, delegated_model, delegated_effort, pending_question_json,
-                delegated_agent_handle, title_source, linked_todo_id, sort_order, created_at, updated_at
+                delegated_agent_handle, title_source, linked_todo_id, sort_order, created_at, updated_at,
+                unresolved_decision_count
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -1649,7 +2330,8 @@ impl Store {
                 ?23, ?24, ?25,
                 ?26, ?27, ?28, ?29,
                 ?30, ?31, ?32, ?33,
-                ?34, ?35, ?36, ?37, ?38, ?39
+                ?34, ?35, ?36, ?37, ?38, ?39,
+                ?40
             )
             "#,
             params![
@@ -1692,6 +2374,7 @@ impl Store {
                 sort_order,
                 now,
                 now,
+                unresolved_decisions,
             ],
         )?;
         Ok(())
@@ -1708,6 +2391,7 @@ impl Store {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let unresolved_decisions = count_unresolved_decisions(&thread.stream);
         conn.execute(
             r#"
             INSERT INTO threads (
@@ -1718,7 +2402,8 @@ impl Store {
                 stream_json, acp_session_id, acp_engine,
                 parent_thread_id, thread_source, delegated_role, delegated_status,
                 delegated_engine, delegated_model, delegated_effort, pending_question_json,
-                delegated_agent_handle, title_source, linked_todo_id, sort_order, created_at, updated_at
+                delegated_agent_handle, title_source, linked_todo_id, sort_order, created_at, updated_at,
+                unresolved_decision_count
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
@@ -1727,7 +2412,8 @@ impl Store {
                 ?23, ?24, ?25,
                 ?26, ?27, ?28, ?29,
                 ?30, ?31, ?32, ?33,
-                ?34, ?35, ?36, ?37, ?38, ?39
+                ?34, ?35, ?36, ?37, ?38, ?39,
+                ?40
             )
             ON CONFLICT(id) DO UPDATE SET
                 slug = CASE
@@ -1777,7 +2463,8 @@ impl Store {
                 pending_question_json = excluded.pending_question_json,
                 delegated_agent_handle = excluded.delegated_agent_handle,
                 linked_todo_id = COALESCE(excluded.linked_todo_id, threads.linked_todo_id),
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                unresolved_decision_count = excluded.unresolved_decision_count
             "#,
             params![
                 thread.id,
@@ -1819,6 +2506,7 @@ impl Store {
                 sort_order,
                 now,
                 now,
+                unresolved_decisions,
             ],
         )?;
         Ok(())
@@ -1845,7 +2533,7 @@ impl Store {
     }
 
     fn get_thread_conn(conn: &Connection, thread_id: &str) -> Result<Option<ProjectRun>> {
-        conn.query_row(
+        conn.prepare_cached(
             r#"
             SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
                    t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
@@ -1859,15 +2547,14 @@ impl Store {
             LEFT JOIN bot_todos bt ON t.linked_todo_id = bt.id
             WHERE t.id = ?1
             "#,
-            params![thread_id],
-            row_to_project_run,
-        )
+        )?
+        .query_row(params![thread_id], row_to_project_run)
         .optional()
         .map_err(Into::into)
     }
 
     fn list_child_threads_conn(conn: &Connection, parent_thread_id: &str) -> Result<Vec<ProjectRun>> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT t.id, t.slug, t.repo, t.project_state, t.ambient, t.selected_worker_id, t.active_file_idx,
                    t.pr_number, t.pr_url, t.worktree_path, t.branch_name, t.tests_label, t.tests_log,
@@ -1957,7 +2644,7 @@ impl Store {
         conn: &Connection,
         agent_id: &str,
     ) -> Result<Vec<AgentMemoryItem>> {
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             r#"
             SELECT id, agent_id, tier, scope, text, tags_json, source_repo, target_repo,
                    enabled, created_at, updated_at
@@ -2228,45 +2915,15 @@ impl Store {
     /* ── Multi-Device Trust Store (`paired_devices` & `remote_hosts`) ── */
 
     pub fn list_paired_devices(&self) -> Result<Vec<PairedDevice>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT endpoint_id, device_name, platform, scopes_json, paired_at, last_seen_at, revoked_at
-            FROM paired_devices
-            ORDER BY paired_at DESC
-            "#,
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let scopes_json: String = row.get(3)?;
-            let scopes: Vec<DeviceScope> =
-                serde_json::from_str(&scopes_json).unwrap_or_else(|_| DeviceScope::default_client_scopes());
-            Ok(PairedDevice {
-                endpoint_id: row.get(0)?,
-                device_name: row.get(1)?,
-                platform: row.get(2)?,
-                scopes,
-                paired_at: row.get(4)?,
-                last_seen_at: row.get(5)?,
-                revoked_at: row.get(6)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
-    }
-
-    pub fn get_paired_device(&self, endpoint_id: &str) -> Result<Option<PairedDevice>> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            r#"
-            SELECT endpoint_id, device_name, platform, scopes_json, paired_at, last_seen_at, revoked_at
-            FROM paired_devices
-            WHERE endpoint_id = ?1
-            "#,
-            params![endpoint_id],
-            |row| {
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT endpoint_id, device_name, platform, scopes_json, paired_at, last_seen_at, revoked_at
+                FROM paired_devices
+                ORDER BY paired_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], |row| {
                 let scopes_json: String = row.get(3)?;
                 let scopes: Vec<DeviceScope> = serde_json::from_str(&scopes_json)
                     .unwrap_or_else(|_| DeviceScope::default_client_scopes());
@@ -2279,10 +2936,41 @@ impl Store {
                     last_seen_at: row.get(5)?,
                     revoked_at: row.get(6)?,
                 })
-            },
-        )
-        .optional()
-        .map_err(Into::into)
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn get_paired_device(&self, endpoint_id: &str) -> Result<Option<PairedDevice>> {
+        self.pool.read(|conn| {
+            conn.prepare_cached(
+                r#"
+                SELECT endpoint_id, device_name, platform, scopes_json, paired_at, last_seen_at, revoked_at
+                FROM paired_devices
+                WHERE endpoint_id = ?1
+                "#,
+            )?
+            .query_row(params![endpoint_id], |row| {
+                let scopes_json: String = row.get(3)?;
+                let scopes: Vec<DeviceScope> = serde_json::from_str(&scopes_json)
+                    .unwrap_or_else(|_| DeviceScope::default_client_scopes());
+                Ok(PairedDevice {
+                    endpoint_id: row.get(0)?,
+                    device_name: row.get(1)?,
+                    platform: row.get(2)?,
+                    scopes,
+                    paired_at: row.get(4)?,
+                    last_seen_at: row.get(5)?,
+                    revoked_at: row.get(6)?,
+                })
+            })
+            .optional()
+            .map_err(Into::into)
+        })
     }
 
     pub fn upsert_paired_device(
@@ -2350,34 +3038,35 @@ impl Store {
     }
 
     pub fn list_remote_hosts(&self) -> Result<Vec<RemoteHostRecord>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT endpoint_id, host_name, endpoint_addr_json, scopes_json, always_on, last_seq, paired_at, last_connected_at
-            FROM remote_hosts
-            ORDER BY paired_at DESC
-            "#,
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let scopes_json: String = row.get(3)?;
-            let scopes: Vec<DeviceScope> =
-                serde_json::from_str(&scopes_json).unwrap_or_else(|_| DeviceScope::default_client_scopes());
-            Ok(RemoteHostRecord {
-                endpoint_id: row.get(0)?,
-                host_name: row.get(1)?,
-                endpoint_addr_json: row.get(2)?,
-                scopes,
-                always_on: row.get::<_, i64>(4)? != 0,
-                last_seq: row.get::<_, i64>(5)?.max(0) as u64,
-                paired_at: row.get(6)?,
-                last_connected_at: row.get(7)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT endpoint_id, host_name, endpoint_addr_json, scopes_json, always_on, last_seq, paired_at, last_connected_at
+                FROM remote_hosts
+                ORDER BY paired_at DESC
+                "#,
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let scopes_json: String = row.get(3)?;
+                let scopes: Vec<DeviceScope> = serde_json::from_str(&scopes_json)
+                    .unwrap_or_else(|_| DeviceScope::default_client_scopes());
+                Ok(RemoteHostRecord {
+                    endpoint_id: row.get(0)?,
+                    host_name: row.get(1)?,
+                    endpoint_addr_json: row.get(2)?,
+                    scopes,
+                    always_on: row.get::<_, i64>(4)? != 0,
+                    last_seq: row.get::<_, i64>(5)?.max(0) as u64,
+                    paired_at: row.get(6)?,
+                    last_connected_at: row.get(7)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn upsert_remote_host(&self, host: &RemoteHostRecord) -> Result<()> {
@@ -2432,7 +3121,6 @@ impl Store {
 
 impl StoreApi for Store {
     fn get_settings(&self) -> Result<AppSettings> {
-        let conn = self.lock_conn()?;
         let row: Option<(
             String,
             String,
@@ -2449,8 +3137,8 @@ impl StoreApi for Store {
             i64,
             Option<String>,
             i64,
-        )> = conn
-            .query_row(
+        )> = self.pool.read(|conn| {
+            conn.prepare_cached(
                 r#"
                 SELECT theme, default_editor, auto_internal_align, permission_mode, default_engine,
                        acp_overrides_json, custom_acp_agents_json,
@@ -2460,28 +3148,29 @@ impl StoreApi for Store {
                 FROM settings
                 WHERE id = 1
                 "#,
-                [],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get(9)?,
-                        r.get(10)?,
-                        r.get(11)?,
-                        r.get(12)?,
-                        r.get(13)?,
-                        r.get(14)?,
-                    ))
-                },
-            )
-            .optional()?;
+            )?
+            .query_row([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                ))
+            })
+            .optional()
+            .map_err(Into::into)
+        })?;
 
         let mut settings = match row {
             Some((
@@ -2551,25 +3240,25 @@ impl StoreApi for Store {
     }
 
     fn list_repos(&self) -> Result<Vec<RepoWorkspace>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, short, name, path, accent, default_branch, firewall, created_at
-            FROM repos
-            ORDER BY sort_order ASC, created_at ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_repo)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                r#"
+                SELECT id, short, name, path, accent, default_branch, firewall, created_at
+                FROM repos
+                ORDER BY sort_order ASC, created_at ASC
+                "#,
+            )?;
+            let rows = stmt.query_map([], row_to_repo)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })
     }
 
     fn get_thread(&self, thread_id: &str) -> Result<Option<ProjectRun>> {
-        let conn = self.lock_conn()?;
-        Self::get_thread_conn(&conn, thread_id)
+        self.pool.read(|conn| Self::get_thread_conn(conn, thread_id))
     }
 
     fn list_threads(&self) -> Result<Vec<ProjectRun>> {
@@ -2577,15 +3266,34 @@ impl StoreApi for Store {
     }
 
     fn list_child_threads(&self, parent_thread_id: &str) -> Result<Vec<ProjectRun>> {
-        let conn = self.lock_conn()?;
-        Self::list_child_threads_conn(&conn, parent_thread_id)
+        self.pool
+            .read(|conn| Self::list_child_threads_conn(conn, parent_thread_id))
     }
 
     fn save_thread(&self, thread: &ProjectRun) -> Result<()> {
-        let conn = self.lock_conn()?;
-        Self::save_thread_conn(&conn, thread)?;
-        let _ = messages::sync_thread_messages_snapshot_conn(&conn, &thread.id, &thread.stream);
+        tracing::warn!(
+            thread_id = %thread.id,
+            "deprecated full-row save_thread invoked; prefer patch_thread_ui_meta for UI metadata updates"
+        );
+        self.pool.write_tx(|tx| {
+            Self::save_thread_conn(tx, thread)?;
+            let _ = messages::sync_thread_messages_snapshot_conn(tx, &thread.id, &thread.stream);
+            Ok(())
+        })?;
+        self.bump_firewall_epoch();
         Ok(())
+    }
+
+    fn patch_thread_ui_meta(
+        &self,
+        thread_id: &str,
+        patch: &ThreadUiMetaPatch,
+    ) -> Result<bool> {
+        Store::patch_thread_ui_meta(self, thread_id, patch)
+    }
+
+    fn list_unresolved_decision_thread_ids(&self) -> Result<HashSet<String>> {
+        Store::list_unresolved_decision_thread_ids(self)
     }
 
     fn update_thread_title_if_eligible(
@@ -2630,49 +3338,51 @@ impl StoreApi for Store {
     }
 
     fn append_stream_item(&self, thread_id: &str, item: StreamItem) -> Result<()> {
-        let conn = self.lock_conn()?;
-        let mut thread = Self::ensure_thread_conn(&conn, thread_id)?;
-        // Append O(1) into normalized `thread_messages` BEFORE updating `threads.stream_json`
-        // so one-time legacy backfill never duplicates the newly appended item.
-        if let Err(err) = messages::append_thread_message_conn(&conn, thread_id, &item) {
-            tracing::warn!(
-                thread_id = %thread_id,
-                "best-effort normalized thread_messages append failed: {err}"
+        self.pool.write_tx(|tx| {
+            let mut thread = Self::ensure_thread_conn(tx, thread_id)?;
+            // Append O(1) into normalized `thread_messages` BEFORE updating `threads.stream_json`
+            // so one-time legacy backfill never duplicates the newly appended item.
+            if let Err(err) = messages::append_thread_message_conn(tx, thread_id, &item) {
+                tracing::warn!(
+                    thread_id = %thread_id,
+                    "best-effort normalized thread_messages append failed: {err}"
+                );
+            }
+            // Automatically clear any transient `"live-progress"` checkpoint once a settled
+            // assistant/deliverable turn item lands so completed threads stay clean.
+            if matches!(
+                item,
+                StreamItem::Assistant { .. } | StreamItem::Deliverable { .. }
+            ) {
+                thread.stream.retain(|existing| {
+                    !matches!(
+                        existing,
+                        StreamItem::AutoSummary { id, .. } if id == "live-progress"
+                    )
+                });
+            }
+            let is_open_decision = matches!(
+                item,
+                StreamItem::ProductDecision { resolved: None, .. }
             );
-        }
-        // Automatically clear any transient `"live-progress"` checkpoint once a settled
-        // assistant/deliverable turn item lands so completed threads stay clean.
-        if matches!(
-            item,
-            StreamItem::Assistant { .. } | StreamItem::Deliverable { .. }
-        ) {
-            thread.stream.retain(|existing| {
-                !matches!(
-                    existing,
-                    StreamItem::AutoSummary { id, .. } if id == "live-progress"
-                )
-            });
-        }
-        let is_open_decision = matches!(
-            item,
-            StreamItem::ProductDecision { resolved: None, .. }
-        );
-        thread.stream.push(item);
+            thread.stream.push(item);
 
-        let stream_json = serde_json::to_string(&thread.stream)?;
-        let now = chrono::Utc::now().to_rfc3339();
-        if is_open_decision {
-            conn.execute(
-                "UPDATE threads SET stream_json = ?1, project_state = 'decision', ambient = 'amber', updated_at = ?2 WHERE id = ?3",
-                params![stream_json, now, thread_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE threads SET stream_json = ?1, updated_at = ?2 WHERE id = ?3",
-                params![stream_json, now, thread_id],
-            )?;
-        }
-        Ok(())
+            let unresolved_decisions = count_unresolved_decisions(&thread.stream);
+            let stream_json = serde_json::to_string(&thread.stream)?;
+            let now = chrono::Utc::now().to_rfc3339();
+            if is_open_decision {
+                tx.execute(
+                    "UPDATE threads SET stream_json = ?1, project_state = 'decision', ambient = 'amber', unresolved_decision_count = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![stream_json, unresolved_decisions, now, thread_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE threads SET stream_json = ?1, unresolved_decision_count = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![stream_json, unresolved_decisions, now, thread_id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn upsert_live_progress_stream_item(
@@ -2766,18 +3476,16 @@ impl StoreApi for Store {
     }
 
     fn list_swarm_board(&self, thread_id: &str) -> Result<Vec<SwarmBoardPost>> {
-        let conn = self.lock_conn()?;
-        let board_json: Option<String> = conn
-            .query_row(
-                "SELECT swarm_board_json FROM threads WHERE id = ?1",
-                params![thread_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match board_json {
-            Some(raw) => Ok(serde_json::from_str(&raw).unwrap_or_default()),
-            None => Ok(vec![]),
-        }
+        self.pool.read(|conn| {
+            let board_json: Option<String> = conn
+                .prepare_cached("SELECT swarm_board_json FROM threads WHERE id = ?1")?
+                .query_row(params![thread_id], |row| row.get(0))
+                .optional()?;
+            match board_json {
+                Some(raw) => Ok(parse_json_vec_fast(&raw)),
+                None => Ok(vec![]),
+            }
+        })
     }
 
     fn upsert_worker(&self, thread_id: &str, worker: WorkerNode) -> Result<()> {
@@ -2811,48 +3519,50 @@ impl StoreApi for Store {
     }
 
     fn list_global_agents(&self) -> Result<Vec<GlobalAgent>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT id, handle, name, engine, role, instructions, auto_trigger,
-                   skills_json, global_memory_enabled, memory_scope, memory_projects_json
-            FROM global_agents
-            ORDER BY sort_order ASC, created_at ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], row_to_global_agent)?;
-        let mut agents = Vec::new();
-        for r in rows {
-            let mut agent = r?;
-            agent.memory_items = Self::load_memories_for_agent_conn(&conn, &agent.id)?;
-            agents.push(agent);
-        }
-        Ok(agents)
-    }
-
-    fn get_global_agent_by_handle(&self, handle: &str) -> Result<Option<GlobalAgent>> {
-        let normalized = files::normalize_handle(handle);
-        let conn = self.lock_conn()?;
-        let agent = conn
-            .query_row(
+        self.pool.read(|conn| {
+            let mut stmt = conn.prepare_cached(
                 r#"
                 SELECT id, handle, name, engine, role, instructions, auto_trigger,
                        skills_json, global_memory_enabled, memory_scope, memory_projects_json
                 FROM global_agents
-                WHERE LOWER(handle) = LOWER(?1) OR LOWER(id) = LOWER(?2)
-                LIMIT 1
+                ORDER BY sort_order ASC, created_at ASC
                 "#,
-                params![normalized, handle.trim()],
-                row_to_global_agent,
-            )
-            .optional()?;
-        match agent {
-            Some(mut a) => {
-                a.memory_items = Self::load_memories_for_agent_conn(&conn, &a.id)?;
-                Ok(Some(a))
+            )?;
+            let rows = stmt.query_map([], row_to_global_agent)?;
+            let mut agents = Vec::new();
+            for r in rows {
+                let mut agent = r?;
+                agent.memory_items = Self::load_memories_for_agent_conn(conn, &agent.id)?;
+                agents.push(agent);
             }
-            None => Ok(None),
-        }
+            Ok(agents)
+        })
+    }
+
+    fn get_global_agent_by_handle(&self, handle: &str) -> Result<Option<GlobalAgent>> {
+        let normalized = files::normalize_handle(handle);
+        let raw_trimmed = handle.trim();
+        self.pool.read(|conn| {
+            let agent = conn
+                .prepare_cached(
+                    r#"
+                    SELECT id, handle, name, engine, role, instructions, auto_trigger,
+                           skills_json, global_memory_enabled, memory_scope, memory_projects_json
+                    FROM global_agents
+                    WHERE LOWER(handle) = LOWER(?1) OR LOWER(id) = LOWER(?2)
+                    LIMIT 1
+                    "#,
+                )?
+                .query_row(params![normalized, raw_trimmed], row_to_global_agent)
+                .optional()?;
+            match agent {
+                Some(mut a) => {
+                    a.memory_items = Self::load_memories_for_agent_conn(conn, &a.id)?;
+                    Ok(Some(a))
+                }
+                None => Ok(None),
+            }
+        })
     }
 
     fn create_global_agent(&self, req: CreateGlobalAgentRequest) -> Result<GlobalAgent> {
@@ -2872,26 +3582,27 @@ impl StoreApi for Store {
     }
 
     fn query_memories(&self, req: &MemoryQueryRequest) -> Result<Vec<AgentMemoryItem>> {
-        let conn = self.lock_conn()?;
-        let raw_query = req
-            .query
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        self.pool.read(|conn| {
+            let raw_query = req
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
 
-        // Phase 1: High-precision search (FTS5 AND + LIKE all whitespace terms).
-        let strict = Self::execute_memory_query(&conn, req, raw_query, false)?;
-        if !strict.is_empty() || raw_query.is_none() {
-            return Ok(strict);
-        }
+            // Phase 1: High-precision search (FTS5 AND + LIKE all whitespace terms).
+            let strict = Self::execute_memory_query(conn, req, raw_query, false)?;
+            if !strict.is_empty() || raw_query.is_none() {
+                return Ok(strict);
+            }
 
-        // Phase 2: Natural-language prompt fallback (FTS5 BM25 OR across multi-token queries)
-        // so full sentences like "帮我检查一下tokio的RwLock并发锁" still recall relevant memories.
-        let tokens = extract_search_tokens(raw_query.unwrap_or_default());
-        if tokens.len() > 1 {
-            return Self::execute_memory_query(&conn, req, raw_query, true);
-        }
-        Ok(strict)
+            // Phase 2: Natural-language prompt fallback (FTS5 BM25 OR across multi-token queries)
+            // so full sentences like "帮我检查一下tokio的RwLock并发锁" still recall relevant memories.
+            let tokens = extract_search_tokens(raw_query.unwrap_or_default());
+            if tokens.len() > 1 {
+                return Self::execute_memory_query(conn, req, raw_query, true);
+            }
+            Ok(strict)
+        })
     }
 
     fn upsert_memory(&self, req: &MemoryUpsertRequest) -> Result<AgentMemoryItem> {
@@ -3202,6 +3913,176 @@ fn str_to_theme(s: &str) -> ThemeId {
     }
 }
 
+fn count_unresolved_decisions(stream: &[StreamItem]) -> i64 {
+    stream
+        .iter()
+        .filter(|item| matches!(item, StreamItem::ProductDecision { resolved: None, .. }))
+        .count() as i64
+}
+
+fn parse_json_vec_fast<T: serde::de::DeserializeOwned>(raw: &str) -> Vec<T> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<T>>(trimmed).unwrap_or_default()
+}
+
+fn parse_json_map_fast<V: serde::de::DeserializeOwned>(raw: &str) -> HashMap<String, V> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return HashMap::new();
+    }
+    serde_json::from_str::<HashMap<String, V>>(trimmed).unwrap_or_default()
+}
+
+/// Lightweight projection mapper for `list_threads()`:
+/// omits heavy `stream_json`, `files_json`, and `pty_logs_json` (lazily hydrated via
+/// `load_thread_stream`, `git_diff_summary`, and `pty_snapshot`) while preserving `artifacts` and
+/// `swarm_snapshots` with zero-alloc fast-path parsing for empty `"[]"`.
+fn row_to_project_run_lightweight(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRun> {
+    let swarm_board_json: String = row.get(14)?;
+    let swarm_snapshots_json: String = row.get(15)?;
+    let artifacts_json: String = row.get(16)?;
+    let workers_json: String = row.get(17)?;
+    let pty_mounted_json: String = row.get(18)?;
+    let notes_json: String = row.get(19)?;
+    let acp_session_id: Option<String> = row.get(20).unwrap_or(None);
+    let acp_engine_raw: Option<String> = row.get(21).unwrap_or(None);
+    let parent_thread_id: Option<String> = row.get(22).unwrap_or(None);
+    let thread_source: Option<String> = row.get(23).unwrap_or(None);
+    let delegated_role: Option<String> = row.get(24).unwrap_or(None);
+    let delegated_status: Option<String> = row.get(25).unwrap_or(None);
+    let delegated_engine_raw: Option<String> = row.get(26).unwrap_or(None);
+    let delegated_model: Option<String> = row.get(27).unwrap_or(None);
+    let delegated_effort: Option<String> = row.get(28).unwrap_or(None);
+    let pending_question_json: Option<String> = row.get(29).unwrap_or(None);
+    let delegated_agent_handle: Option<String> = row.get(30).unwrap_or(None);
+    let title_source: Option<String> = row.get(31).unwrap_or(None);
+    let linked_todo_id: Option<String> = row.get(32).unwrap_or(None);
+    let linked_todo_seq: Option<i64> = row.get(33).unwrap_or(None);
+    let pending_question = pending_question_json
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty() && raw.trim() != "null")
+        .and_then(|raw| serde_json::from_str::<crate::types::PendingDelegationQuestion>(raw).ok());
+
+    let active_file_idx_i64: i64 = row.get(6)?;
+
+    Ok(ProjectRun {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        title_source,
+        repo: row.get(2)?,
+        project_state: row.get(3)?,
+        ambient: row.get(4)?,
+        selected_worker_id: row.get(5)?,
+        active_file_idx: active_file_idx_i64.max(0) as usize,
+        pr_number: row.get(7)?,
+        pr_url: row.get(8)?,
+        worktree_path: row.get(9)?,
+        branch_name: row.get(10)?,
+        acp_session_id,
+        acp_engine: acp_engine_raw.as_deref().map(EngineId::from_str_lossy),
+        parent_thread_id,
+        thread_source,
+        delegated_role,
+        delegated_status,
+        delegated_engine: delegated_engine_raw
+            .as_deref()
+            .map(EngineId::from_str_lossy),
+        delegated_model,
+        delegated_effort,
+        delegated_agent_handle,
+        linked_todo_id,
+        linked_todo_seq,
+        pending_question,
+        tests_label: row.get(11)?,
+        tests_log: row.get(12)?,
+        swarm_goal: row.get(13)?,
+        swarm_board: parse_json_vec_fast(&swarm_board_json),
+        swarm_snapshots: parse_json_vec_fast(&swarm_snapshots_json),
+        artifacts: parse_json_vec_fast(&artifacts_json),
+        workers: parse_json_vec_fast(&workers_json),
+        pty_mounted: parse_json_map_fast(&pty_mounted_json),
+        pty_logs: HashMap::new(),
+        files: Vec::new(),
+        notes: parse_json_vec_fast(&notes_json),
+        stream: Vec::new(),
+    })
+}
+
+/// Ultra-light projection mapper for `list_thread_summaries()`:
+/// leaves all five heavy JSON columns (`stream`, `files`, `pty_logs`, `artifacts`, `swarm_snapshots`)
+/// empty without reading or deserializing them from SQLite.
+fn row_to_project_run_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRun> {
+    let swarm_board_json: String = row.get(14)?;
+    let workers_json: String = row.get(15)?;
+    let pty_mounted_json: String = row.get(16)?;
+    let notes_json: String = row.get(17)?;
+    let acp_session_id: Option<String> = row.get(18).unwrap_or(None);
+    let acp_engine_raw: Option<String> = row.get(19).unwrap_or(None);
+    let parent_thread_id: Option<String> = row.get(20).unwrap_or(None);
+    let thread_source: Option<String> = row.get(21).unwrap_or(None);
+    let delegated_role: Option<String> = row.get(22).unwrap_or(None);
+    let delegated_status: Option<String> = row.get(23).unwrap_or(None);
+    let delegated_engine_raw: Option<String> = row.get(24).unwrap_or(None);
+    let delegated_model: Option<String> = row.get(25).unwrap_or(None);
+    let delegated_effort: Option<String> = row.get(26).unwrap_or(None);
+    let pending_question_json: Option<String> = row.get(27).unwrap_or(None);
+    let delegated_agent_handle: Option<String> = row.get(28).unwrap_or(None);
+    let title_source: Option<String> = row.get(29).unwrap_or(None);
+    let linked_todo_id: Option<String> = row.get(30).unwrap_or(None);
+    let linked_todo_seq: Option<i64> = row.get(31).unwrap_or(None);
+    let pending_question = pending_question_json
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty() && raw.trim() != "null")
+        .and_then(|raw| serde_json::from_str::<crate::types::PendingDelegationQuestion>(raw).ok());
+
+    let active_file_idx_i64: i64 = row.get(6)?;
+
+    Ok(ProjectRun {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        title_source,
+        repo: row.get(2)?,
+        project_state: row.get(3)?,
+        ambient: row.get(4)?,
+        selected_worker_id: row.get(5)?,
+        active_file_idx: active_file_idx_i64.max(0) as usize,
+        pr_number: row.get(7)?,
+        pr_url: row.get(8)?,
+        worktree_path: row.get(9)?,
+        branch_name: row.get(10)?,
+        acp_session_id,
+        acp_engine: acp_engine_raw.as_deref().map(EngineId::from_str_lossy),
+        parent_thread_id,
+        thread_source,
+        delegated_role,
+        delegated_status,
+        delegated_engine: delegated_engine_raw
+            .as_deref()
+            .map(EngineId::from_str_lossy),
+        delegated_model,
+        delegated_effort,
+        delegated_agent_handle,
+        linked_todo_id,
+        linked_todo_seq,
+        pending_question,
+        tests_label: row.get(11)?,
+        tests_log: row.get(12)?,
+        swarm_goal: row.get(13)?,
+        swarm_board: parse_json_vec_fast(&swarm_board_json),
+        swarm_snapshots: Vec::new(),
+        artifacts: Vec::new(),
+        workers: parse_json_vec_fast(&workers_json),
+        pty_mounted: parse_json_map_fast(&pty_mounted_json),
+        pty_logs: HashMap::new(),
+        files: Vec::new(),
+        notes: parse_json_vec_fast(&notes_json),
+        stream: Vec::new(),
+    })
+}
+
 fn row_to_project_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRun> {
     let swarm_board_json: String = row.get(14)?;
     let swarm_snapshots_json: String = row.get(15)?;
@@ -3509,6 +4390,8 @@ fn detect_git_branch(path: &Path) -> Option<String> {
         .arg("-C")
         .arg(path)
         .args(["symbolic-ref", "--short", "HEAD"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()?;
     if out.status.success() {
@@ -5027,6 +5910,696 @@ skills = []
             !exts.iter().any(|e| e.id == "browser-stage"),
             "legacy browser-stage extension must be pruned on startup migration"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_patch_thread_ui_meta_tri_state_and_preserves_stream_json() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = Store::open_in_dir(tmp.path().join(".keel"))?;
+
+        let mut thread = store.create_thread(CreateThreadRequest {
+            id: Some("t-patch-1".into()),
+            slug: "initial-title".into(),
+            repo: "global".into(),
+            ..Default::default()
+        })?;
+        thread.selected_worker_id = "W-1".into();
+        thread.active_file_idx = 1;
+        thread.ambient = "amber".into();
+        thread.pr_number = Some(42);
+        thread.pr_url = Some("https://example.com/org/repo/pull/42".into());
+        thread.tests_label = "3 passed".into();
+        thread.branch_name = Some("feat/old".into());
+        thread.worktree_path = Some("/tmp/wt-old".into());
+        thread.acp_session_id = Some("sess-old".into());
+        thread.acp_engine = Some(EngineId::Claude);
+        thread.files = vec![DiffFile {
+            path: "src/lib.rs".into(),
+            short: "lib.rs".into(),
+            summary: "+1/-0".into(),
+            worker_id: "W-1".into(),
+            add: 1,
+            del: 0,
+            lines: vec![],
+        }];
+        thread.stream = vec![StreamItem::User {
+            id: "u-init".into(),
+            time: "10:00".into(),
+            text: "preserve me".into(),
+            mention: None,
+            attachments: vec![],
+        }];
+        store.save_thread(&thread)?;
+
+        // 1. Partial patch with omitted fields must only update supplied columns and never touch stream/files.
+        let partial: ThreadUiMetaPatch = serde_json::from_value(serde_json::json!({
+            "activeFileIdx": 3,
+            "testsLabel": "12 passed",
+            "branchName": "feat/new"
+        }))?;
+        assert!(partial.selected_worker_id.is_none());
+        assert!(partial.pr_number.is_none());
+        assert!(partial.pr_url.is_none());
+        assert!(store.patch_thread_ui_meta("t-patch-1", &partial)?);
+
+        // Concurrent backend stream append must remain untouched across UI meta patches.
+        store.append_stream_item(
+            "t-patch-1",
+            StreamItem::Assistant {
+                id: "a-concurrent".into(),
+                engine: EngineId::Claude,
+                author: None,
+                badge: None,
+                time: "10:01".into(),
+                text: "agent output must never be clobbered".into(),
+                thought: None,
+                thought_sec: None,
+                tool_calls: None,
+                artifact_id: None,
+                artifact_ids: None,
+                memory_refs: None,
+                memory_write: None,
+                metrics: None,
+            },
+        )?;
+
+        let after_partial = store.get_thread("t-patch-1")?.expect("thread exists");
+        assert_eq!(after_partial.active_file_idx, 3);
+        assert_eq!(after_partial.tests_label, "12 passed");
+        assert_eq!(after_partial.branch_name.as_deref(), Some("feat/new"));
+        // Omitted fields preserved:
+        assert_eq!(after_partial.selected_worker_id, "W-1");
+        assert_eq!(after_partial.ambient, "amber");
+        assert_eq!(after_partial.pr_number, Some(42));
+        assert_eq!(
+            after_partial.pr_url.as_deref(),
+            Some("https://example.com/org/repo/pull/42")
+        );
+        assert_eq!(after_partial.files.len(), 1);
+        assert_eq!(after_partial.stream.len(), 2);
+
+        // 2. Explicit JSON `null` clears nullable columns to NULL and resets NOT NULL columns cleanly.
+        let clear_patch: ThreadUiMetaPatch = serde_json::from_value(serde_json::json!({
+            "selectedWorkerId": null,
+            "ambient": null,
+            "prNumber": null,
+            "prUrl": null,
+            "testsLabel": null,
+            "worktreePath": null,
+            "acpSessionId": null,
+            "acpEngine": null,
+            "slug": "User Renamed",
+            "titleSource": "user"
+        }))?;
+        assert_eq!(clear_patch.pr_number, Some(None));
+        assert_eq!(clear_patch.pr_url, Some(None));
+        assert_eq!(clear_patch.selected_worker_id, Some(None));
+        assert!(store.patch_thread_ui_meta("t-patch-1", &clear_patch)?);
+
+        // 3. Auto-seed, omitted titleSource, null titleSource, and ai_summary patches must NOT
+        //    overwrite a user-renamed title (matching `insert_thread_conn` precedence).
+        for bad_patch in [
+            serde_json::json!({ "slug": "Auto Seed Should Be Ignored", "titleSource": "auto_seed" }),
+            serde_json::json!({ "slug": "Omitted Source Should Be Ignored" }),
+            serde_json::json!({ "slug": "Null Source Should Be Ignored", "titleSource": null }),
+            serde_json::json!({ "slug": "AI Summary Should Be Ignored", "titleSource": "ai_summary" }),
+        ] {
+            let parsed: ThreadUiMetaPatch = serde_json::from_value(bad_patch)?;
+            let _ = store.patch_thread_ui_meta("t-patch-1", &parsed)?;
+        }
+
+        // Backend-owned fields (`projectState`, `delegatedStatus`, `stream`) sent by older/rogue
+        // callers are ignored by `ThreadUiMetaPatch` and never clobber backend state.
+        let ignored_backend_fields: ThreadUiMetaPatch = serde_json::from_value(serde_json::json!({
+            "projectState": "ready",
+            "delegatedStatus": "done",
+            "stream": [],
+            "activeFileIdx": 5
+        }))?;
+        assert!(store.patch_thread_ui_meta("t-patch-1", &ignored_backend_fields)?);
+
+        let final_thread = store.get_thread("t-patch-1")?.expect("thread exists");
+        assert_eq!(final_thread.active_file_idx, 5);
+        assert_eq!(final_thread.selected_worker_id, "");
+        assert_eq!(final_thread.ambient, "emerald");
+        assert_eq!(final_thread.pr_number, None);
+        assert_eq!(final_thread.pr_url, None);
+        assert_eq!(final_thread.tests_label, "—");
+        assert_eq!(final_thread.worktree_path, None);
+        assert_eq!(final_thread.acp_session_id, None);
+        assert_eq!(final_thread.acp_engine, None);
+        assert_eq!(final_thread.slug, "User Renamed");
+        assert_eq!(final_thread.title_source.as_deref(), Some("user"));
+        assert_eq!(final_thread.project_state, "chat");
+        // Backend truth columns still 100% intact!
+        assert_eq!(final_thread.files.len(), 1);
+        assert_eq!(final_thread.stream.len(), 2);
+        assert_eq!(store.count_thread_messages("t-patch-1")?, 2);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_single_conn_fallback_mode_and_env_helper() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel-single");
+        let store = Store::open_in_dir_with_options(data_dir, true, None)?;
+        assert!(store.is_single_conn_mode());
+        assert_eq!(store.reader_pool_size(), 0);
+
+        let created = store.create_thread(CreateThreadRequest {
+            id: Some("t-single-1".into()),
+            slug: "single-conn-check".into(),
+            repo: "global".into(),
+            ..Default::default()
+        })?;
+        store.append_stream_item(
+            &created.id,
+            StreamItem::User {
+                id: "u-s1".into(),
+                time: "09:00".into(),
+                text: "single conn works".into(),
+                mention: None,
+                attachments: vec![],
+            },
+        )?;
+
+        let listed = store.list_threads()?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "t-single-1");
+        assert!(listed[0].stream.is_empty());
+
+        let page = store.load_thread_stream("t-single-1", 20, None)?;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(store.count_thread_messages("t-single-1")?, 1);
+
+        let full = store.get_thread("t-single-1")?.expect("full thread exists");
+        assert_eq!(full.stream.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_ac02_list_threads_1000_threads_50000_messages_projection_and_payload_reduction(
+    ) -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = Store::open_in_dir(tmp.path().join(".keel-ac02"))?;
+        assert!(!store.is_single_conn_mode());
+        assert!((4..=8).contains(&store.reader_pool_size()));
+
+        // Build a 1,000-thread / 50,000-message fixture (50 messages per thread + heavy files/logs/artifacts).
+        let sample_stream: Vec<StreamItem> = (0..50)
+            .map(|m| {
+                if m % 2 == 0 {
+                    StreamItem::User {
+                        id: format!("u-{m}"),
+                        time: "12:00".into(),
+                        text: format!(
+                            "User prompt #{m}: benchmark payload with realistic context text to measure projection savings."
+                        ),
+                        mention: None,
+                        attachments: vec![],
+                    }
+                } else {
+                    StreamItem::Assistant {
+                        id: format!("a-{m}"),
+                        engine: EngineId::Claude,
+                        author: None,
+                        badge: None,
+                        time: "12:01".into(),
+                        text: format!(
+                            "Assistant reply #{m}: detailed explanation of SQLite WAL reader concurrency, query_only pragmas, and column projection overhead across threads."
+                        ),
+                        thought: Some("analyzing query plan and overflow pages".into()),
+                        thought_sec: Some(2),
+                        tool_calls: None,
+                        artifact_id: None,
+                        artifact_ids: None,
+                        memory_refs: None,
+                        memory_write: None,
+                        metrics: None,
+                    }
+                }
+            })
+            .collect();
+        let stream_json = serde_json::to_string(&sample_stream)?;
+        let files_json = serde_json::to_string(&vec![DiffFile {
+            path: "src-tauri/src/store/pool.rs".into(),
+            short: "pool.rs".into(),
+            summary: "+200/-10".into(),
+            worker_id: "W-1".into(),
+            add: 200,
+            del: 10,
+            lines: vec![],
+        }])?;
+        let mut pty_map = HashMap::new();
+        pty_map.insert(
+            "pty-1".to_string(),
+            vec!["running cargo test --release ...".to_string(); 20],
+        );
+        let pty_logs_json = serde_json::to_string(&pty_map)?;
+        let artifacts_json = serde_json::to_string(&vec![LivingArtifact {
+            id: "art-1".into(),
+            title: "Architecture Spec".into(),
+            kind: "doc".into(),
+            badge: "MD".into(),
+            version: "v1".into(),
+            source: "# Spec\n".repeat(40),
+        }])?;
+        let snapshots_json = serde_json::to_string(&vec![SwarmSnapshot {
+            id: "snap-1".into(),
+            label: "diff".into(),
+            time: "12:00".into(),
+            worker: "W-1".into(),
+            caption: "snapshot caption".into(),
+            kind: "diff".into(),
+        }])?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let msg_payloads: Vec<String> = sample_stream
+            .iter()
+            .map(|item| serde_json::to_string(item))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        store.pool.write_tx(|tx| {
+            let mut thread_stmt = tx.prepare(
+                r#"
+                INSERT INTO threads (
+                    id, slug, repo, project_state, ambient, selected_worker_id, active_file_idx,
+                    pr_number, pr_url, worktree_path, branch_name, tests_label, tests_log,
+                    swarm_goal, swarm_board_json, swarm_snapshots_json, artifacts_json,
+                    workers_json, pty_mounted_json, pty_logs_json, files_json, notes_json,
+                    stream_json, sort_order, created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, 'keel', 'ready', 'emerald', 'W-1', 0,
+                    ?3, NULL, NULL, 'main', 'passed', 'ok',
+                    NULL, '[]', ?4, ?5,
+                    '[]', '{}', ?6, ?7, '[]',
+                    ?8, ?9, ?10, ?10
+                )
+                "#,
+            )?;
+            let mut msg_stmt = tx.prepare(
+                r#"
+                INSERT INTO thread_messages (id, thread_id, seq, payload_json, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                "#,
+            )?;
+            let mut meta_stmt = tx.prepare(
+                r#"
+                INSERT INTO thread_messages_meta (thread_id, backfilled_from_legacy, last_seq)
+                VALUES (?1, 1, 50)
+                "#,
+            )?;
+
+            for t_idx in 0..1000i64 {
+                let tid = format!("t-bench-{t_idx:04}");
+                let slug = format!("Thread #{t_idx:04}");
+                let row_snapshots = if t_idx % 20 == 0 {
+                    snapshots_json.as_str()
+                } else {
+                    "[]"
+                };
+                let row_artifacts = if t_idx % 20 == 0 {
+                    artifacts_json.as_str()
+                } else {
+                    "[]"
+                };
+                thread_stmt.execute(params![
+                    tid,
+                    slug,
+                    t_idx,
+                    row_snapshots,
+                    row_artifacts,
+                    &pty_logs_json,
+                    &files_json,
+                    &stream_json,
+                    t_idx,
+                    &now,
+                ])?;
+                for (m_idx, payload) in msg_payloads.iter().enumerate() {
+                    let seq = (m_idx as i64) + 1;
+                    let mid = format!("{tid}#{seq}");
+                    msg_stmt.execute(params![mid, tid, seq, payload, &now])?;
+                }
+                meta_stmt.execute(params![tid])?;
+            }
+            Ok(())
+        })?;
+
+        // Warm statement cache once, then measure 3 consecutive `list_threads()` calls
+        // (taking the minimum to avoid noise when sibling stress tests saturate all CPU cores).
+        let _warm = store.list_threads()?;
+        let mut samples_ms = Vec::with_capacity(3);
+        let mut slim = Vec::new();
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            slim = store.list_threads()?;
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let list_elapsed_ms = samples_ms[0];
+        let list_median_ms = samples_ms[1];
+
+        assert_eq!(slim.len(), 1000);
+        for (idx, item) in slim.iter().enumerate() {
+            assert!(item.stream.is_empty());
+            assert!(item.files.is_empty());
+            assert!(item.pty_logs.is_empty());
+            // Persisted artifacts & swarm snapshots remain visible across restart in `list_threads()`
+            if idx % 20 == 0 {
+                assert_eq!(item.artifacts.len(), 1);
+                assert_eq!(item.swarm_snapshots.len(), 1);
+            } else {
+                assert!(item.artifacts.is_empty());
+                assert!(item.swarm_snapshots.is_empty());
+            }
+        }
+        assert_eq!(slim[0].slug, "Thread #0000");
+        assert_eq!(slim[0].pr_number, Some(0));
+
+        // `list_thread_summaries()` strips all 5 heavy columns including artifacts & swarm_snapshots.
+        let summaries = store.list_thread_summaries()?;
+        assert_eq!(summaries.len(), 1000);
+        assert!(summaries[0].artifacts.is_empty());
+        assert!(summaries[0].swarm_snapshots.is_empty());
+
+        let full = store.list_threads_full()?;
+        let slim_bytes = serde_json::to_vec(&slim)?.len();
+        let summaries_bytes = serde_json::to_vec(&summaries)?.len();
+        let full_bytes = serde_json::to_vec(&full)?.len();
+        let reduction_pct = (1.0 - (slim_bytes as f64 / full_bytes as f64)) * 100.0;
+        let summaries_reduction_pct =
+            (1.0 - (summaries_bytes as f64 / full_bytes as f64)) * 100.0;
+
+        eprintln!(
+            "[AC-0.2] 1000 threads / 50000 msgs: list_threads min={list_elapsed_ms:.2}ms median={list_median_ms:.2}ms, slim={slim_bytes}B ({reduction_pct:.2}% off), summaries={summaries_bytes}B ({summaries_reduction_pct:.2}% off), full={full_bytes}B"
+        );
+
+        assert!(
+            list_elapsed_ms < 25.0,
+            "list_threads min took {list_elapsed_ms:.2}ms (must be < 25ms)"
+        );
+        assert!(
+            reduction_pct >= 85.0,
+            "payload reduction was {reduction_pct:.2}% (must be >= 85%)"
+        );
+
+        // Verify single-thread full read & paginated stream hydration remain 100% intact.
+        let single = store.get_thread("t-bench-0000")?.expect("thread 0 exists");
+        assert_eq!(single.stream.len(), 50);
+        assert_eq!(single.files.len(), 1);
+        assert_eq!(single.pty_logs.len(), 1);
+        assert_eq!(single.artifacts.len(), 1);
+        assert_eq!(single.swarm_snapshots.len(), 1);
+
+        let page = store.load_thread_stream("t-bench-0000", 60, None)?;
+        assert_eq!(page.total_count, 50);
+        assert_eq!(page.items.len(), 50);
+        assert_eq!(store.count_thread_messages("t-bench-0000")?, 50);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_ac01_wal_concurrent_200wps_writer_and_16_readers_zero_busy() -> Result<()> {
+        use crate::types::{CreateBotTodoParams, ListBotTodosParams};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let tmp = TempDir::new()?;
+        let store = Arc::new(Store::open_in_dir(tmp.path().join(".keel-ac01"))?);
+        assert!(!store.is_single_conn_mode());
+        assert!((4..=8).contains(&store.reader_pool_size()));
+
+        // Seed 20 threads & 10 bot todos so concurrent reads hit realistic indexed tables.
+        for i in 0..20 {
+            store.create_thread(CreateThreadRequest {
+                id: Some(format!("thr-wal-{i:02}")),
+                slug: format!("WAL Thread {i}"),
+                repo: "keel".into(),
+                ..Default::default()
+            })?;
+        }
+        for i in 0..10 {
+            let _ = store.bot_todo_create(CreateBotTodoParams {
+                bot_id: "bot-wal".into(),
+                bot_handle: "@wal".into(),
+                bot_name: "WAL Bot".into(),
+                thread_id: "thr-wal-00".into(),
+                repo_id: Some("keel".into()),
+                title: format!("Todo item #{i}"),
+                acceptance_criteria: "Zero SQLITE_BUSY".into(),
+                priority: Some("P1".into()),
+                status: Some("in_progress".into()),
+                created_by: Some("bot".into()),
+                actor_id: None,
+                actor_name: Some("WAL Bot".into()),
+                actor_handle: Some("@wal".into()),
+                initial_body: None,
+                child_thread_id: None,
+                question_set_id: None,
+                client_op_id: None,
+                firewall_tainted: false,
+            })?;
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let write_ok = Arc::new(AtomicUsize::new(0));
+        let write_busy = Arc::new(AtomicUsize::new(0));
+        let read_busy = Arc::new(AtomicUsize::new(0));
+        let other_errors = Arc::new(AtomicUsize::new(0));
+
+        // 1 writer pacing at 200 writes/sec (every 5ms) for 3 seconds (>= 500 writes).
+        let run_duration = Duration::from_secs(3);
+        let writer_store = store.clone();
+        let writer_stop = stop.clone();
+        let writer_ok = write_ok.clone();
+        let writer_busy = write_busy.clone();
+        let writer_other = other_errors.clone();
+        let writer_handle = std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut seq_idx = 0usize;
+            while !writer_stop.load(Ordering::Relaxed) {
+                let target_t = Duration::from_millis((seq_idx as u64) * 5);
+                if let Some(rem) = target_t.checked_sub(start.elapsed()) {
+                    if rem > Duration::from_millis(1) {
+                        std::thread::sleep(rem);
+                    }
+                }
+                if writer_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let tid = format!("thr-wal-{:02}", seq_idx % 20);
+                let item = StreamItem::Assistant {
+                    id: format!("w-{seq_idx}"),
+                    engine: EngineId::Claude,
+                    author: None,
+                    badge: None,
+                    time: "12:00".into(),
+                    text: format!("stream chunk #{seq_idx}"),
+                    thought: None,
+                    thought_sec: None,
+                    tool_calls: None,
+                    artifact_id: None,
+                    artifact_ids: None,
+                    memory_refs: None,
+                    memory_write: None,
+                    metrics: None,
+                };
+                match writer_store.append_thread_message(&tid, &item) {
+                    Ok(_) => {
+                        writer_ok.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(err) => {
+                        if err.to_string().contains("locked") || err.to_string().contains("BUSY") {
+                            writer_busy.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            writer_other.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                seq_idx += 1;
+            }
+        });
+
+        // 16 concurrent readers hammering `list_threads` and `bot_todo_list`.
+        let mut reader_handles = Vec::with_capacity(16);
+        for r_idx in 0..16usize {
+            let r_store = store.clone();
+            let r_stop = stop.clone();
+            let r_busy = read_busy.clone();
+            let r_other = other_errors.clone();
+            reader_handles.push(std::thread::spawn(move || -> Vec<u64> {
+                let mut latencies_us = Vec::with_capacity(2048);
+                let mut iter = 0usize;
+                while !r_stop.load(Ordering::Relaxed) {
+                    let t0 = Instant::now();
+                    let res = if (iter + r_idx) % 2 == 0 {
+                        r_store.list_threads().map(|v| v.len())
+                    } else {
+                        r_store
+                            .bot_todo_list(ListBotTodosParams {
+                                bot_id: Some("bot-wal".into()),
+                                limit: Some(50),
+                                ..Default::default()
+                            })
+                            .map(|v| v.len())
+                    };
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    match res {
+                        Ok(_) => latencies_us.push(elapsed_us),
+                        Err(err) => {
+                            if err.to_string().contains("locked")
+                                || err.to_string().contains("BUSY")
+                            {
+                                r_busy.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                r_other.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    iter += 1;
+                }
+                latencies_us
+            }));
+        }
+
+        std::thread::sleep(run_duration);
+        stop.store(true, Ordering::Relaxed);
+        writer_handle.join().expect("writer thread joined");
+
+        let mut all_latencies_us = Vec::new();
+        for h in reader_handles {
+            all_latencies_us.extend(h.join().expect("reader thread joined"));
+        }
+
+        all_latencies_us.sort_unstable();
+        let total_reads = all_latencies_us.len();
+        let p50_ms = all_latencies_us[total_reads / 2] as f64 / 1000.0;
+        let p95_ms = all_latencies_us[(total_reads * 95) / 100] as f64 / 1000.0;
+        let p99_ms = all_latencies_us[(total_reads * 99) / 100] as f64 / 1000.0;
+        let total_writes = write_ok.load(Ordering::Relaxed);
+        let busy_total =
+            write_busy.load(Ordering::Relaxed) + read_busy.load(Ordering::Relaxed);
+        let non_busy_errors = other_errors.load(Ordering::Relaxed);
+
+        eprintln!(
+            "[AC-0.1] WAL 1W+{}R ({}s): writes={}, reads={}, busy={}, other_err={}, read P50={:.3}ms P95={:.3}ms P99={:.3}ms",
+            store.reader_pool_size(),
+            run_duration.as_secs(),
+            total_writes,
+            total_reads,
+            busy_total,
+            non_busy_errors,
+            p50_ms,
+            p95_ms,
+            p99_ms
+        );
+
+        assert_eq!(busy_total, 0, "SQLITE_BUSY errors must be 0");
+        assert_eq!(non_busy_errors, 0, "unexpected non-BUSY SQLite errors must be 0");
+        assert!(
+            total_writes >= 450,
+            "expected sustained ~200 writes/sec (>=450 in 3s), got {total_writes}"
+        );
+        assert!(total_reads >= 500, "expected heavy concurrent reads, got {total_reads}");
+        let max_p99_ms = if cfg!(debug_assertions) { 100.0 } else { 5.0 };
+        assert!(
+            p99_ms < max_p99_ms,
+            "read P99 latency too high under WAL pool: {p99_ms:.3}ms (limit={max_p99_ms:.1}ms)"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_unresolved_decision_count_backfill_and_lifecycle() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join(".keel-decisions");
+
+        // 1. Seed a DB and simulate a pre-migration row where `stream_json` has an unresolved
+        //    ProductDecision while `unresolved_decision_count = 0` and meta migration key is absent.
+        {
+            let store = Store::open_in_dir(data_dir.clone())?;
+            let mut t1 = store.create_thread(CreateThreadRequest {
+                id: Some("thr-dec-legacy".into()),
+                slug: "Legacy Decision Thread".into(),
+                repo: "keel".into(),
+                ..Default::default()
+            })?;
+            let _t2 = store.create_thread(CreateThreadRequest {
+                id: Some("thr-dec-live".into()),
+                slug: "Live Decision Thread".into(),
+                repo: "keel".into(),
+                ..Default::default()
+            })?;
+            t1.stream.push(StreamItem::ProductDecision {
+                id: "dec-legacy".into(),
+                title: "Legacy decision?".into(),
+                options: vec![DecisionOption {
+                    id: "opt-1".into(),
+                    label: "Approve".into(),
+                    primary: Some(true),
+                }],
+                resolved: None,
+            });
+            store.save_thread(&t1)?;
+
+            // Simulate pre-migration DB state (zeroed count + missing backfill marker).
+            store.pool.write(|conn| {
+                conn.execute(
+                    "UPDATE threads SET unresolved_decision_count = 0 WHERE id = 'thr-dec-legacy'",
+                    [],
+                )?;
+                conn.execute(
+                    "DELETE FROM meta WHERE key = 'backfilled_unresolved_decision_count_v1'",
+                    [],
+                )?;
+                Ok(())
+            })?;
+        }
+
+        // 2. Re-open Store -> one-time backfill must restore `thr-dec-legacy` into the partial index.
+        let store = Store::open_in_dir(data_dir)?;
+        let initial_ids = store.list_unresolved_decision_thread_ids()?;
+        assert_eq!(
+            initial_ids,
+            std::collections::HashSet::from(["thr-dec-legacy".to_string()])
+        );
+
+        // 3. `append_stream_item` with unresolved ProductDecision increments count.
+        store.append_stream_item(
+            "thr-dec-live",
+            StreamItem::ProductDecision {
+                id: "dec-live".into(),
+                title: "Live decision?".into(),
+                options: vec![DecisionOption {
+                    id: "opt-yes".into(),
+                    label: "Yes".into(),
+                    primary: Some(true),
+                }],
+                resolved: None,
+            },
+        )?;
+        let after_append = store.list_unresolved_decision_thread_ids()?;
+        assert_eq!(
+            after_append,
+            std::collections::HashSet::from([
+                "thr-dec-legacy".to_string(),
+                "thr-dec-live".to_string(),
+            ])
+        );
+
+        // 4. `resolve_decision` decrements count back to 0 and drops thread from index query.
+        store.resolve_decision("thr-dec-live", "dec-live", "opt-yes")?;
+        assert_eq!(
+            store.list_unresolved_decision_thread_ids()?,
+            std::collections::HashSet::from(["thr-dec-legacy".to_string()])
+        );
+
+        store.resolve_decision("thr-dec-legacy", "dec-legacy", "opt-1")?;
+        assert!(store.list_unresolved_decision_thread_ids()?.is_empty());
+
         Ok(())
     }
 }

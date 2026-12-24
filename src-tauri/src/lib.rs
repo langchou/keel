@@ -2,6 +2,7 @@ pub mod account;
 pub mod acp;
 pub mod bot_scheduler;
 pub mod commands;
+pub mod control_plane;
 pub mod diagnostics;
 pub mod extensions;
 pub mod mcp_hub;
@@ -18,7 +19,7 @@ pub mod updater;
 pub mod workspace;
 
 use crate::diagnostics::{LogRingBuffer, RingBufferLayer};
-use crate::remote::{KernelServices, RemoteHostManager};
+use crate::remote::KernelServices;
 use crate::state::{AppState, TauriEventSink};
 use crate::traits::{EventSink, StoreApi};
 use std::sync::Arc;
@@ -40,14 +41,11 @@ pub fn run() {
     let events = Arc::new(TauriEventSink::new());
     let local_sink: Arc<dyn EventSink> = events.clone();
 
-    let kernel = KernelServices::open_default(logs.clone(), Some(local_sink.clone()))
+    let kernel = KernelServices::open_default(logs.clone(), Some(local_sink))
         .expect("failed to initialize Keel kernel");
-    let remote_manager = RemoteHostManager::new(kernel.store.clone(), local_sink.clone());
-    let account = account::AccountManager::new(
-        kernel.store.clone(),
-        kernel.mesh_runtime.clone(),
-        local_sink,
-    );
+    let remote_manager = kernel.remote_manager.clone();
+    let account = kernel.account.clone();
+    let p2p_server = kernel.p2p_server.clone();
 
     let instance_label = diagnostics::instance_label();
     tracing::info!(
@@ -61,6 +59,7 @@ pub fn run() {
     let account_bg = account.clone();
 
     let app_state = AppState {
+        data_dir: kernel.store.data_dir().to_path_buf(),
         store: kernel.store.clone(),
         workspace: kernel.workspace.clone(),
         extensions: kernel.extensions.clone(),
@@ -73,7 +72,7 @@ pub fn run() {
         mesh_runtime: kernel.mesh_runtime.clone(),
         kernel,
         events,
-        p2p_server: tokio::sync::RwLock::new(None),
+        p2p_server,
         remote_manager,
         account,
     };
@@ -218,8 +217,10 @@ pub fn run() {
             commands::store_workspace::set_repo_firewall,
             commands::store_workspace::init_local_project,
             commands::store_workspace::list_threads,
+            commands::store_workspace::get_thread,
             commands::store_workspace::create_thread,
             commands::store_workspace::save_thread,
+            commands::store_workspace::patch_thread_ui_meta,
             commands::store_workspace::delete_thread,
             commands::store_workspace::append_stream_item,
             commands::store_workspace::publish_artifact,
@@ -287,6 +288,7 @@ pub fn run() {
             commands::acp_mcp::cancel_acp_session,
             commands::acp_mcp::cancel_acp_thread,
             commands::acp_mcp::respond_acp_permission,
+            commands::acp_mcp::get_pending_approvals,
             commands::acp_mcp::close_acp_session,
             commands::acp_mcp::get_acp_slash_commands,
             commands::acp_mcp::set_acp_session_mode,
@@ -379,6 +381,7 @@ pub fn run() {
             commands::file_explorer::workspace_list_tree,
             commands::file_explorer::workspace_search_files,
             commands::file_explorer::workspace_write_file,
+            commands::file_explorer::workspace_write_file_with_etag,
             // Per-Turn Git Checkpoints, Scoped Diff, Git Ops & Worktree Lifecycle
             commands::git_checkpoints::checkpoint_create,
             commands::git_checkpoints::checkpoint_list,

@@ -73,7 +73,7 @@ fn is_filesystem_root(path: &Path) -> bool {
 }
 
 /// Pure lexical path normalization resolving `.` and `..` without touching the filesystem.
-fn normalize_lexical(path: &Path) -> PathBuf {
+pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     let mut has_root = false;
     let mut normal_depth = 0usize;
@@ -998,13 +998,246 @@ pub fn collect_store_allowed_roots(
     store: &crate::store::Store,
     active_cwds: &[String],
 ) -> Vec<PathBuf> {
+    collect_store_allowed_roots_filtered(store, active_cwds, false)
+}
+
+pub fn collect_store_allowed_roots_filtered(
+    store: &crate::store::Store,
+    active_cwds: &[String],
+    exclude_firewalled: bool,
+) -> Vec<PathBuf> {
+    let sessions: Vec<(String, String)> = active_cwds
+        .iter()
+        .map(|cwd| (String::new(), cwd.clone()))
+        .collect();
+    collect_store_allowed_roots_for_sessions(store, &sessions, exclude_firewalled)
+}
+
+/// Variant of [`collect_store_allowed_roots`] that structurally excludes `firewall: true`
+/// repositories, firewalled/tainted thread worktrees (including external worktrees outside
+/// `repo.path`), live ACP sessions belonging to firewalled/tainted threads, and shared
+/// attachment directories when serving remote callers.
+pub fn collect_store_allowed_roots_for_sessions(
+    store: &crate::store::Store,
+    active_sessions: &[(String, String)],
+    exclude_firewalled: bool,
+) -> Vec<PathBuf> {
+    collect_store_allowed_roots_for_sessions_ex(store, active_sessions, exclude_firewalled, true)
+}
+
+/// Extended variant allowing callers to disable `<data_dir>/attachments` admission entirely
+/// for remote execution/write/watch contexts (keeping `<data_dir>` strictly non-writable and
+/// non-executable remotely even when zero firewalled repositories exist).
+pub fn collect_store_allowed_roots_for_sessions_ex(
+    store: &crate::store::Store,
+    active_sessions: &[(String, String)],
+    exclude_firewalled: bool,
+    allow_attachments_dir: bool,
+) -> Vec<PathBuf> {
     use crate::traits::StoreApi;
 
     let filter = TccPathFilter::from_system();
     let mut raw_seen: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut roots: Vec<PathBuf> = Vec::new();
-    let mut push_root = |raw: &str| {
+
+    let mut fw_repo_ids: HashSet<String> = HashSet::new();
+    let mut fw_repo_names_lower: HashSet<String> = HashSet::new();
+    let mut fw_roots: Vec<PathBuf> = Vec::new();
+    let mut fw_thread_ids: HashSet<String> = HashSet::new();
+    let mut fw_bot_refs: HashSet<String> = HashSet::new();
+
+    let push_fw_root = |raw: &str, out: &mut Vec<PathBuf>| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return;
+        }
+        let expanded = expand_tilde(trimmed);
+        let normalized = normalize_lexical(&expanded);
+        if !out.contains(&normalized) {
+            out.push(normalized.clone());
+        }
+        if let Ok(canon) = std::fs::canonicalize(&expanded) {
+            if !out.contains(&canon) {
+                out.push(canon);
+            }
+        }
+    };
+
+    let repos = store.list_repos().unwrap_or_default();
+    if exclude_firewalled {
+        for repo in &repos {
+            if repo.firewall {
+                fw_repo_ids.insert(repo.id.clone());
+                fw_repo_names_lower.insert(repo.name.to_ascii_lowercase());
+                push_fw_root(&repo.path, &mut fw_roots);
+            }
+        }
+    }
+
+    // Collect firewalled/tainted thread IDs, firewalled bots, and external worktrees using a
+    // fixed-point convergence loop (so row order and symlinked worktrees never slip through)
+    // BEFORE admitting any public worktrees or live ACP session `cwd`s.
+    let mut allowed_thread_worktrees: Vec<String> = Vec::new();
+    let mut data_dir_roots: Vec<PathBuf> = Vec::new();
+    if exclude_firewalled {
+        push_fw_root(&store.data_dir().display().to_string(), &mut data_dir_roots);
+
+        let path_hits_roots = |raw: &str, roots_list: &[PathBuf]| -> bool {
+            if roots_list.is_empty() {
+                return false;
+            }
+            let expanded = expand_tilde(raw.trim());
+            let norm = normalize_lexical(&expanded);
+            let mut candidates = vec![norm];
+            if let Ok(canon) = std::fs::canonicalize(&expanded) {
+                if !candidates.contains(&canon) {
+                    candidates.push(canon);
+                }
+            }
+            candidates.iter().any(|cand| {
+                roots_list
+                    .iter()
+                    .any(|root| cand == root || cand.starts_with(root) || root.starts_with(cand))
+            })
+        };
+
+        let bots = store.list_shared_bot_firewall_rows().unwrap_or_default();
+        let thread_rows = store.list_thread_firewall_rows().unwrap_or_default();
+
+        // Fixed-point loop (converges in <= 3 iterations): propagates repo firewall -> threads ->
+        // external worktrees -> shared bots (including UI `boundRepos` metadata) <-> bot home
+        // `thread_id` -> bot-delegated threads.
+        let mut processed_fw_threads: HashSet<String> = HashSet::new();
+        loop {
+            let prev_threads = fw_thread_ids.len();
+            let prev_processed = processed_fw_threads.len();
+            let prev_roots = fw_roots.len();
+            let prev_bots = fw_bot_refs.len();
+
+            for (bot_id, bot_handle, bot_thread_id, scope_summary, description, config_json) in &bots
+            {
+                let thread_fw = bot_thread_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some_and(|tid| fw_thread_ids.contains(tid));
+                let lower_scope = scope_summary.to_ascii_lowercase();
+                let scope_fw = fw_repo_ids
+                    .iter()
+                    .any(|id| !id.is_empty() && scope_summary.contains(id.as_str()))
+                    || lower_scope
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.')
+                        .filter(|s| !s.is_empty())
+                        .any(|tok| fw_repo_names_lower.contains(tok));
+                let meta = crate::bot_scheduler::parse_bot_metadata_with_config(
+                    description,
+                    config_json.as_deref(),
+                    None,
+                );
+                let bound_repo_fw = meta.bound_repos.iter().any(|r| {
+                    let trimmed = r.trim();
+                    !trimmed.is_empty()
+                        && (fw_repo_ids.contains(trimmed)
+                            || fw_repo_names_lower.contains(&trimmed.to_ascii_lowercase())
+                            || path_hits_roots(trimmed, &fw_roots))
+                });
+                if thread_fw || scope_fw || bound_repo_fw {
+                    let norm_id = bot_id.trim().trim_start_matches('@').to_ascii_lowercase();
+                    let norm_handle = bot_handle.trim().trim_start_matches('@').to_ascii_lowercase();
+                    if !norm_id.is_empty() {
+                        fw_bot_refs.insert(norm_id);
+                    }
+                    if !norm_handle.is_empty() {
+                        fw_bot_refs.insert(norm_handle);
+                    }
+                    if let Some(tid) = bot_thread_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        fw_thread_ids.insert(tid.to_string());
+                    }
+                }
+            }
+
+            for (id, _slug, repo, wt_opt, delegated_handle, tainted) in &thread_rows {
+                if processed_fw_threads.contains(id) {
+                    continue;
+                }
+                let repo_fw = fw_repo_ids.contains(repo.trim())
+                    || fw_repo_names_lower.contains(&repo.trim().to_ascii_lowercase());
+                let wt_matches_fw = wt_opt
+                    .as_deref()
+                    .is_some_and(|wt| path_hits_roots(wt, &fw_roots));
+                let bot_fw = delegated_handle.as_deref().is_some_and(|h| {
+                    let norm = h.trim().trim_start_matches('@').to_ascii_lowercase();
+                    !norm.is_empty() && fw_bot_refs.contains(&norm)
+                });
+                if fw_thread_ids.contains(id) || *tainted || repo_fw || wt_matches_fw || bot_fw {
+                    fw_thread_ids.insert(id.clone());
+                    processed_fw_threads.insert(id.clone());
+                    if let Some(wt) = wt_opt.as_deref() {
+                        push_fw_root(wt, &mut fw_roots);
+                    }
+                }
+            }
+
+            if fw_thread_ids.len() == prev_threads
+                && processed_fw_threads.len() == prev_processed
+                && fw_roots.len() == prev_roots
+                && fw_bot_refs.len() == prev_bots
+            {
+                break;
+            }
+        }
+
+        for (id, _slug, _repo, wt_opt, _delegated_handle, _tainted) in thread_rows {
+            if !fw_thread_ids.contains(&id) {
+                if let Some(wt) = wt_opt {
+                    allowed_thread_worktrees.push(wt);
+                }
+            }
+        }
+    }
+
+    let is_firewalled_path = |candidate: &Path| -> bool {
+        if !exclude_firewalled || fw_roots.is_empty() {
+            return false;
+        }
+        fw_roots
+            .iter()
+            .any(|root| candidate == root || candidate.starts_with(root) || root.starts_with(candidate))
+    };
+
+    let is_data_dir_protected = |candidate: &Path, strict_descendant: bool| -> bool {
+        if !exclude_firewalled || data_dir_roots.is_empty() {
+            return false;
+        }
+        const INTERNAL_SUBDIRS: &[&str] = &[
+            "bots",
+            "agents",
+            "extensions",
+            "mesh-vault",
+            "logs",
+            "updater",
+            "attachments",
+        ];
+        data_dir_roots.iter().any(|dd| {
+            if candidate == dd || dd.starts_with(candidate) {
+                return true;
+            }
+            if strict_descendant && candidate.starts_with(dd) {
+                return true;
+            }
+            INTERNAL_SUBDIRS.iter().any(|sub| {
+                let sub_path = dd.join(sub);
+                candidate == sub_path || candidate.starts_with(&sub_path)
+            })
+        })
+    };
+
+    let mut push_root = |raw: &str, strict_data_dir_descendant: bool| {
         let trimmed = raw.trim();
         if !trimmed.is_empty() && !trimmed.contains('\0') {
             let expanded = expand_tilde(trimmed);
@@ -1012,12 +1245,18 @@ pub fn collect_store_allowed_roots(
             if !raw_seen.insert(normalized.clone()) {
                 return;
             }
-            if filter.is_unsafe_scan_root(&normalized) {
+            if filter.is_unsafe_scan_root(&normalized)
+                || is_firewalled_path(&normalized)
+                || is_data_dir_protected(&normalized, strict_data_dir_descendant)
+            {
                 return;
             }
             let effective = match std::fs::canonicalize(&expanded) {
                 Ok(canon) => {
-                    if filter.is_unsafe_scan_root(&canon) {
+                    if filter.is_unsafe_scan_root(&canon)
+                        || is_firewalled_path(&canon)
+                        || is_data_dir_protected(&canon, strict_data_dir_descendant)
+                    {
                         return;
                     }
                     canon
@@ -1030,30 +1269,62 @@ pub fn collect_store_allowed_roots(
         }
     };
 
-    if let Ok(repos) = store.list_repos() {
-        for repo in repos {
-            push_root(&repo.path);
+    for repo in &repos {
+        if exclude_firewalled && repo.firewall {
+            continue;
         }
+        push_root(&repo.path, false);
     }
 
-    if let Ok(threads) = store.list_threads() {
+    if exclude_firewalled {
+        for wt in &allowed_thread_worktrees {
+            push_root(wt, true);
+        }
+    } else if let Ok(threads) = store.list_threads() {
         for thread in threads {
             if let Some(wt) = thread.worktree_path.as_deref() {
-                push_root(wt);
+                push_root(wt, false);
             }
         }
     }
 
-    for cwd in active_cwds {
-        push_root(cwd);
+    for (tid, cwd) in active_sessions {
+        if exclude_firewalled {
+            let trimmed_tid = tid.trim();
+            if !trimmed_tid.is_empty() {
+                if fw_thread_ids.contains(trimmed_tid) {
+                    continue;
+                }
+                match crate::control_plane::dispatcher::unwrap_synthetic_thread_ref(trimmed_tid) {
+                    crate::control_plane::dispatcher::SyntheticThreadRef::Thread(base) => {
+                        if !base.is_empty() && fw_thread_ids.contains(base) {
+                            continue;
+                        }
+                    }
+                    crate::control_plane::dispatcher::SyntheticThreadRef::BotBoard(bot_ref) => {
+                        let norm = bot_ref.trim().trim_start_matches('@').to_ascii_lowercase();
+                        if !norm.is_empty() && fw_bot_refs.contains(&norm) {
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        push_root(cwd, true);
     }
 
-    // Allow previewing pasted image attachments without exposing `keel.db` or `mesh-vault`.
-    let attachments_dir = store.data_dir().join("attachments");
-    if attachments_dir.is_dir() {
-        let eff = std::fs::canonicalize(&attachments_dir).unwrap_or(attachments_dir);
-        if !filter.is_unsafe_scan_root(&eff) && seen.insert(eff.clone()) {
-            roots.push(eff);
+    // Allow previewing pasted image attachments locally (and remotely only for preview helpers
+    // when no firewalled repo exists, keeping `<data_dir>/attachments` non-writable/non-executable remotely).
+    if allow_attachments_dir
+        && (!exclude_firewalled
+            || (fw_repo_ids.is_empty() && fw_roots.is_empty() && fw_thread_ids.is_empty()))
+    {
+        let attachments_dir = store.data_dir().join("attachments");
+        if attachments_dir.is_dir() {
+            let eff = std::fs::canonicalize(&attachments_dir).unwrap_or(attachments_dir);
+            if !filter.is_unsafe_scan_root(&eff) && seen.insert(eff.clone()) {
+                roots.push(eff);
+            }
         }
     }
 

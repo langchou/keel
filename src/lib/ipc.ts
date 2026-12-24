@@ -1,5 +1,21 @@
-import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import {
+  getActiveTransport,
+  getHostShellBridge,
+  hasCustomActiveTransport,
+  isDesktopTauriRuntime,
+  isHostOnlyCommand,
+  isUsingDaemonTransport,
+  type PtyWatchHandlers,
+  type TransportCallOptions,
+  type TransportUnlistenFn,
+} from './transport';
+import {
+  applyThreadUiMetaPatchToProject,
+  buildPatchThreadUiMetaArgs,
+  buildWorkspaceWriteFileArgs,
+} from './streamHydration';
+
+export type UnlistenFn = TransportUnlistenFn;
 import {
   createSeedBootstrapState,
   INITIAL_ENGINES,
@@ -7,12 +23,10 @@ import {
 } from '../data/seed';
 import { ENGINE_META } from '../components/VendorLogo';
 import { APP_BUILD_VERSION } from './appVersion';
-import { buildBrowserPreviewShellDoc } from './artifactPreview';
 import {
   hasVisibleAssistantContent,
   sanitizeAssistantDisplayText,
 } from './assistantSanitize';
-import { summarizeNotificationText } from './notificationPreview';
 import type {
   ApprovedOriginEntry,
   ExtApproveOriginRequest,
@@ -204,6 +218,7 @@ import type {
   SwarmStartRequest,
   ThreadFlagsRecord,
   ThreadLeaseSummary,
+  ThreadUiMetaPatch,
   TurnCheckpointRecord,
   TurnMetrics,
   UpdateCheckResult,
@@ -272,7 +287,11 @@ import type {
 const STORAGE_KEY = 'keel:browser-state:v6';
 
 export function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  return isDesktopTauriRuntime();
+}
+
+function hasLiveBackendTransport(): boolean {
+  return isTauriRuntime() || isUsingDaemonTransport() || hasCustomActiveTransport();
 }
 
 /* ── Local Event Bus for Browser Dev Fallback ── */
@@ -419,8 +438,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
   'worktree_rich_status',
   'worktree_merge_back',
   'worktree_prune',
-  // Wave 2 Perf Store (3)
-  'load_thread_stream',
+  // Wave 2 Perf Store (2 local-only; `load_thread_stream` routes to active remote host for lightweight list hydration)
   'probe_engines_async',
   'get_perf_diagnostics',
   // Wave 2 Resilience (4)
@@ -506,6 +524,7 @@ const LOCAL_ONLY_EVENTS = new Set([
   'remote:host_event',
   'remote:host_replay_gap',
   'remote:host_removed',
+  'transport:replay_gap',
   'p2p:devices_updated',
   'updater:progress',
   'mesh:desktop-frame',
@@ -527,42 +546,54 @@ const LOCAL_ONLY_EVENTS = new Set([
   'ext:navigate',
 ]);
 
-async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (activeRemoteHostId && !LOCAL_ONLY_COMMANDS.has(command)) {
-    return tauriInvoke<T>('remote_rpc_call', {
-      endpointId: activeRemoteHostId,
-      method: command,
-      params: args ?? {},
-    });
+async function invoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  opts?: TransportCallOptions,
+): Promise<T> {
+  if (isHostOnlyCommand(command)) {
+    return getHostShellBridge().invokeHost<T>(command, args);
   }
-  return tauriInvoke<T>(command, args);
+  if (activeRemoteHostId && !LOCAL_ONLY_COMMANDS.has(command)) {
+    return getActiveTransport().call<T>(
+      'remote_rpc_call',
+      {
+        endpointId: activeRemoteHostId,
+        method: command,
+        params: args ?? {},
+      },
+      opts,
+    );
+  }
+  return getActiveTransport().call<T>(command, args, opts);
 }
 
 export async function subscribeEvent<T>(
   event: string,
   handler: (payload: T) => void,
 ): Promise<UnlistenFn> {
-  if (isTauriRuntime()) {
+  if (hasLiveBackendTransport()) {
+    const transport = getActiveTransport();
     if (LOCAL_ONLY_EVENTS.has(event)) {
-      return listen<T>(event, (ev) => handler(ev.payload));
+      return transport.subscribe<T>(event, handler);
     }
-    const unLocal = await listen<T>(event, (ev) => {
+    const unLocal = await transport.subscribe<T>(event, (payload) => {
       if (activeRemoteHostId === null) {
-        handler(ev.payload);
+        handler(payload);
       }
     });
-    const unRemote = await listen<{
+    const unRemote = await transport.subscribe<{
       hostId: string;
       seq: number;
       event: string;
       payload: T;
-    }>('remote:host_event', (ev) => {
+    }>('remote:host_event', (payload) => {
       if (
         activeRemoteHostId !== null &&
-        ev.payload.hostId === activeRemoteHostId &&
-        ev.payload.event === event
+        payload.hostId === activeRemoteHostId &&
+        payload.event === event
       ) {
-        handler(ev.payload.payload);
+        handler(payload.payload);
       }
     });
     return () => {
@@ -582,19 +613,35 @@ export async function subscribeEvent<T>(
   };
 }
 
+export async function watchPty(
+  sessionKey: string,
+  on: PtyWatchHandlers,
+): Promise<UnlistenFn> {
+  if (hasLiveBackendTransport()) {
+    return getActiveTransport().watchPty(sessionKey, on);
+  }
+  const unOut = await subscribeEvent<PtyOutputEvent>('pty:output', (ev) => {
+    if (ev.sessionKey === sessionKey) on.onOutput(ev.data);
+  });
+  const unExit = await subscribeEvent<PtyExitEvent>('pty:exit', (ev) => {
+    if (ev.sessionKey === sessionKey) on.onExit?.(ev.exitCode);
+  });
+  const unLagged = await subscribeEvent<{
+    sessionKey: string;
+    droppedBytes?: number;
+    droppedFrames?: number;
+  }>('pty:lagged', (ev) => {
+    if (ev.sessionKey === sessionKey) on.onLagged?.(ev);
+  });
+  return () => {
+    unOut();
+    unExit();
+    unLagged();
+  };
+}
+
 export async function openExternalUrl(rawUrl: string): Promise<void> {
-  const trimmed = rawUrl.trim();
-  if (!/^https?:\/\//i.test(trimmed)) {
-    throw new Error('仅支持打开 http:// 或 https:// 链接');
-  }
-  if (isTauriRuntime()) {
-    const mod = await import('@tauri-apps/plugin-shell');
-    await mod.open(trimmed);
-    return;
-  }
-  if (typeof window !== 'undefined') {
-    window.open(trimmed, '_blank', 'noopener,noreferrer');
-  }
+  return getHostShellBridge().openExternalUrl(rawUrl);
 }
 
 /* ── Browser Preview Account HTTP Fallback Helpers ── */
@@ -1006,8 +1053,6 @@ const browserCurrentBranchByRepo = new Map<string, string>();
 const browserRuleDocs = new Map<string, string>();
 const browserWatchedRepos = new Map<string, { startedAt: string; eventsEmitted: number; lastEventAt: string | null }>();
 const browserHookRuns: HookRunRecord[] = [];
-let browserPendingFocusThreadId: string | null = null;
-let browserLastNotifiedThreadId: string | null = null;
 
 const BROWSER_PERM_RULES_KEY = 'keel:browser:permission-rules:v1';
 const BROWSER_EXT_MCP_KEY = 'keel:browser:external-mcp:v1';
@@ -1021,22 +1066,6 @@ const BROWSER_ANNOTATIONS_KEY = 'keel:browser:doc-annotations:v1';
 const BROWSER_ARTIFACT_REVISIONS_KEY = 'keel:browser:artifact-revisions:v1';
 const BROWSER_STRUCTURED_QA_KEY = 'keel:browser:structured-qa:v1';
 const BROWSER_AI_REVIEW_FINDINGS_KEY = 'keel:browser:ai-review-findings:v1';
-
-const browserNotifyState: DesktopNotifyStatus = {
-  platform: typeof navigator !== 'undefined' ? navigator.platform || 'web' : 'web',
-  notificationsSupported: typeof window !== 'undefined' && 'Notification' in window,
-  notificationBackend: 'web-notification',
-  notificationsSent: 0,
-  lastNotificationAt: null,
-  dockBadgeCount: 0,
-  mainWindowFocused: true,
-  keepAwakeSupported: false,
-  keepAwakeEnabled: false,
-  keepAwakeActive: false,
-  keepAwakeBackend: 'browser',
-  keepAwakePid: null,
-  keepAwakeStartedAt: null,
-};
 
 function loadBrowserJson<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -2640,7 +2669,7 @@ function handleBrowserExtHostCall(req: ExtHostCallRequest): ExtHostCallResponse 
 /* ── Unified IPC Facade (Tauri v2 invoke + Browser Dev Fallback) ── */
 export const ipc = {
   async bootstrapState(): Promise<BootstrapState> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BootstrapState>('bootstrap_state');
     }
     const st = loadBrowserState();
@@ -2659,12 +2688,12 @@ export const ipc = {
   },
 
   async getSettings(): Promise<AppSettings> {
-    if (isTauriRuntime()) return invoke<AppSettings>('get_settings');
+    if (hasLiveBackendTransport()) return invoke<AppSettings>('get_settings');
     return structuredClone(loadBrowserState().settings);
   },
 
   async updateSettings(settings: AppSettings): Promise<AppSettings> {
-    if (isTauriRuntime()) return invoke<AppSettings>('update_settings', { settings });
+    if (hasLiveBackendTransport()) return invoke<AppSettings>('update_settings', { settings });
     const st = loadBrowserState();
     st.settings = structuredClone(settings);
     saveBrowserState();
@@ -2672,13 +2701,13 @@ export const ipc = {
   },
 
   async listRepos(): Promise<RepoWorkspace[]> {
-    if (isTauriRuntime()) return invoke<RepoWorkspace[]>('list_repos');
+    if (hasLiveBackendTransport()) return invoke<RepoWorkspace[]>('list_repos');
     return structuredClone(loadBrowserState().repos);
   },
 
   async addRepo(name: string, path: string): Promise<RepoWorkspace> {
     const resolvedPath = path.includes('/') ? path : `~/code/${path}`;
-    if (isTauriRuntime()) return invoke<RepoWorkspace>('add_repo', { name, path: resolvedPath });
+    if (hasLiveBackendTransport()) return invoke<RepoWorkspace>('add_repo', { name, path: resolvedPath });
     const st = loadBrowserState();
     const id = name.toLowerCase().replace(/[^a-z0-9-_]+/g, '-') || `repo-${Date.now()}`;
     const existing = st.repos.find((r) => r.id === id);
@@ -2699,14 +2728,14 @@ export const ipc = {
   },
 
   async removeRepo(repoId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('remove_repo', { repoId });
+    if (hasLiveBackendTransport()) return invoke<void>('remove_repo', { repoId });
     const st = loadBrowserState();
     st.repos = st.repos.filter((r) => r.id !== repoId);
     saveBrowserState();
   },
 
   async setRepoFirewall(repoId: string, firewall: boolean): Promise<RepoWorkspace> {
-    if (isTauriRuntime()) return invoke<RepoWorkspace>('set_repo_firewall', { repoId, firewall });
+    if (hasLiveBackendTransport()) return invoke<RepoWorkspace>('set_repo_firewall', { repoId, firewall });
     const st = loadBrowserState();
     const repo = st.repos.find((r) => r.id === repoId);
     if (!repo) throw new Error(`Repo not found: ${repoId}`);
@@ -2716,7 +2745,7 @@ export const ipc = {
   },
 
   async initLocalProject(req: InitLocalProjectRequest): Promise<RepoWorkspace> {
-    if (isTauriRuntime()) return invoke<RepoWorkspace>('init_local_project', { req });
+    if (hasLiveBackendTransport()) return invoke<RepoWorkspace>('init_local_project', { req });
     const slug = req.slug.toLowerCase().replace(/[^a-z0-9-_]+/g, '-') || 'new-project';
     const parent = (req.parentDir || '~/code').replace(/\/+$/, '');
     return ipc.addRepo(slug, `${parent}/${slug}`);
@@ -2794,7 +2823,7 @@ export const ipc = {
   },
 
   async inspectLocalPaths(paths: string[]): Promise<PromptAttachment[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       try {
         return await invoke<PromptAttachment[]>('inspect_local_paths', { paths });
       } catch (err) {
@@ -2834,7 +2863,7 @@ export const ipc = {
   },
 
   async savePastedImage(base64Data: string, mimeType: string): Promise<PromptAttachment> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       try {
         return await invoke<PromptAttachment>('save_pasted_image', { base64Data, mimeType });
       } catch (err) {
@@ -2868,7 +2897,7 @@ export const ipc = {
   },
 
   async readImagePreview(path: string): Promise<string | null> {
-    if (!isTauriRuntime()) return null;
+    if (!hasLiveBackendTransport()) return null;
     try {
       return await invoke<string>('read_image_preview', { path });
     } catch {
@@ -2877,12 +2906,12 @@ export const ipc = {
   },
 
   async listThreads(): Promise<ProjectRun[]> {
-    if (isTauriRuntime()) return invoke<ProjectRun[]>('list_threads');
+    if (hasLiveBackendTransport()) return invoke<ProjectRun[]>('list_threads');
     return structuredClone(loadBrowserState().projects);
   },
 
   async createThread(req: CreateThreadRequest): Promise<ProjectRun> {
-    if (isTauriRuntime()) return invoke<ProjectRun>('create_thread', { req });
+    if (hasLiveBackendTransport()) return invoke<ProjectRun>('create_thread', { req });
     const st = loadBrowserState();
     const fresh: ProjectRun = {
       id: req.id ?? `chat-${Date.now()}`,
@@ -2911,8 +2940,34 @@ export const ipc = {
     return structuredClone(fresh);
   },
 
+  /**
+   * Narrow single-writer UI metadata update (`patch_thread_ui_meta`).
+   * Strictly rejects bulk arrays (`stream`, `files`, `ptyLogs`, etc.) and preserves tri-state JSON semantics:
+   * omitted = unchanged, `null` = clear, defined value = update.
+   */
+  async patchThreadUiMeta(
+    threadId: string,
+    patch: ThreadUiMetaPatch,
+  ): Promise<void> {
+    const args = buildPatchThreadUiMetaArgs(threadId, patch);
+    if (!args) return;
+    if (hasLiveBackendTransport()) {
+      return invoke<void>('patch_thread_ui_meta', args);
+    }
+    const st = loadBrowserState();
+    const idx = st.projects.findIndex((p) => p.id === threadId);
+    if (idx >= 0) {
+      st.projects[idx] = applyThreadUiMetaPatchToProject(st.projects[idx], args.patch);
+      saveBrowserState();
+    }
+  },
+
+  /**
+   * @deprecated Full-row thread overwrite is deprecated under Single-Writer architecture (AC-0.3).
+   * Production frontend code must NEVER call `ipc.saveThread`; use `ipc.patchThreadUiMeta` or dedicated RPCs.
+   */
   async saveThread(thread: ProjectRun): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('save_thread', { thread });
+    if (hasLiveBackendTransport()) return invoke<void>('save_thread', { thread });
     const st = loadBrowserState();
     const idx = st.projects.findIndex((p) => p.id === thread.id);
     if (idx >= 0) st.projects[idx] = structuredClone(thread);
@@ -2921,14 +2976,14 @@ export const ipc = {
   },
 
   async deleteThread(threadId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('delete_thread', { threadId });
+    if (hasLiveBackendTransport()) return invoke<void>('delete_thread', { threadId });
     const st = loadBrowserState();
     st.projects = st.projects.filter((p) => p.id !== threadId);
     saveBrowserState();
   },
 
   async appendStreamItem(threadId: string, item: StreamItem): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('append_stream_item', { threadId, item });
+    if (hasLiveBackendTransport()) return invoke<void>('append_stream_item', { threadId, item });
     const st = loadBrowserState();
     const p = st.projects.find((x) => x.id === threadId);
     if (p) {
@@ -2938,7 +2993,7 @@ export const ipc = {
   },
 
   async publishArtifact(threadId: string, artifact: LivingArtifact): Promise<LivingArtifact> {
-    if (isTauriRuntime()) return invoke<LivingArtifact>('publish_artifact', { threadId, artifact });
+    if (hasLiveBackendTransport()) return invoke<LivingArtifact>('publish_artifact', { threadId, artifact });
     const st = loadBrowserState();
     const p = st.projects.find((x) => x.id === threadId);
     if (p) {
@@ -2957,42 +3012,16 @@ export const ipc = {
     source: string;
     isLightTheme?: boolean;
   }): Promise<string> {
-    if (isTauriRuntime()) {
-      return invoke<string>('open_artifact_in_browser', {
-        title: params.title,
-        format: params.format,
-        source: params.source,
-        isLightTheme: params.isLightTheme ?? true,
-      });
-    }
-    if (typeof window === 'undefined' || typeof Blob === 'undefined') {
-      throw new Error('当前环境不支持在外部浏览器打开预览');
-    }
-    const shellDoc = buildBrowserPreviewShellDoc({
+    return getHostShellBridge().openArtifactInBrowser({
       title: params.title,
       format: params.format,
       source: params.source,
       isLightTheme: params.isLightTheme ?? true,
     });
-    const blob = new Blob([shellDoc], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const opened = window.open('', '_blank');
-    if (!opened) {
-      URL.revokeObjectURL(url);
-      throw new Error('浏览器拦截了新标签页弹窗，请允许弹出窗口后重试');
-    }
-    try {
-      opened.opener = null;
-    } catch {
-      // Ignore read-only opener in restricted browser contexts
-    }
-    opened.location.replace(url);
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    return url;
   },
 
   async resolveDecision(threadId: string, decisionId: string, optionId: string): Promise<ProjectRun | null> {
-    if (isTauriRuntime()) return invoke<ProjectRun | null>('resolve_decision', { threadId, decisionId, optionId });
+    if (hasLiveBackendTransport()) return invoke<ProjectRun | null>('resolve_decision', { threadId, decisionId, optionId });
     const st = loadBrowserState();
     const p = st.projects.find((x) => x.id === threadId);
     if (!p) return null;
@@ -3007,7 +3036,7 @@ export const ipc = {
   },
 
   async addInlineNote(threadId: string, note: InlineNote): Promise<InlineNote> {
-    if (isTauriRuntime()) return invoke<InlineNote>('add_inline_note', { threadId, note });
+    if (hasLiveBackendTransport()) return invoke<InlineNote>('add_inline_note', { threadId, note });
     const st = loadBrowserState();
     const p = st.projects.find((x) => x.id === threadId);
     if (p) {
@@ -3018,7 +3047,7 @@ export const ipc = {
   },
 
   async markNotesDispatched(threadId: string): Promise<number> {
-    if (isTauriRuntime()) return invoke<number>('mark_notes_dispatched', { threadId });
+    if (hasLiveBackendTransport()) return invoke<number>('mark_notes_dispatched', { threadId });
     const st = loadBrowserState();
     const p = st.projects.find((x) => x.id === threadId);
     if (!p) return 0;
@@ -3035,12 +3064,12 @@ export const ipc = {
   },
 
   async listGlobalAgents(): Promise<GlobalAgent[]> {
-    if (isTauriRuntime()) return invoke<GlobalAgent[]>('list_global_agents');
+    if (hasLiveBackendTransport()) return invoke<GlobalAgent[]>('list_global_agents');
     return structuredClone(loadBrowserState().globalAgents);
   },
 
   async createGlobalAgent(req: CreateGlobalAgentRequest): Promise<GlobalAgent> {
-    if (isTauriRuntime()) return invoke<GlobalAgent>('create_global_agent', { req });
+    if (hasLiveBackendTransport()) return invoke<GlobalAgent>('create_global_agent', { req });
     const st = loadBrowserState();
     const handle = req.handle.startsWith('@') ? req.handle : `@${req.handle}`;
     const scope = req.memoryScope ?? 'project';
@@ -3064,7 +3093,7 @@ export const ipc = {
   },
 
   async updateGlobalAgent(req: UpdateGlobalAgentRequest): Promise<GlobalAgent> {
-    if (isTauriRuntime()) return invoke<GlobalAgent>('update_global_agent', { req });
+    if (hasLiveBackendTransport()) return invoke<GlobalAgent>('update_global_agent', { req });
     const st = loadBrowserState();
     const idx = st.globalAgents.findIndex((a) => a.id === req.id);
     if (idx < 0) throw new Error(`Agent not found: ${req.id}`);
@@ -3092,14 +3121,14 @@ export const ipc = {
   },
 
   async deleteGlobalAgent(agentId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('delete_global_agent', { agentId });
+    if (hasLiveBackendTransport()) return invoke<void>('delete_global_agent', { agentId });
     const st = loadBrowserState();
     st.globalAgents = st.globalAgents.filter((a) => a.id !== agentId);
     saveBrowserState();
   },
 
   async queryMemories(req: MemoryQueryRequest): Promise<AgentMemoryItem[]> {
-    if (isTauriRuntime()) return invoke<AgentMemoryItem[]>('query_memories', { req });
+    if (hasLiveBackendTransport()) return invoke<AgentMemoryItem[]>('query_memories', { req });
     const st = loadBrowserState();
     const all = st.globalAgents.flatMap((a) => a.memoryItems.map((m) => ({ ...m, agentId: m.agentId ?? a.id })));
     const q = (req.query ?? '').trim().toLowerCase();
@@ -3119,7 +3148,7 @@ export const ipc = {
   },
 
   async upsertMemory(req: MemoryUpsertRequest): Promise<AgentMemoryItem> {
-    if (isTauriRuntime()) return invoke<AgentMemoryItem>('upsert_memory', { req });
+    if (hasLiveBackendTransport()) return invoke<AgentMemoryItem>('upsert_memory', { req });
     const st = loadBrowserState();
     const now = new Date().toISOString();
     const item: AgentMemoryItem = {
@@ -3145,7 +3174,7 @@ export const ipc = {
   },
 
   async deleteMemory(memoryId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('delete_memory', { memoryId });
+    if (hasLiveBackendTransport()) return invoke<void>('delete_memory', { memoryId });
     const st = loadBrowserState();
     st.globalAgents = st.globalAgents.map((a) => ({
       ...a,
@@ -3155,7 +3184,7 @@ export const ipc = {
   },
 
   async toggleMemory(memoryId: string, enabled: boolean): Promise<AgentMemoryItem> {
-    if (isTauriRuntime()) return invoke<AgentMemoryItem>('toggle_memory', { memoryId, enabled });
+    if (hasLiveBackendTransport()) return invoke<AgentMemoryItem>('toggle_memory', { memoryId, enabled });
     const st = loadBrowserState();
     let found: AgentMemoryItem | null = null;
     st.globalAgents = st.globalAgents.map((a) => ({
@@ -3174,12 +3203,12 @@ export const ipc = {
   },
 
   async listExtensions(): Promise<KeelExtension[]> {
-    if (isTauriRuntime()) return invoke<KeelExtension[]>('list_extensions');
+    if (hasLiveBackendTransport()) return invoke<KeelExtension[]>('list_extensions');
     return structuredClone(loadBrowserState().extensions);
   },
 
   async toggleExtensionInstall(extId: string, installed: boolean): Promise<KeelExtension> {
-    if (isTauriRuntime()) return invoke<KeelExtension>('toggle_extension_install', { extId, installed });
+    if (hasLiveBackendTransport()) return invoke<KeelExtension>('toggle_extension_install', { extId, installed });
     const st = loadBrowserState();
     const ext = st.extensions.find((e) => e.id === extId);
     if (!ext) throw new Error(`Extension not found: ${extId}`);
@@ -3189,7 +3218,7 @@ export const ipc = {
   },
 
   async toggleExtensionConnect(extId: string, connected: boolean): Promise<KeelExtension> {
-    if (isTauriRuntime()) return invoke<KeelExtension>('toggle_extension_connect', { extId, connected });
+    if (hasLiveBackendTransport()) return invoke<KeelExtension>('toggle_extension_connect', { extId, connected });
     const st = loadBrowserState();
     const ext = st.extensions.find((e) => e.id === extId);
     if (!ext) throw new Error(`Extension not found: ${extId}`);
@@ -3200,7 +3229,7 @@ export const ipc = {
   },
 
   async extList(): Promise<ExtensionDescriptor[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       try {
         return await invoke<ExtensionDescriptor[]>('ext_list');
       } catch (err) {
@@ -3213,7 +3242,7 @@ export const ipc = {
   },
 
   async extToggle(req: ExtToggleRequest): Promise<ExtensionDescriptor> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtensionDescriptor>('ext_toggle', { req });
     }
     const list = listBrowserExtensionDescriptors();
@@ -3255,7 +3284,7 @@ export const ipc = {
   },
 
   async extLinkDevDir(path: string): Promise<ExtensionDescriptor> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtensionDescriptor>('ext_link_dev_dir', { path });
     }
     const cleanPath = path.trim().replace(/\/+$/, '');
@@ -3311,7 +3340,7 @@ export const ipc = {
   },
 
   async extInstallArchive(archivePath: string): Promise<ExtensionDescriptor> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtensionDescriptor>('ext_install_archive', { archivePath });
     }
     const cleanPath = archivePath.trim();
@@ -3373,7 +3402,7 @@ export const ipc = {
   },
 
   async extReload(extId: string): Promise<ExtReloadResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtReloadResult>('ext_reload', { extId });
     }
     const target = listBrowserExtensionDescriptors().find((e) => e.id === extId);
@@ -3400,7 +3429,7 @@ export const ipc = {
   },
 
   async extRemove(req: ExtRemoveRequest): Promise<ExtRemoveResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtRemoveResult>('ext_remove', { req });
     }
     const list = listBrowserExtensionDescriptors();
@@ -3429,7 +3458,7 @@ export const ipc = {
   },
 
   async extApproveOrigin(req: ExtApproveOriginRequest): Promise<ExtensionGrantRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtensionGrantRecord>('ext_approve_origin', { req });
     }
     const target = listBrowserExtensionDescriptors().find((e) => e.id === req.extId);
@@ -3466,7 +3495,7 @@ export const ipc = {
   },
 
   async extReadBundle(req: ExtReadBundleRequest): Promise<ExtBundlePayload> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtBundlePayload>('ext_read_bundle', { req });
     }
     const target = listBrowserExtensionDescriptors().find((e) => e.id === req.extId);
@@ -3502,21 +3531,21 @@ export const ipc = {
   },
 
   async extHostCall(req: ExtHostCallRequest): Promise<ExtHostCallResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtHostCallResponse>('ext_host_call', { req });
     }
     return handleBrowserExtHostCall(req);
   },
 
   async worktreeList(repoPath: string): Promise<WorktreeInfo[]> {
-    if (isTauriRuntime()) return invoke<WorktreeInfo[]>('worktree_list', { repoPath });
+    if (hasLiveBackendTransport()) return invoke<WorktreeInfo[]>('worktree_list', { repoPath });
     return [
       { path: repoPath, branch: 'main', head: 'HEAD', isMain: true, locked: false },
     ];
   },
 
   async worktreeCreate(repoPath: string, branch: string, baseRef?: string): Promise<WorktreeInfo> {
-    if (isTauriRuntime()) return invoke<WorktreeInfo>('worktree_create', { repoPath, branch, baseRef });
+    if (hasLiveBackendTransport()) return invoke<WorktreeInfo>('worktree_create', { repoPath, branch, baseRef });
     const safe = branch.replace(/[^a-zA-Z0-9_-]+/g, '-');
     return {
       path: `${repoPath}/.keel-worktrees/${safe}`,
@@ -3528,11 +3557,11 @@ export const ipc = {
   },
 
   async worktreeRemove(repoPath: string, worktreePath: string, force = false): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('worktree_remove', { repoPath, worktreePath, force });
+    if (hasLiveBackendTransport()) return invoke<void>('worktree_remove', { repoPath, worktreePath, force });
   },
 
   async gitDiffSummary(repoPath: string): Promise<GitDiffResponse> {
-    if (isTauriRuntime()) return invoke<GitDiffResponse>('git_diff_summary', { repoPath });
+    if (hasLiveBackendTransport()) return invoke<GitDiffResponse>('git_diff_summary', { repoPath });
     const st = loadBrowserState();
     const matching = st.projects.find((p) => p.files.length > 0);
     const files = matching?.files ?? [];
@@ -3547,7 +3576,7 @@ export const ipc = {
   },
 
   async gitCreatePr(req: CreatePrRequest): Promise<CreatePrResponse> {
-    if (isTauriRuntime()) return invoke<CreatePrResponse>('git_create_pr', { req });
+    if (hasLiveBackendTransport()) return invoke<CreatePrResponse>('git_create_pr', { req });
     const prNumber = 43 + Math.floor(Math.random() * 10);
     return {
       prNumber,
@@ -3558,12 +3587,11 @@ export const ipc = {
   },
 
   async openInEditor(path: string, editor: string): Promise<string> {
-    if (isTauriRuntime()) return invoke<string>('open_in_editor', { path, editor });
-    return `已在 ${editor} 中打开`;
+    return getHostShellBridge().openInEditor(path, editor);
   },
 
   async readLocalFile(path: string, baseDir?: string | null): Promise<LocalFilePreviewResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<LocalFilePreviewResponse>('read_local_file', {
         path,
         baseDir: baseDir ?? null,
@@ -3592,7 +3620,7 @@ export const ipc = {
   },
 
   async getStarterPrompts(req: GetStarterPromptsRequest): Promise<StarterPromptsResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<StarterPromptsResponse>('get_starter_prompts', { req });
     }
     const st = loadBrowserState();
@@ -3825,7 +3853,7 @@ export const ipc = {
   },
 
   async ptySpawn(req: PtySpawnRequest): Promise<PtyInfo> {
-    if (isTauriRuntime()) return invoke<PtyInfo>('pty_spawn', { req });
+    if (hasLiveBackendTransport()) return invoke<PtyInfo>('pty_spawn', { req });
     const info: PtyInfo = {
       sessionKey: req.sessionKey,
       cwd: req.cwd,
@@ -3843,7 +3871,7 @@ export const ipc = {
   },
 
   async ptyWrite(sessionKey: string, data: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('pty_write', { sessionKey, data });
+    if (hasLiveBackendTransport()) return invoke<void>('pty_write', { sessionKey, data });
     const cmd = data.trim();
     if (!cmd) return;
     setTimeout(() => {
@@ -3862,32 +3890,32 @@ export const ipc = {
   },
 
   async ptyResize(sessionKey: string, cols: number, rows: number): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('pty_resize', { sessionKey, cols, rows });
+    if (hasLiveBackendTransport()) return invoke<void>('pty_resize', { sessionKey, cols, rows });
   },
 
   async ptyKill(sessionKey: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('pty_kill', { sessionKey });
+    if (hasLiveBackendTransport()) return invoke<void>('pty_kill', { sessionKey });
     browserPtys.delete(sessionKey);
     emitLocal<PtyExitEvent>('pty:exit', { sessionKey, exitCode: 0 });
   },
 
   async ptySnapshot(sessionKey: string): Promise<string | null> {
-    if (isTauriRuntime()) return invoke<string | null>('pty_snapshot', { sessionKey });
+    if (hasLiveBackendTransport()) return invoke<string | null>('pty_snapshot', { sessionKey });
     return null;
   },
 
   async ptyList(): Promise<PtyInfo[]> {
-    if (isTauriRuntime()) return invoke<PtyInfo[]>('pty_list');
+    if (hasLiveBackendTransport()) return invoke<PtyInfo[]>('pty_list');
     return Array.from(browserPtys.values());
   },
 
   async probeEngines(): Promise<EngineInfo[]> {
-    if (isTauriRuntime()) return invoke<EngineInfo[]>('probe_engines');
+    if (hasLiveBackendTransport()) return invoke<EngineInfo[]>('probe_engines');
     return buildBrowserEngines(loadBrowserState().settings);
   },
 
   async testAcpEngine(req: AcpTestRequest): Promise<AcpTestResult> {
-    if (isTauriRuntime()) return invoke<AcpTestResult>('test_acp_engine', { req });
+    if (hasLiveBackendTransport()) return invoke<AcpTestResult>('test_acp_engine', { req });
     return {
       ok: false,
       command: req.command ?? req.engineId ?? '',
@@ -3910,7 +3938,7 @@ export const ipc = {
     cwd?: string | null,
     refresh?: boolean,
   ): Promise<AcpEngineConfigState> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpEngineConfigState>('get_acp_config_options', {
         engine,
         threadId: threadId ?? null,
@@ -3922,7 +3950,7 @@ export const ipc = {
   },
 
   async setAcpConfigOption(req: SetAcpConfigRequest): Promise<AcpEngineConfigState> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpEngineConfigState>('set_acp_config_option', { req });
     }
     const rec = getOrInitBrowserEngineRecord(req.engine);
@@ -3947,12 +3975,12 @@ export const ipc = {
   },
 
   async listAcpSessions(): Promise<AcpSessionInfo[]> {
-    if (isTauriRuntime()) return invoke<AcpSessionInfo[]>('list_acp_sessions');
+    if (hasLiveBackendTransport()) return invoke<AcpSessionInfo[]>('list_acp_sessions');
     return Array.from(browserSessions.values());
   },
 
   async startAcpSession(threadId: string, engine: EngineId, cwd: string): Promise<AcpSessionInfo> {
-    if (isTauriRuntime()) return invoke<AcpSessionInfo>('start_acp_session', { threadId, engine, cwd });
+    if (hasLiveBackendTransport()) return invoke<AcpSessionInfo>('start_acp_session', { threadId, engine, cwd });
     const sessionId = `sim-${engine.toLowerCase()}-${Date.now()}`;
     const info: AcpSessionInfo = {
       sessionId,
@@ -3971,7 +3999,7 @@ export const ipc = {
   async summarizeThreadTitle(
     req: SummarizeThreadTitleRequest,
   ): Promise<SummarizeThreadTitleResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SummarizeThreadTitleResponse>('summarize_thread_title', { req });
     }
     const st = loadBrowserState();
@@ -4003,7 +4031,7 @@ export const ipc = {
   },
 
   async sendAcpPrompt(req: AcpPromptRequest): Promise<AcpPromptResponse> {
-    if (isTauriRuntime()) return invoke<AcpPromptResponse>('send_acp_prompt', { req });
+    if (hasLiveBackendTransport()) return invoke<AcpPromptResponse>('send_acp_prompt', { req });
     const st = loadBrowserState();
     const sessionId = `sim-${req.engine.toLowerCase()}-${req.threadId}`;
     const turnId = `turn-${Date.now()}`;
@@ -4274,7 +4302,7 @@ export const ipc = {
   },
 
   async cancelAcpSession(sessionId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('cancel_acp_session', { sessionId });
+    if (hasLiveBackendTransport()) return invoke<void>('cancel_acp_session', { sessionId });
     const m = /^sim-[^-]+-(.+)$/.exec(sessionId);
     if (m) browserCancelThreads.add(m[1]);
     emitLocal<AcpSessionClosedEvent>('acp:session_closed', {
@@ -4286,7 +4314,7 @@ export const ipc = {
   },
 
   async cancelAcpThread(threadId: string): Promise<boolean> {
-    if (isTauriRuntime()) return invoke<boolean>('cancel_acp_thread', { threadId });
+    if (hasLiveBackendTransport()) return invoke<boolean>('cancel_acp_thread', { threadId });
     browserCancelThreads.add(threadId);
     const bq = browserThreadQueues.get(threadId);
     if (bq) {
@@ -4311,7 +4339,7 @@ export const ipc = {
   },
 
   async getThreadQueueSnapshot(threadId: string): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('get_thread_queue_snapshot', { threadId });
     }
     return buildBrowserQueueSnapshot(threadId);
@@ -4320,7 +4348,7 @@ export const ipc = {
   async enqueueThreadPrompt(
     req: EnqueueThreadPromptRequest,
   ): Promise<EnqueueThreadPromptResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EnqueueThreadPromptResponse>('enqueue_thread_prompt', { req });
     }
     const bq = getOrInitBrowserQueue(req.threadId);
@@ -4379,7 +4407,7 @@ export const ipc = {
     messageId: string,
     mode: QueuedSendNowMode = 'auto',
   ): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('send_queued_message_now', {
         threadId,
         messageId,
@@ -4419,7 +4447,7 @@ export const ipc = {
   },
 
   async sendAllQueuedMessages(req: SendAllQueuedRequest): Promise<SendAllQueuedResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SendAllQueuedResponse>('send_all_queued_messages', { req });
     }
     const bq = getOrInitBrowserQueue(req.threadId);
@@ -4463,7 +4491,7 @@ export const ipc = {
   },
 
   async resumeThreadQueue(threadId: string): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('resume_thread_queue', { threadId });
     }
     const bq = getOrInitBrowserQueue(threadId);
@@ -4476,7 +4504,7 @@ export const ipc = {
   },
 
   async clearThreadQueue(threadId: string): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('clear_thread_queue', { threadId });
     }
     const bq = getOrInitBrowserQueue(threadId);
@@ -4491,7 +4519,7 @@ export const ipc = {
   async updateQueuedMessage(
     req: UpdateQueuedMessageRequest,
   ): Promise<UpdateQueuedMessageResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<UpdateQueuedMessageResponse>('update_queued_message', { req });
     }
     const bq = getOrInitBrowserQueue(req.threadId);
@@ -4518,7 +4546,7 @@ export const ipc = {
   },
 
   async manageQueuedEditLease(req: ManageQueuedEditLeaseRequest): Promise<EditLeaseResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EditLeaseResult>('manage_queued_edit_lease', { req });
     }
     const bq = getOrInitBrowserQueue(req.threadId);
@@ -4546,7 +4574,7 @@ export const ipc = {
   },
 
   async moveQueuedMessage(req: MoveQueuedMessageRequest): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('move_queued_message', { req });
     }
     const bq = getOrInitBrowserQueue(req.threadId);
@@ -4573,7 +4601,7 @@ export const ipc = {
   },
 
   async deleteQueuedMessage(threadId: string, messageId: string): Promise<ThreadQueueSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadQueueSnapshot>('delete_queued_message', { threadId, messageId });
     }
     const bq = getOrInitBrowserQueue(threadId);
@@ -4585,21 +4613,21 @@ export const ipc = {
   },
 
   async respondAcpPermission(requestId: string, optionId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('respond_acp_permission', { requestId, optionId });
+    if (hasLiveBackendTransport()) return invoke<void>('respond_acp_permission', { requestId, optionId });
   },
 
   async closeAcpSession(sessionId: string): Promise<void> {
-    if (isTauriRuntime()) return invoke<void>('close_acp_session', { sessionId });
+    if (hasLiveBackendTransport()) return invoke<void>('close_acp_session', { sessionId });
     browserSessions.delete(sessionId);
   },
 
   async getMcpHubInfo(): Promise<McpHubInfo> {
-    if (isTauriRuntime()) return invoke<McpHubInfo>('get_mcp_hub_info');
+    if (hasLiveBackendTransport()) return invoke<McpHubInfo>('get_mcp_hub_info');
     return { ...structuredClone(INITIAL_MCP_HUB), connectedSessions: browserSessions.size };
   },
 
   async startSwarmRun(req: SwarmStartRequest): Promise<SwarmRunResponse> {
-    if (isTauriRuntime()) return invoke<SwarmRunResponse>('start_swarm_run', { req });
+    if (hasLiveBackendTransport()) return invoke<SwarmRunResponse>('start_swarm_run', { req });
     const st = loadBrowserState();
     const thread = st.projects.find((x) => x.id === req.threadId);
     const runId = `swarm-${Date.now()}`;
@@ -4860,7 +4888,7 @@ export const ipc = {
   },
 
   async dispatchSwarmWorker(req: DispatchSwarmWorkerRequest): Promise<WorkerNode> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkerNode>('dispatch_swarm_worker', { req });
     }
     const cleanSlug =
@@ -4967,7 +4995,7 @@ export const ipc = {
     engine: EngineId,
     text: string,
   ): Promise<SwarmBoardPost> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SwarmBoardPost>('post_swarm_board_message', { threadId, from, engine, text });
     }
     const post: SwarmBoardPost = {
@@ -5021,7 +5049,7 @@ export const ipc = {
     workerSlug: string,
     instruction: string,
   ): Promise<SwarmBoardPost> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SwarmBoardPost>('steer_swarm_worker', { threadId, workerSlug, instruction });
     }
     const mention = workerSlug.startsWith('@') ? workerSlug : `@${workerSlug}`;
@@ -5030,7 +5058,7 @@ export const ipc = {
 
   /* ── Unified Orchestration V2 Commands ── */
   async delegateChildTask(req: DelegateTaskRequest): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('delegate_child_task', { req });
     }
     const st = loadBrowserState();
@@ -5106,7 +5134,7 @@ export const ipc = {
   },
 
   async sendChildThreadMessage(req: SendChildMessageRequest): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('send_child_thread_message', { req });
     }
     const st = loadBrowserState();
@@ -5145,7 +5173,7 @@ export const ipc = {
   },
 
   async replyDelegatedQuestion(req: ReplyDelegatedQuestionRequest): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('reply_delegated_question', { req });
     }
     const st = loadBrowserState();
@@ -5186,7 +5214,7 @@ export const ipc = {
   },
 
   async cancelDelegatedChild(childThreadId: string): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('cancel_delegated_child', { childThreadId });
     }
     browserCancelThreads.add(childThreadId);
@@ -5222,7 +5250,7 @@ export const ipc = {
   },
 
   async handoffThread(req: HandoffThreadRequest): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('handoff_thread', { req });
     }
     const st = loadBrowserState();
@@ -5354,7 +5382,7 @@ export const ipc = {
   },
 
   async listChildThreads(parentThreadId: string): Promise<ProjectRun[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun[]>('list_child_threads', { parentThreadId });
     }
     const st = loadBrowserState();
@@ -5362,7 +5390,7 @@ export const ipc = {
   },
 
   async getRuntimeDiagnostics(): Promise<RuntimeDiagnostics> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RuntimeDiagnostics>('get_runtime_diagnostics');
     }
     const st = loadBrowserState();
@@ -5392,109 +5420,56 @@ export const ipc = {
   },
 
   async clearRuntimeLogs(): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<void>('clear_runtime_logs');
     }
     browserDiagnosticLogs.length = 0;
   },
 
   async toggleDevtools(): Promise<boolean> {
-    if (isTauriRuntime()) {
-      return invoke<boolean>('toggle_devtools');
-    }
-    browserDiagnosticLogs.push({
-      timestamp: new Date().toISOString(),
-      level: 'INFO',
-      target: 'keel_lib::diagnostics',
-      message: '浏览器预览模式请直接使用浏览器开发者工具快捷键 (⌘⌥I / Ctrl+Shift+I)',
-    });
-    return false;
+    return getHostShellBridge().toggleDevtools();
   },
 
   async readClipboardText(): Promise<string> {
-    if (isTauriRuntime()) {
-      try {
-        return await invoke<string>('read_clipboard_text');
-      } catch {
-        // fall through to Web Clipboard API
-      }
-    }
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-      return navigator.clipboard.readText();
-    }
-    return '';
+    return getHostShellBridge().readClipboardText();
   },
 
   async writeClipboardText(text: string): Promise<void> {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return;
-      } catch {
-        // fall through to native OS clipboard command when WebView blocks async clipboard writes
-      }
-    }
-    if (isTauriRuntime()) {
-      await invoke<void>('write_clipboard_text', { text });
-      return;
-    }
-    throw new Error('Clipboard write unavailable');
+    return getHostShellBridge().writeClipboardText(text);
   },
 
   async launchSelfDebugInstance(
     repoPath?: string | null,
     webOnly?: boolean,
   ): Promise<SelfDebugLaunchResult> {
-    if (isTauriRuntime()) {
-      return invoke<SelfDebugLaunchResult>('launch_self_debug_instance', {
-        repoPath: repoPath ?? null,
-        webOnly: Boolean(webOnly),
-      });
-    }
-    const mode = webOnly ? 'web-only' : 'tauri-dev';
-    browserDiagnosticLogs.push({
-      timestamp: new Date().toISOString(),
-      level: 'WARN',
-      target: 'keel_lib::diagnostics',
-      message: `浏览器预览模式无法直接拉起本地子进程，请在终端执行 pnpm ${webOnly ? 'self:web' : 'self:debug'}`,
+    return getHostShellBridge().invokeHost<SelfDebugLaunchResult>('launch_self_debug_instance', {
+      repoPath: repoPath ?? null,
+      webOnly: Boolean(webOnly),
     });
-    return {
-      instanceId: null,
-      pid: null,
-      mode,
-      message: `浏览器预览模式不支持直接拉起桌面进程；请在终端运行 pnpm ${webOnly ? 'self:web' : 'self:debug'}。`,
-    };
   },
 
   async listSelfDebugInstances(): Promise<SelfDebugInstanceInfo[]> {
-    if (isTauriRuntime()) {
-      return invoke<SelfDebugInstanceInfo[]>('list_self_debug_instances');
-    }
-    return [];
+    return getHostShellBridge().invokeHost<SelfDebugInstanceInfo[]>('list_self_debug_instances');
   },
 
   async getSelfDebugLogs(instanceId: string, limit?: number): Promise<SelfDebugLogLine[]> {
-    if (isTauriRuntime()) {
-      return invoke<SelfDebugLogLine[]>('get_self_debug_logs', {
-        instanceId,
-        limit: limit ?? null,
-      });
-    }
-    return [];
+    return getHostShellBridge().invokeHost<SelfDebugLogLine[]>('get_self_debug_logs', {
+      instanceId,
+      limit: limit ?? null,
+    });
   },
 
   async stopSelfDebugInstance(instanceId: string): Promise<SelfDebugInstanceInfo> {
-    if (isTauriRuntime()) {
-      return invoke<SelfDebugInstanceInfo>('stop_self_debug_instance', { instanceId });
-    }
-    throw new Error('浏览器预览模式无托管沙箱实例');
+    return getHostShellBridge().invokeHost<SelfDebugInstanceInfo>('stop_self_debug_instance', {
+      instanceId,
+    });
   },
 
   async runSelfCheck(
     repoPath?: string | null,
     scope: 'frontend' | 'rust' | 'all' = 'all',
   ): Promise<SelfCheckResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SelfCheckResult>('run_self_check', {
         repoPath: repoPath ?? null,
         scope,
@@ -5520,7 +5495,7 @@ export const ipc = {
 
   /* ── Multi-Device Co-Connection (Pure Rust iroh P2P) ── */
   async p2pStatus(): Promise<P2pStatusInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<P2pStatusInfo>('p2p_status');
     }
     return {
@@ -5536,7 +5511,7 @@ export const ipc = {
   },
 
   async p2pStartSharing(hostName?: string | null, relayUrl?: string | null): Promise<P2pStatusInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<P2pStatusInfo>('p2p_start_sharing', {
         hostName: hostName ?? null,
         relayUrl: relayUrl ?? null,
@@ -5546,7 +5521,7 @@ export const ipc = {
   },
 
   async p2pStopSharing(): Promise<P2pStatusInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<P2pStatusInfo>('p2p_stop_sharing');
     }
     return this.p2pStatus();
@@ -5556,7 +5531,7 @@ export const ipc = {
     ttlSecs = 600,
     scopes?: DeviceScope[] | null,
   ): Promise<PairingTicketInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PairingTicketInfo>('p2p_create_pairing_ticket', {
         ttlSecs,
         scopes: scopes ?? null,
@@ -5566,28 +5541,28 @@ export const ipc = {
   },
 
   async p2pListPairedDevices(): Promise<PairedDevice[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PairedDevice[]>('p2p_list_paired_devices');
     }
     return [];
   },
 
   async p2pRevokeDevice(endpointId: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('p2p_revoke_device', { endpointId });
     }
     return false;
   },
 
   async remoteListHosts(): Promise<RemoteHostStatus[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RemoteHostStatus[]>('remote_list_hosts');
     }
     return [];
   },
 
   async remotePairHost(uri: string, deviceName?: string | null): Promise<RemoteHostStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RemoteHostStatus>('remote_pair_host', {
         uri,
         deviceName: deviceName ?? null,
@@ -5597,20 +5572,20 @@ export const ipc = {
   },
 
   async remoteConnectHost(endpointId: string): Promise<RemoteHostStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RemoteHostStatus>('remote_connect_host', { endpointId });
     }
     throw new Error('浏览器预览模式不支持连接远端 iroh 主机');
   },
 
   async remoteDisconnectHost(endpointId: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<void>('remote_disconnect_host', { endpointId });
     }
   },
 
   async remoteRemoveHost(endpointId: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('remote_remove_host', { endpointId });
     }
     return false;
@@ -5618,64 +5593,19 @@ export const ipc = {
 
   /* ── Online Auto-Updater & Blind Push Webhook ── */
   async updaterCheck(force?: boolean, releaseTag?: string): Promise<UpdateCheckResult> {
-    if (isTauriRuntime()) {
-      return invoke<UpdateCheckResult>('updater_check', {
-        req: { force: Boolean(force), releaseTag: releaseTag ?? null },
-      });
-    }
-    const st = loadBrowserState();
-    const baseUrl = (st.settings.updateGiteaUrl || 'https://github.com').replace(/\/+$/, '');
-    const repo = (st.settings.updateGiteaRepo || 'langchou/keel').replace(/^\/+|\/+$/g, '');
-    const releaseBase = /^https?:\/\/api\.github\.com$/i.test(baseUrl)
-      ? 'https://github.com'
-      : baseUrl;
-    return {
-      currentVersion: APP_BUILD_VERSION,
-      latestVersion: APP_BUILD_VERSION,
-      releaseTag: releaseTag || `v${APP_BUILD_VERSION}`,
-      hasUpdate: false,
-      releaseName: `Keel ${releaseTag || `v${APP_BUILD_VERSION}`}（浏览器预览）`,
-      releaseNotes:
-        '当前运行于浏览器预览模式，无法直接检查或安装桌面端更新；请在 Keel 桌面端检查在线更新。',
-      publishedAt: null,
-      htmlUrl: `${releaseBase}/${repo}/releases`,
-      matchedAsset: null,
-      allAssets: [],
-      authSource: st.settings.updateGiteaToken?.trim() ? 'settings' : 'none',
-      checkedAt: new Date().toISOString(),
-      error: null,
-    };
+    return getHostShellBridge().invokeHost<UpdateCheckResult>('updater_check', {
+      req: { force: Boolean(force), releaseTag: releaseTag ?? null },
+    });
   },
 
   async updaterInstall(releaseTag?: string): Promise<UpdateInstallResult> {
-    if (isTauriRuntime()) {
-      return invoke<UpdateInstallResult>('updater_install', {
-        req: { releaseTag: releaseTag ?? null },
-      });
-    }
-    const cleanVer = (releaseTag ?? APP_BUILD_VERSION).replace(/^v/i, '');
-    emitLocal<UpdateProgressEvent>('updater:progress', {
-      stage: 'error',
-      version: cleanVer,
-      percent: null,
-      downloadedBytes: null,
-      totalBytes: null,
-      message: '浏览器预览模式不支持下载并替换本地安装包',
+    return getHostShellBridge().invokeHost<UpdateInstallResult>('updater_install', {
+      req: { releaseTag: releaseTag ?? null },
     });
-    return {
-      ok: false,
-      version: cleanVer,
-      downloadedPath: '',
-      installedPath: null,
-      relaunchTriggered: false,
-      readyToRestart: false,
-      sha256Verified: false,
-      message: '浏览器预览模式不支持下载并替换本地安装包，请在 Keel 桌面端执行在线更新。',
-    };
   },
 
   async updaterGetState(): Promise<UpdaterStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<UpdaterStateSnapshot>('updater_get_state');
     }
     const fallback: UpdaterStateSnapshot = {
@@ -5700,7 +5630,7 @@ export const ipc = {
   },
 
   async updaterMarkVersionSeen(version?: string): Promise<UpdaterStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<UpdaterStateSnapshot>('updater_mark_version_seen', {
         version: version ?? null,
       });
@@ -5726,17 +5656,9 @@ export const ipc = {
   },
 
   async updaterRelaunch(req?: UpdateRelaunchRequest): Promise<UpdateRelaunchResult> {
-    if (isTauriRuntime()) {
-      return invoke<UpdateRelaunchResult>('updater_relaunch', {
-        req: req ?? null,
-      });
-    }
-    return {
-      ok: false,
-      version: (req?.version ?? APP_BUILD_VERSION).replace(/^v/i, ''),
-      relaunchTriggered: false,
-      message: '浏览器预览模式不支持重启替换本地应用包，请在 Keel 桌面端操作。',
-    };
+    return getHostShellBridge().invokeHost<UpdateRelaunchResult>('updater_relaunch', {
+      req: req ?? null,
+    });
   },
 
   async updaterTestPushWebhook(webhookUrl: string): Promise<PushWebhookTestResult> {
@@ -5747,7 +5669,7 @@ export const ipc = {
         message: '请输入以 http:// 或 https:// 开头的有效 Bark / Webhook 地址',
       };
     }
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PushWebhookTestResult>('updater_test_push_webhook', {
         webhookUrl: trimmed,
       });
@@ -5760,14 +5682,14 @@ export const ipc = {
 
   /* ── Keel v2 Personal Mesh Topology, Governance & Shared BOTs ── */
   async meshGetStatus(): Promise<MeshStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshStatusSnapshot>('mesh_get_status');
     }
     return structuredClone(loadBrowserMeshState().status);
   },
 
   async meshInitIdentity(meshName?: string | null): Promise<MeshInitResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshInitResult>('mesh_init_identity', {
         meshName: meshName ?? null,
       });
@@ -5838,7 +5760,7 @@ export const ipc = {
   async meshCreateEnrollTicket(
     req?: MeshCreateEnrollTicketRequest | null,
   ): Promise<MeshEnrollTicketResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshEnrollTicketResult>('mesh_create_enroll_ticket', {
         req: req ?? null,
       });
@@ -5872,7 +5794,7 @@ export const ipc = {
   },
 
   async meshEnrollDevice(req: MeshEnrollDeviceRequest): Promise<MeshStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshStatusSnapshot>('mesh_enroll_device', { req });
     }
     const trimmed = req.ticketUri.trim();
@@ -5935,14 +5857,14 @@ export const ipc = {
   },
 
   async meshListNodes(): Promise<MeshNodeRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshNodeRecord[]>('mesh_list_nodes');
     }
     return structuredClone(loadBrowserMeshState().status.nodes);
   },
 
   async meshRevokeNode(req: MeshRevokeNodeRequest): Promise<MeshStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshStatusSnapshot>('mesh_revoke_node', { req });
     }
     enforceBrowserGuardMode('RevokeNode');
@@ -5962,7 +5884,7 @@ export const ipc = {
   },
 
   async meshUpdateInboundPolicy(policy: LocalInboundPolicy): Promise<LocalInboundPolicy> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<LocalInboundPolicy>('mesh_update_inbound_policy', { policy });
     }
     enforceBrowserGuardMode('ModifyInboundPolicy');
@@ -5987,7 +5909,7 @@ export const ipc = {
   },
 
   async meshProbeCapabilities(): Promise<NodeCapabilityManifest> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<NodeCapabilityManifest>('mesh_probe_capabilities');
     }
     const st = loadBrowserMeshState();
@@ -6014,7 +5936,7 @@ export const ipc = {
   async meshConfigureNodeTransport(
     req: MeshConfigureNodeTransportRequest,
   ): Promise<MeshStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshStatusSnapshot>('mesh_configure_node_transport', { req });
     }
     enforceBrowserGuardMode('ModifyInboundPolicy');
@@ -6045,7 +5967,7 @@ export const ipc = {
   },
 
   async meshProbeNodeTransport(nodeId: string): Promise<MeshProbeNodeTransportResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshProbeNodeTransportResult>('mesh_probe_node_transport', { nodeId });
     }
     const st = loadBrowserMeshState();
@@ -6065,7 +5987,7 @@ export const ipc = {
   async meshEnrollServerViaSsh(
     req: MeshEnrollServerViaSshRequest,
   ): Promise<MeshEnrollServerViaSshResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshEnrollServerViaSshResult>('mesh_enroll_server_via_ssh', { req });
     }
     enforceBrowserGuardMode('CreateEnrollTicket');
@@ -6120,21 +6042,21 @@ export const ipc = {
   },
 
   async meshPrebindServerSsh(req: MeshPrebindServerSshRequest): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('mesh_prebind_server_ssh', { req });
     }
     return Boolean(req.sshTarget.trim());
   },
 
   async listSharedBots(): Promise<SharedBotRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SharedBotRecord[]>('list_shared_bots');
     }
     return structuredClone(loadBrowserMeshState().bots);
   },
 
   async upsertSharedBot(req: UpsertSharedBotRequest): Promise<SharedBotRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SharedBotRecord>('upsert_shared_bot', { req });
     }
     const st = loadBrowserMeshState();
@@ -6196,7 +6118,7 @@ export const ipc = {
   },
 
   async deleteSharedBot(botId: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<void>('delete_shared_bot', { botId });
     }
     const st = loadBrowserMeshState();
@@ -6206,7 +6128,7 @@ export const ipc = {
 
   /* ── M3 Live Loopback Tunnels, Local-First Sync, Disk Budget GC & Shared BOT Execution ── */
   async meshListTunnels(): Promise<ActiveTunnelRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ActiveTunnelRecord[]>('mesh_list_tunnels');
     }
     const st = loadBrowserMeshState();
@@ -6214,7 +6136,7 @@ export const ipc = {
   },
 
   async meshOpenTunnel(req: OpenTunnelRequest): Promise<ActiveTunnelRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ActiveTunnelRecord>('mesh_open_tunnel', { req });
     }
     const st = loadBrowserMeshState();
@@ -6292,7 +6214,7 @@ export const ipc = {
   },
 
   async meshCloseTunnel(tunnelId: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('mesh_close_tunnel', { tunnelId });
     }
     const st = loadBrowserMeshState();
@@ -6303,7 +6225,7 @@ export const ipc = {
   },
 
   async meshSyncNow(req?: MeshSyncNowRequest | null): Promise<MeshSyncStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshSyncStatusSnapshot>('mesh_sync_now', { req: req ?? null });
     }
     const st = loadBrowserMeshState();
@@ -6348,7 +6270,7 @@ export const ipc = {
   },
 
   async meshTakeOverThread(req: MeshTakeOverThreadRequest): Promise<MeshTakeOverResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MeshTakeOverResult>('mesh_take_over_thread', { req });
     }
     await new Promise((r) => setTimeout(r, 280));
@@ -6402,7 +6324,7 @@ export const ipc = {
   },
 
   async meshDiskBudgetStatus(): Promise<DiskBudgetStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DiskBudgetStatusSnapshot>('mesh_disk_budget_status');
     }
     const st = loadBrowserMeshState();
@@ -6414,7 +6336,7 @@ export const ipc = {
   },
 
   async meshRunDiskGc(): Promise<DiskGcResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DiskGcResult>('mesh_run_disk_gc');
     }
     await new Promise((r) => setTimeout(r, 240));
@@ -6458,7 +6380,7 @@ export const ipc = {
   },
 
   async runSharedBot(botId: string, prompt?: string | null): Promise<SharedBotRunResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SharedBotRunResult>('run_shared_bot', {
         botId,
         prompt: prompt ?? null,
@@ -6507,7 +6429,7 @@ export const ipc = {
 
   /* ── M4 In-App Remote Desktop Media (`keel/media/1`) & Triple-Lock Consent ── */
   async meshDesktopStatus(): Promise<DesktopMediaStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopMediaStatusSnapshot>('mesh_desktop_status');
     }
     return buildBrowserDesktopStatusSnapshot();
@@ -6516,7 +6438,7 @@ export const ipc = {
   async meshRequestDesktopConsent(
     req: RequestDesktopConsentRequest,
   ): Promise<DesktopConsentRequestRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopConsentRequestRecord>('mesh_request_desktop_consent', { req });
     }
     pruneExpiredBrowserDesktopState();
@@ -6608,7 +6530,7 @@ export const ipc = {
   async meshRespondDesktopConsent(
     req: RespondDesktopConsentRequest,
   ): Promise<DesktopMediaStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopMediaStatusSnapshot>('mesh_respond_desktop_consent', { req });
     }
     pruneExpiredBrowserDesktopState();
@@ -6720,7 +6642,7 @@ export const ipc = {
   async meshDowngradeDesktopConsent(
     grantId?: string | null,
   ): Promise<DesktopMediaStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopMediaStatusSnapshot>('mesh_downgrade_desktop_consent', {
         grantId: grantId ?? null,
       });
@@ -6751,7 +6673,7 @@ export const ipc = {
   async meshStartDesktopStream(
     req: StartDesktopStreamRequest,
   ): Promise<DesktopViewportSessionRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopViewportSessionRecord>('mesh_start_desktop_stream', { req });
     }
     pruneExpiredBrowserDesktopState();
@@ -6934,7 +6856,7 @@ export const ipc = {
   },
 
   async meshStopDesktopSession(): Promise<DesktopMediaStatusSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DesktopMediaStatusSnapshot>('mesh_stop_desktop_session');
     }
     const stopped = stopBrowserDesktopStreamOnly();
@@ -6949,7 +6871,7 @@ export const ipc = {
   },
 
   async meshSendDesktopInput(req: SendDesktopInputRequest): Promise<SendDesktopInputResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SendDesktopInputResult>('mesh_send_desktop_input', { req });
     }
     pruneExpiredBrowserDesktopState();
@@ -7039,7 +6961,7 @@ export const ipc = {
   },
 
   async meshRequestDesktopKeyframe(): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('mesh_request_desktop_keyframe');
     }
     if (browserDesktopState.activeStream) {
@@ -7050,7 +6972,7 @@ export const ipc = {
   },
 
   async meshEmergencyKillDesktop(reason?: string | null): Promise<EmergencyKillDesktopResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EmergencyKillDesktopResult>('mesh_emergency_kill_desktop', {
         reason: reason ?? null,
       });
@@ -7059,7 +6981,7 @@ export const ipc = {
   },
 
   async meshReportPhysicalInput(): Promise<number> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<number>('mesh_report_physical_input');
     }
     browserDesktopState.physicalSuppressUntilMs = Date.now() + DESKTOP_PHYSICAL_SUPPRESS_MS;
@@ -7074,7 +6996,7 @@ export const ipc = {
     threadId?: string | null,
     engine?: EngineId | null,
   ): Promise<AcpSlashCommand[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpSlashCommand[]>('get_acp_slash_commands', {
         threadId: threadId ?? null,
         engine: engine ?? null,
@@ -7095,7 +7017,7 @@ export const ipc = {
   },
 
   async setAcpSessionMode(threadId: string, mode: string): Promise<AcpSessionModeState> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpSessionModeState>('set_acp_session_mode', { threadId, mode });
     }
     const normalized = mode.trim() || 'default';
@@ -7117,7 +7039,7 @@ export const ipc = {
   },
 
   async forkAcpSession(sourceThreadId: string, targetThreadId: string): Promise<AcpSessionInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpSessionInfo>('fork_acp_session', {
         sourceThreadId,
         targetThreadId,
@@ -7139,7 +7061,7 @@ export const ipc = {
   },
 
   async getAgyDaemonStatus(): Promise<AgyDaemonStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AgyDaemonStatus>('get_agy_daemon_status');
     }
     return {
@@ -7153,7 +7075,7 @@ export const ipc = {
   },
 
   async loginAcpEngine(engine: EngineId): Promise<AcpLoginResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpLoginResult>('login_acp_engine', { engine });
     }
     const cmd = ENGINE_META[engine]?.cmd ?? String(engine).toLowerCase();
@@ -7168,21 +7090,21 @@ export const ipc = {
   },
 
   async getAcpPlan(threadId: string): Promise<AcpPlanEntry[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpPlanEntry[]>('get_acp_plan', { threadId });
     }
     return browserPlansByThread.get(threadId) ?? [];
   },
 
   async getAcpLiveTurnSnapshot(threadId: string): Promise<AcpLiveTurnSnapshot | null> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpLiveTurnSnapshot | null>('get_acp_live_turn_snapshot', { threadId });
     }
     return null;
   },
 
   async getNativeSwarmSnapshot(threadId: string): Promise<NativeSwarmSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<NativeSwarmSnapshot>('get_native_swarm_snapshot', { threadId });
     }
     return {
@@ -7207,7 +7129,7 @@ export const ipc = {
     maxDepth?: number | null,
     maxEntries?: number | null,
   ): Promise<WorkspaceTreeResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkspaceTreeResponse>('workspace_list_tree', {
         rootPath,
         maxDepth: maxDepth ?? null,
@@ -7254,7 +7176,7 @@ export const ipc = {
     query: string,
     limit?: number | null,
   ): Promise<WorkspaceTreeNode[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkspaceTreeNode[]>('workspace_search_files', {
         rootPath,
         query,
@@ -7277,13 +7199,13 @@ export const ipc = {
     path: string,
     content: string,
     repoRoot?: string | null,
+    expectedEtag?: string | null,
   ): Promise<number> {
-    if (isTauriRuntime()) {
-      return invoke<number>('workspace_write_file', {
-        path,
-        content,
-        repoRoot: repoRoot ?? null,
-      });
+    if (hasLiveBackendTransport()) {
+      return invoke<number>(
+        'workspace_write_file',
+        buildWorkspaceWriteFileArgs(path, content, repoRoot, expectedEtag),
+      );
     }
     const rel = repoRoot && path.startsWith(repoRoot)
       ? path.slice(repoRoot.length).replace(/^\/+/, '')
@@ -7302,7 +7224,7 @@ export const ipc = {
     turnId: string,
     label?: string | null,
   ): Promise<TurnCheckpointRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<TurnCheckpointRecord>('checkpoint_create', {
         repoPath,
         threadId,
@@ -7330,7 +7252,7 @@ export const ipc = {
   },
 
   async checkpointList(repoPath: string, threadId: string): Promise<TurnCheckpointRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<TurnCheckpointRecord[]>('checkpoint_list', { repoPath, threadId });
     }
     return browserCheckpointsByThread.get(threadId) ?? [];
@@ -7340,7 +7262,7 @@ export const ipc = {
     repoPath: string,
     checkpointRef: string,
   ): Promise<CheckpointDiffPreview> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<CheckpointDiffPreview>('checkpoint_preview_restore', {
         repoPath,
         checkpointRef,
@@ -7358,7 +7280,7 @@ export const ipc = {
     threadId: string,
     checkpointRef: string,
   ): Promise<CheckpointRestoreResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<CheckpointRestoreResult>('checkpoint_restore', {
         repoPath,
         threadId,
@@ -7385,7 +7307,7 @@ export const ipc = {
     scope: string,
     baseBranch?: string | null,
   ): Promise<ScopedGitDiffResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ScopedGitDiffResponse>('git_diff_scoped', {
         repoPath,
         scope,
@@ -7409,25 +7331,25 @@ export const ipc = {
   },
 
   async gitStageFile(repoPath: string, relPath: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_stage_file', { repoPath, relPath });
     }
   },
 
   async gitUnstageFile(repoPath: string, relPath: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_unstage_file', { repoPath, relPath });
     }
   },
 
   async gitStageHunk(repoPath: string, patchText: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_stage_hunk', { repoPath, patchText });
     }
   },
 
   async gitUnstageHunk(repoPath: string, patchText: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_unstage_hunk', { repoPath, patchText });
     }
   },
@@ -7437,7 +7359,7 @@ export const ipc = {
     relPath: string,
     isUntracked?: boolean | null,
   ): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_discard_file', {
         repoPath,
         relPath,
@@ -7447,7 +7369,7 @@ export const ipc = {
   },
 
   async gitDiscardHunk(repoPath: string, patchText: string): Promise<void> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       await invoke<void>('git_discard_hunk', { repoPath, patchText });
     }
   },
@@ -7457,7 +7379,7 @@ export const ipc = {
     message: string,
     stageAll?: boolean | null,
   ): Promise<GitCommitResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<GitCommitResult>('git_commit_staged', {
         repoPath,
         message,
@@ -7475,7 +7397,7 @@ export const ipc = {
   },
 
   async gitListBranches(repoPath: string): Promise<GitBranchInfo[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<GitBranchInfo[]>('git_list_branches', { repoPath });
     }
     const current = browserCurrentBranchByRepo.get(repoPath) ?? 'main';
@@ -7497,7 +7419,7 @@ export const ipc = {
     branch: string,
     createNew?: boolean | null,
   ): Promise<GitBranchInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<GitBranchInfo>('git_checkout_branch', {
         repoPath,
         branch,
@@ -7522,7 +7444,7 @@ export const ipc = {
     remote?: string | null,
     setUpstream?: boolean | null,
   ): Promise<GitPushResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<GitPushResult>('git_push_current_branch', {
         repoPath,
         remote: remote ?? null,
@@ -7539,7 +7461,7 @@ export const ipc = {
   },
 
   async worktreeRichStatus(repoPath: string): Promise<WorktreeRichStatus[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorktreeRichStatus[]>('worktree_rich_status', { repoPath });
     }
     const branch = browserCurrentBranchByRepo.get(repoPath) ?? 'main';
@@ -7568,7 +7490,7 @@ export const ipc = {
     branch: string,
     targetBranch?: string | null,
   ): Promise<WorktreeMergeResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorktreeMergeResult>('worktree_merge_back', {
         repoPath,
         branch,
@@ -7586,7 +7508,7 @@ export const ipc = {
   },
 
   async worktreePrune(repoPath: string): Promise<WorktreePruneResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorktreePruneResult>('worktree_prune', { repoPath });
     }
     return {
@@ -7602,7 +7524,7 @@ export const ipc = {
    * ========================================================================= */
 
   async listPermissionRules(repoId?: string | null): Promise<PermissionRule[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PermissionRule[]>('list_permission_rules', { repoId: repoId ?? null });
     }
     const all = loadBrowserJson<PermissionRule[]>(BROWSER_PERM_RULES_KEY, []);
@@ -7611,7 +7533,7 @@ export const ipc = {
   },
 
   async upsertPermissionRule(req: UpsertPermissionRuleRequest): Promise<PermissionRule> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PermissionRule>('upsert_permission_rule', { req });
     }
     const all = loadBrowserJson<PermissionRule[]>(BROWSER_PERM_RULES_KEY, []);
@@ -7635,7 +7557,7 @@ export const ipc = {
   },
 
   async deletePermissionRule(id: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('delete_permission_rule', { id });
     }
     const all = loadBrowserJson<PermissionRule[]>(BROWSER_PERM_RULES_KEY, []);
@@ -7645,7 +7567,7 @@ export const ipc = {
   },
 
   async listExternalMcpServers(botId?: string | null): Promise<ExternalMcpServerRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExternalMcpServerRecord[]>('list_external_mcp_servers', {
         botId: botId ?? null,
       });
@@ -7658,7 +7580,7 @@ export const ipc = {
   async upsertExternalMcpServer(
     req: UpsertExternalMcpServerRequest,
   ): Promise<ExternalMcpServerRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExternalMcpServerRecord>('upsert_external_mcp_server', { req });
     }
     const all = loadBrowserJson<ExternalMcpServerRecord[]>(BROWSER_EXT_MCP_KEY, []);
@@ -7687,7 +7609,7 @@ export const ipc = {
   },
 
   async deleteExternalMcpServer(id: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('delete_external_mcp_server', { id });
     }
     const all = loadBrowserJson<ExternalMcpServerRecord[]>(BROWSER_EXT_MCP_KEY, []);
@@ -7697,7 +7619,7 @@ export const ipc = {
   },
 
   async probeExternalMcpServer(id: string): Promise<ExternalMcpProbeResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExternalMcpProbeResult>('probe_external_mcp_server', { id });
     }
     const all = loadBrowserJson<ExternalMcpServerRecord[]>(BROWSER_EXT_MCP_KEY, []);
@@ -7716,7 +7638,7 @@ export const ipc = {
   },
 
   async importExternalMcpConfigs(): Promise<ExternalMcpImportResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExternalMcpImportResult>('import_external_mcp_configs');
     }
     return {
@@ -7728,7 +7650,7 @@ export const ipc = {
   },
 
   async getExtendedSettings(): Promise<ExtendedAppSettings> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtendedAppSettings>('get_extended_settings');
     }
     return loadBrowserJson<ExtendedAppSettings>(
@@ -7740,7 +7662,7 @@ export const ipc = {
   async updateExtendedSettings(
     settings: Partial<ExtendedAppSettings>,
   ): Promise<ExtendedAppSettings> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExtendedAppSettings>('update_extended_settings', { settings });
     }
     const cur = loadBrowserJson<ExtendedAppSettings>(
@@ -7757,7 +7679,7 @@ export const ipc = {
    * ========================================================================= */
 
   async listRulesAndSkills(repoPath?: string | null): Promise<RulesAndSkillsInventory> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RulesAndSkillsInventory>('list_rules_and_skills', {
         repoPath: repoPath ?? null,
       });
@@ -7787,7 +7709,7 @@ export const ipc = {
     path: string,
     repoPath?: string | null,
   ): Promise<RuleOrSkillDocument> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RuleOrSkillDocument>('read_rule_or_skill', {
         path,
         repoPath: repoPath ?? null,
@@ -7811,7 +7733,7 @@ export const ipc = {
     content: string,
     repoPath?: string | null,
   ): Promise<RuleOrSkillDocument> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RuleOrSkillDocument>('save_rule_or_skill', {
         path,
         content,
@@ -7832,7 +7754,7 @@ export const ipc = {
   },
 
   async listLifecycleHooks(repoId?: string | null): Promise<LifecycleHookRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<LifecycleHookRecord[]>('list_lifecycle_hooks', { repoId: repoId ?? null });
     }
     const all = loadBrowserJson<LifecycleHookRecord[]>(BROWSER_HOOKS_KEY, []);
@@ -7841,7 +7763,7 @@ export const ipc = {
   },
 
   async upsertLifecycleHook(req: UpsertLifecycleHookRequest): Promise<LifecycleHookRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<LifecycleHookRecord>('upsert_lifecycle_hook', { req });
     }
     const all = loadBrowserJson<LifecycleHookRecord[]>(BROWSER_HOOKS_KEY, []);
@@ -7868,7 +7790,7 @@ export const ipc = {
   },
 
   async deleteLifecycleHook(id: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('delete_lifecycle_hook', { id });
     }
     const all = loadBrowserJson<LifecycleHookRecord[]>(BROWSER_HOOKS_KEY, []);
@@ -7882,7 +7804,7 @@ export const ipc = {
    * ========================================================================= */
 
   async rebuildMessageSearchIndex(): Promise<RebuildSearchIndexResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RebuildSearchIndexResult>('rebuild_message_search_index');
     }
     const st = loadBrowserState();
@@ -7899,7 +7821,7 @@ export const ipc = {
     repo?: string | null,
     limit?: number | null,
   ): Promise<MessageSearchHit[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MessageSearchHit[]>('search_all_messages', {
         query,
         repo: repo ?? null,
@@ -7964,7 +7886,7 @@ export const ipc = {
     pinned?: boolean | null,
     archived?: boolean | null,
   ): Promise<ThreadFlagsRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadFlagsRecord>('set_thread_flags', {
         threadId,
         pinned: pinned ?? null,
@@ -7987,7 +7909,7 @@ export const ipc = {
   },
 
   async listThreadFlags(): Promise<ThreadFlagsRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadFlagsRecord[]>('list_thread_flags');
     }
     return loadBrowserJson<ThreadFlagsRecord[]>(BROWSER_THREAD_FLAGS_KEY, []);
@@ -7997,7 +7919,7 @@ export const ipc = {
     threadId: string,
     format: 'markdown' | 'json',
   ): Promise<ExportedThreadDocument> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ExportedThreadDocument>('export_thread_document', { threadId, format });
     }
     const st = loadBrowserState();
@@ -8072,7 +7994,7 @@ export const ipc = {
    * ========================================================================= */
 
   async botSchedulerStatus(): Promise<BotSchedulerStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotSchedulerStatus>('bot_scheduler_status');
     }
     return {
@@ -8090,7 +8012,7 @@ export const ipc = {
   },
 
   async readBotDiskProfile(botId: string, handle?: string): Promise<BotDiskProfile> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotDiskProfile>('read_bot_disk_profile', {
         botId,
         handle: handle ?? null,
@@ -8121,7 +8043,7 @@ export const ipc = {
     configJson?: string;
     resetCircuit?: boolean;
   }): Promise<BotDiskProfile> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotDiskProfile>('save_bot_disk_profile', {
         botId: params.botId,
         handle: params.handle,
@@ -8149,7 +8071,7 @@ export const ipc = {
   },
 
   async listBotRuns(botId?: string | null, limit?: number | null): Promise<BotRunRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotRunRecord[]>('list_bot_runs', {
         botId: botId ?? null,
         limit: limit ?? null,
@@ -8161,7 +8083,7 @@ export const ipc = {
   },
 
   async executeSharedBotLive(botId: string, prompt?: string | null): Promise<BotRunRecord> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotRunRecord>('execute_shared_bot_live', {
         botId,
         prompt: prompt ?? null,
@@ -8195,79 +8117,24 @@ export const ipc = {
     subtitle?: string | null,
     onlyWhenUnfocused?: boolean | null,
   ): Promise<DesktopNotificationResult> {
-    const cleanTitle = summarizeNotificationText(title, { maxChars: 48, fallback: 'Keel' });
-    const cleanBody = summarizeNotificationText(body, {
-      maxChars: 64,
-      fallback: '点击回到 Keel 查看详情',
+    return getHostShellBridge().sendDesktopNotification({
+      title,
+      body,
+      subtitle: subtitle ?? null,
+      onlyWhenUnfocused: onlyWhenUnfocused ?? null,
     });
-    const cleanSubtitle = subtitle
-      ? summarizeNotificationText(subtitle, { maxChars: 48, fallback: '' }) || null
-      : null;
-
-    if (isTauriRuntime()) {
-      return invoke<DesktopNotificationResult>('desktop_send_notification', {
-        title: cleanTitle,
-        body: cleanBody,
-        subtitle: cleanSubtitle,
-        onlyWhenUnfocused: onlyWhenUnfocused ?? null,
-      });
-    }
-    if (onlyWhenUnfocused && typeof document !== 'undefined' && document.hasFocus()) {
-      return {
-        sent: false,
-        skippedFocused: true,
-        backend: 'web-notification',
-        detail: 'skipped because window is focused',
-      };
-    }
-    let delivered = false;
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      try {
-        new Notification(cleanTitle, {
-          body: cleanSubtitle ? `${cleanSubtitle} — ${cleanBody}` : cleanBody,
-        });
-        delivered = true;
-      } catch {
-        delivered = false;
-      }
-    }
-    if (delivered) {
-      browserNotifyState.notificationsSent += 1;
-      browserNotifyState.lastNotificationAt = new Date().toISOString();
-    }
-    return {
-      sent: delivered,
-      skippedFocused: false,
-      backend: 'web-notification',
-      detail: delivered ? null : 'browser notification permission not granted',
-    };
   },
 
   async desktopSetKeepAwake(enabled: boolean): Promise<DesktopNotifyStatus> {
-    if (isTauriRuntime()) {
-      return invoke<DesktopNotifyStatus>('desktop_set_keep_awake', { enabled });
-    }
-    browserNotifyState.keepAwakeEnabled = enabled;
-    browserNotifyState.keepAwakeStartedAt = enabled ? new Date().toISOString() : null;
-    return { ...browserNotifyState };
+    return getHostShellBridge().setKeepAwake(enabled);
   },
 
   async desktopNotifyStatus(): Promise<DesktopNotifyStatus> {
-    if (isTauriRuntime()) {
-      return invoke<DesktopNotifyStatus>('desktop_notify_status');
-    }
-    return {
-      ...browserNotifyState,
-      mainWindowFocused: typeof document !== 'undefined' ? document.hasFocus() : true,
-    };
+    return getHostShellBridge().getNotifyStatus();
   },
 
   async desktopSetDockBadge(count: number): Promise<DesktopNotifyStatus> {
-    if (isTauriRuntime()) {
-      return invoke<DesktopNotifyStatus>('desktop_set_dock_badge', { count });
-    }
-    browserNotifyState.dockBadgeCount = Math.max(0, Math.floor(count));
-    return { ...browserNotifyState };
+    return getHostShellBridge().setDockBadge(count);
   },
 
   /* =========================================================================
@@ -8279,7 +8146,7 @@ export const ipc = {
     limit?: number | null,
     beforeSeq?: number | null,
   ): Promise<ThreadStreamPage> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ThreadStreamPage>('load_thread_stream', {
         threadId,
         limit: limit ?? null,
@@ -8304,7 +8171,7 @@ export const ipc = {
   },
 
   async probeEnginesAsync(): Promise<EngineInfo[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EngineInfo[]>('probe_engines_async');
     }
     const probed = await ipc.probeEngines();
@@ -8319,7 +8186,7 @@ export const ipc = {
   },
 
   async getPerfDiagnostics(): Promise<PerfDiagnostics> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<PerfDiagnostics>('get_perf_diagnostics');
     }
     const st = loadBrowserState();
@@ -8346,7 +8213,7 @@ export const ipc = {
    * ========================================================================= */
 
   async probeEngineHealth(engine?: EngineId | null): Promise<EngineHealthProbeResult[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EngineHealthProbeResult[]>('probe_engine_health', {
         engine: engine ?? null,
       });
@@ -8378,7 +8245,7 @@ export const ipc = {
     threadId: string,
     targetEngine: EngineId,
   ): Promise<EngineHandoffSummary | null> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EngineHandoffSummary | null>('preview_engine_handoff', {
         threadId,
         targetEngine,
@@ -8408,7 +8275,7 @@ export const ipc = {
   },
 
   async getEngineLoginCommand(engine: EngineId): Promise<EngineLoginCommandSpec> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<EngineLoginCommandSpec>('get_engine_login_command', { engine });
     }
     const info = INITIAL_ENGINES.find((e) => e.id === engine);
@@ -8431,7 +8298,7 @@ export const ipc = {
     stderrTail?: string | null,
     partialSaved?: boolean | null,
   ): Promise<AcpTurnError> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AcpTurnError>('classify_turn_error_preview', {
         rawError,
         stderrTail: stderrTail ?? null,
@@ -8524,7 +8391,7 @@ export const ipc = {
    * ========================================================================= */
 
   async securityProbeSandbox(): Promise<SandboxCapabilityStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SandboxCapabilityStatus>('security_probe_sandbox');
     }
     return {
@@ -8537,7 +8404,7 @@ export const ipc = {
   },
 
   async securityGetSandboxPolicy(repoId: string): Promise<SandboxPolicy> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SandboxPolicy>('security_get_sandbox_policy', { repoId });
     }
     const all = loadBrowserJson<Record<string, SandboxPolicy>>(BROWSER_SANDBOX_POLICIES_KEY, {});
@@ -8554,7 +8421,7 @@ export const ipc = {
   },
 
   async securityUpsertSandboxPolicy(req: UpsertSandboxPolicyRequest): Promise<SandboxPolicy> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<SandboxPolicy>('security_upsert_sandbox_policy', { req });
     }
     const all = loadBrowserJson<Record<string, SandboxPolicy>>(BROWSER_SANDBOX_POLICIES_KEY, {});
@@ -8575,7 +8442,7 @@ export const ipc = {
     command: string,
     toolName?: string | null,
   ): Promise<CommandRiskAssessment> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<CommandRiskAssessment>('security_classify_command', {
         command,
         toolName: toolName ?? null,
@@ -8616,7 +8483,7 @@ export const ipc = {
   },
 
   async securityRedactText(text: string): Promise<RedactionResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<RedactionResult>('security_redact_text', { text });
     }
     const categories = new Set<string>();
@@ -8638,7 +8505,7 @@ export const ipc = {
     riskLevel?: string | null,
     limit?: number | null,
   ): Promise<ToolAuditEntry[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ToolAuditEntry[]>('security_list_audit_log', {
         threadId: threadId ?? null,
         repoId: repoId ?? null,
@@ -8658,7 +8525,7 @@ export const ipc = {
   },
 
   async securityClearAuditLog(beforeIso?: string | null): Promise<number> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<number>('security_clear_audit_log', {
         beforeIso: beforeIso ?? null,
       });
@@ -8678,7 +8545,7 @@ export const ipc = {
    * ========================================================================= */
 
   async forgeDetectRepo(repoPath: string): Promise<ForgeRepoInfo> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ForgeRepoInfo>('forge_detect_repo', { repoPath });
     }
     const repoName = repoPath.split('/').filter(Boolean).pop() || 'workspace';
@@ -8697,21 +8564,21 @@ export const ipc = {
   },
 
   async forgeGetPrStatus(repoPath: string): Promise<ForgePrStatus | null> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ForgePrStatus | null>('forge_get_pr_status', { repoPath });
     }
     return null;
   },
 
   async forgeGetCheckLog(repoPath: string, checkIdOrUrl: string): Promise<string> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<string>('forge_get_check_log', { repoPath, checkIdOrUrl });
     }
     return `浏览器预览模式：无法拉取远端 CI 日志（${checkIdOrUrl}）。`;
   },
 
   async forgeListIssues(repoPath: string, limit?: number | null): Promise<ForgeIssueItem[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ForgeIssueItem[]>('forge_list_issues', {
         repoPath,
         limit: limit ?? null,
@@ -8725,7 +8592,7 @@ export const ipc = {
     threadId: string,
     checkpointRef: string,
   ): Promise<ScopedGitDiffResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ScopedGitDiffResponse>('git_diff_turn_scope', {
         repoPath,
         threadId,
@@ -8737,7 +8604,7 @@ export const ipc = {
   },
 
   async runIndependentAiReview(req: AiSelfReviewRequest): Promise<AiSelfReviewReport> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AiSelfReviewReport>('run_independent_ai_review', { req });
     }
     const report: AiSelfReviewReport = {
@@ -8755,7 +8622,7 @@ export const ipc = {
   },
 
   async listAiReviewFindings(threadId: string): Promise<AiReviewFinding[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AiReviewFinding[]>('list_ai_review_findings', { threadId });
     }
     const all = loadBrowserJson<AiReviewFinding[]>(BROWSER_AI_REVIEW_FINDINGS_KEY, []);
@@ -8763,7 +8630,7 @@ export const ipc = {
   },
 
   async dismissAiReviewFinding(findingId: string, dismissed?: boolean | null): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('dismiss_ai_review_finding', {
         findingId,
         dismissed: dismissed ?? true,
@@ -8789,7 +8656,7 @@ export const ipc = {
     targetType?: string | null,
     targetId?: string | null,
   ): Promise<DocumentAnnotation[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DocumentAnnotation[]>('list_document_annotations', {
         threadId,
         targetType: targetType ?? null,
@@ -8806,7 +8673,7 @@ export const ipc = {
   },
 
   async addDocumentAnnotation(req: AddDocumentAnnotationRequest): Promise<DocumentAnnotation> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DocumentAnnotation>('add_document_annotation', { req });
     }
     const all = loadBrowserJson<DocumentAnnotation[]>(BROWSER_ANNOTATIONS_KEY, []);
@@ -8826,7 +8693,7 @@ export const ipc = {
   },
 
   async resolveDocumentAnnotation(id: string, resolved: boolean): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('resolve_document_annotation', { id, resolved });
     }
     const all = loadBrowserJson<DocumentAnnotation[]>(BROWSER_ANNOTATIONS_KEY, []);
@@ -8841,7 +8708,7 @@ export const ipc = {
   },
 
   async deleteDocumentAnnotation(id: string): Promise<boolean> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<boolean>('delete_document_annotation', { id });
     }
     const all = loadBrowserJson<DocumentAnnotation[]>(BROWSER_ANNOTATIONS_KEY, []);
@@ -8855,7 +8722,7 @@ export const ipc = {
     targetType: string,
     targetId: string,
   ): Promise<string> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<string>('build_annotation_revision_prompt', {
         threadId,
         targetType,
@@ -8881,7 +8748,7 @@ export const ipc = {
   },
 
   async listArtifactRevisions(threadId: string, artifactId: string): Promise<ArtifactRevision[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ArtifactRevision[]>('list_artifact_revisions', { threadId, artifactId });
     }
     const all = loadBrowserJson<ArtifactRevision[]>(BROWSER_ARTIFACT_REVISIONS_KEY, []);
@@ -8891,7 +8758,7 @@ export const ipc = {
   },
 
   async listStructuredQuestions(threadId: string): Promise<StructuredQuestionSet[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<StructuredQuestionSet[]>('list_structured_questions', { threadId });
     }
     const all = loadBrowserJson<StructuredQuestionSet[]>(BROWSER_STRUCTURED_QA_KEY, []);
@@ -8899,7 +8766,7 @@ export const ipc = {
   },
 
   async listPendingStructuredQuestions(): Promise<StructuredQuestionSet[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<StructuredQuestionSet[]>('list_pending_structured_questions');
     }
     const all = loadBrowserJson<StructuredQuestionSet[]>(BROWSER_STRUCTURED_QA_KEY, []);
@@ -8909,7 +8776,7 @@ export const ipc = {
   async createStructuredQuestions(
     req: CreateStructuredQuestionsRequest,
   ): Promise<StructuredQuestionSet> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<StructuredQuestionSet>('create_structured_questions', { req });
     }
     const all = loadBrowserJson<StructuredQuestionSet[]>(BROWSER_STRUCTURED_QA_KEY, []);
@@ -8940,7 +8807,7 @@ export const ipc = {
     questionSetId: string,
     answers: StructuredQuestionAnswer[],
   ): Promise<StructuredQuestionSet> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<StructuredQuestionSet>('submit_structured_question_answers', {
         questionSetId,
         answers,
@@ -8969,19 +8836,11 @@ export const ipc = {
     pendingApprovalCount: number,
     items: TrayThreadSummary[],
   ): Promise<TraySummaryStatus> {
-    if (isTauriRuntime()) {
-      return invoke<TraySummaryStatus>('tray_update_summary', {
-        runningCount,
-        pendingApprovalCount,
-        items,
-      });
-    }
-    return {
-      available: false,
+    return getHostShellBridge().invokeHost<TraySummaryStatus>('tray_update_summary', {
       runningCount,
       pendingApprovalCount,
-      lastNotifiedThreadId: browserLastNotifiedThreadId,
-    };
+      items,
+    });
   },
 
   async trayNotifyThreadEvent(
@@ -8991,51 +8850,23 @@ export const ipc = {
     subtitle?: string | null,
     onlyWhenUnfocused = true,
   ): Promise<DesktopNotificationResult> {
-    const cleanTitle = summarizeNotificationText(title, { maxChars: 48, fallback: 'Keel' });
-    const cleanBody = summarizeNotificationText(body, {
-      maxChars: 64,
-      fallback: '点击回到 Keel 查看详情',
+    return getHostShellBridge().trayNotifyThreadEvent({
+      threadId,
+      title,
+      body,
+      subtitle: subtitle ?? null,
+      onlyWhenUnfocused,
     });
-    const cleanSubtitle = subtitle
-      ? summarizeNotificationText(subtitle, { maxChars: 48, fallback: '' }) || null
-      : null;
-
-    if (isTauriRuntime()) {
-      return invoke<DesktopNotificationResult>('tray_notify_thread_event', {
-        threadId,
-        title: cleanTitle,
-        body: cleanBody,
-        subtitle: cleanSubtitle,
-        onlyWhenUnfocused,
-      });
-    }
-    if (onlyWhenUnfocused && typeof document !== 'undefined' && document.hasFocus()) {
-      return {
-        sent: false,
-        skippedFocused: true,
-        backend: 'web-notification',
-        detail: 'skipped because window is focused',
-      };
-    }
-    browserLastNotifiedThreadId = threadId;
-    browserPendingFocusThreadId = threadId;
-    emitLocal<TrayFocusThreadPayload>('tray:pending_focus', { threadId });
-    return ipc.desktopSendNotification(cleanTitle, cleanBody, cleanSubtitle, onlyWhenUnfocused);
   },
 
   async trayConsumePendingFocusThread(): Promise<string | null> {
-    if (isTauriRuntime()) {
-      return invoke<string | null>('tray_consume_pending_focus_thread');
-    }
-    const tid = browserPendingFocusThreadId;
-    browserPendingFocusThreadId = null;
-    return tid;
+    return getHostShellBridge().invokeHost<string | null>('tray_consume_pending_focus_thread');
   },
 
   /* ── Wave 3: Live Workspace File Watcher & Lifecycle Hooks Runner (4 commands) ── */
 
   async workspaceWatchStart(repoPath: string): Promise<WorkspaceWatchStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkspaceWatchStatus>('workspace_watch_start', { repoPath });
     }
     const clean = repoPath.trim();
@@ -9050,7 +8881,7 @@ export const ipc = {
   },
 
   async workspaceWatchStop(repoPath?: string | null): Promise<WorkspaceWatchStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkspaceWatchStatus>('workspace_watch_stop', {
         repoPath: repoPath ?? null,
       });
@@ -9065,7 +8896,7 @@ export const ipc = {
   },
 
   async workspaceWatchStatus(): Promise<WorkspaceWatchStatus> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<WorkspaceWatchStatus>('workspace_watch_status');
     }
     const repos = Array.from(browserWatchedRepos.entries()).map(([path, meta]) => ({
@@ -9088,7 +8919,7 @@ export const ipc = {
   },
 
   async hooksListRecentRuns(limit?: number | null): Promise<HookRunRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<HookRunRecord[]>('hooks_list_recent_runs', {
         limit: limit ?? null,
       });
@@ -9100,7 +8931,7 @@ export const ipc = {
   /* ── Wave 3: Workspace Full-Text Code Search & File Symbol Outline (2 commands) ── */
 
   async workspaceSearchContent(req: CodeSearchRequest): Promise<CodeSearchResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<CodeSearchResponse>('workspace_search_content', { req });
     }
     const started = performance.now();
@@ -9164,7 +8995,7 @@ export const ipc = {
   },
 
   async workspaceFileSymbols(path: string, repoRoot?: string | null): Promise<CodeSymbolItem[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<CodeSymbolItem[]>('workspace_file_symbols', {
         path,
         repoRoot: repoRoot ?? null,
@@ -9206,77 +9037,30 @@ export const ipc = {
   },
 
   async systemSetupProbe(): Promise<SystemSetupSnapshot> {
-    if (isTauriRuntime()) {
-      return invoke<SystemSetupSnapshot>('system_setup_probe');
-    }
-    return {
-      platform:
-        typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
-          ? 'macos'
-          : typeof navigator !== 'undefined' && /win/i.test(navigator.platform)
-          ? 'windows'
-          : 'linux',
-      proxy: {
-        enabled: false,
-        httpProxy: null,
-        httpsProxy: null,
-        socksProxy: null,
-        noProxy: [],
-        source: 'none',
-      },
-      permissions: [
-        {
-          id: 'full_disk_access',
-          title: '完全磁盘访问',
-          description: '让终端和 AI 工具顺畅读写桌面、文稿与项目目录，避免反复弹出系统权限框。',
-          status: 'unknown',
-          level: 'recommended',
-          requiresRestart: true,
-          canOpenSettings: true,
-          canTestAction: false,
-          detail: '预览模式（请在桌面端检测）',
-        },
-        {
-          id: 'notifications',
-          title: '系统通知',
-          description: '后台任务完成或等待你确认操作时，通过系统横幅第一时间提醒。',
-          status: 'unknown',
-          level: 'recommended',
-          requiresRestart: false,
-          canOpenSettings: true,
-          canTestAction: true,
-          detail: '点击「测试通知」验证提醒效果',
-        },
-      ],
-      needsAttentionCount: 0,
-      checkedAt: new Date().toISOString(),
-    };
+    return getHostShellBridge().invokeHost<SystemSetupSnapshot>('system_setup_probe');
   },
 
   async systemOpenPermissionSettings(permissionId: string): Promise<boolean> {
-    if (isTauriRuntime()) {
-      return invoke<boolean>('system_open_permission_settings', { permissionId });
-    }
-    return false;
+    return getHostShellBridge().invokeHost<boolean>('system_open_permission_settings', {
+      permissionId,
+    });
   },
 
   async systemRelaunchApp(): Promise<void> {
-    if (isTauriRuntime()) {
-      await invoke<void>('system_relaunch_app');
-    }
+    await getHostShellBridge().relaunchApp();
   },
 
   /* ── Keel Account, Google OAuth & Zero-Knowledge Mesh Vault (18 commands) ── */
 
   async accountGetState(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_get_state');
     }
     return refreshPreviewAccountState();
   },
 
   async accountSetServerUrl(serverUrl: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_set_server_url', { serverUrl });
     }
     setPreviewServerUrl(serverUrl);
@@ -9288,7 +9072,7 @@ export const ipc = {
   },
 
   async accountProbeServer(serverUrl?: string | null): Promise<AccountServerProviders> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountServerProviders>('account_probe_server', {
         serverUrl: serverUrl ?? null,
       });
@@ -9311,7 +9095,7 @@ export const ipc = {
   async accountStartGoogleLogin(
     serverUrl?: string | null,
   ): Promise<AccountOAuthStartResult> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountOAuthStartResult>('account_start_google_login', {
         serverUrl: serverUrl ?? null,
       });
@@ -9333,7 +9117,7 @@ export const ipc = {
   },
 
   async accountCancelGoogleLogin(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_cancel_google_login');
     }
     previewOauthPending = false;
@@ -9344,7 +9128,7 @@ export const ipc = {
   },
 
   async accountLoginEmail(email: string, password: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_login_email', { email, password });
     }
     const serverUrl = getPreviewServerUrl();
@@ -9369,7 +9153,7 @@ export const ipc = {
     password: string,
     displayName?: string | null,
   ): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_register_email', {
         email,
         password,
@@ -9399,7 +9183,7 @@ export const ipc = {
     displayName?: string | null,
     simulateGoogle = true,
   ): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_dev_login', {
         email: email ?? null,
         displayName: displayName ?? null,
@@ -9429,7 +9213,7 @@ export const ipc = {
   },
 
   async accountLogout(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_logout');
     }
     const serverUrl = getPreviewServerUrl();
@@ -9443,7 +9227,7 @@ export const ipc = {
   },
 
   async accountRefresh(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_refresh');
     }
     const snap = await refreshPreviewAccountState();
@@ -9452,7 +9236,7 @@ export const ipc = {
   },
 
   async accountUpdateProfile(displayName: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_update_profile', { displayName });
     }
     const serverUrl = getPreviewServerUrl();
@@ -9466,7 +9250,7 @@ export const ipc = {
   },
 
   async accountRevokeSession(sessionId: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_revoke_session', { sessionId });
     }
     const serverUrl = getPreviewServerUrl();
@@ -9481,7 +9265,7 @@ export const ipc = {
   },
 
   async accountUnlinkProvider(provider: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_unlink_provider', { provider });
     }
     const serverUrl = getPreviewServerUrl();
@@ -9496,7 +9280,7 @@ export const ipc = {
   },
 
   async accountSyncMeshDevices(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_sync_mesh_devices');
     }
     const serverUrl = getPreviewServerUrl();
@@ -9522,7 +9306,7 @@ export const ipc = {
   },
 
   async accountRemoveMeshDevice(nodeId: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_remove_mesh_device', { nodeId });
     }
     const serverUrl = getPreviewServerUrl();
@@ -9537,7 +9321,7 @@ export const ipc = {
   },
 
   async accountBackupMeshVault(passphrase: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_backup_mesh_vault', { passphrase });
     }
     if (passphrase.length < 8) {
@@ -9575,7 +9359,7 @@ export const ipc = {
   },
 
   async accountRestoreMeshVault(passphrase: string): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_restore_mesh_vault', { passphrase });
     }
     if (passphrase.length < 8) {
@@ -9596,7 +9380,7 @@ export const ipc = {
   },
 
   async accountDeleteMeshVault(): Promise<AccountStateSnapshot> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AccountStateSnapshot>('account_delete_mesh_vault');
     }
     const serverUrl = getPreviewServerUrl();
@@ -9616,7 +9400,7 @@ export const ipc = {
     statusFilter?: 'active' | 'closed' | 'all';
     limit?: number;
   }): Promise<BotTodoRecord[]> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotTodoRecord[]>('list_bot_todos', {
         botId: params?.botId ?? null,
         threadId: params?.threadId ?? null,
@@ -9632,7 +9416,7 @@ export const ipc = {
   },
 
   async getBotTodoDetail(todoRef: string, botId?: string): Promise<BotTodoDetail | null> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotTodoDetail | null>('get_bot_todo_detail', {
         todoRef,
         botId: botId ?? null,
@@ -9653,7 +9437,7 @@ export const ipc = {
     status?: BotTodoStatus;
     priority?: string;
   }): Promise<BotTodoDetail> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotTodoDetail>('create_bot_todo', {
         botId: params.botId,
         threadId: params.threadId,
@@ -9715,7 +9499,7 @@ export const ipc = {
     expectedVersion?: number;
     waitingNote?: string;
   }): Promise<BotTodoDetail> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<BotTodoDetail>('update_bot_todo', {
         todoRef: params.todoRef,
         status: params.status ?? null,
@@ -9758,7 +9542,7 @@ export const ipc = {
     todoRef: string,
     botId?: string,
   ): Promise<MarkBotTodoDeliverableReadResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<MarkBotTodoDeliverableReadResponse>('mark_bot_todo_deliverable_read', {
         todoRef,
         botId: botId ?? null,
@@ -9786,7 +9570,7 @@ export const ipc = {
   },
 
   async wakeBotTodo(todoRef: string, note?: string): Promise<AddBotTodoCommentResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AddBotTodoCommentResponse>('wake_bot_todo', {
         todoRef,
         note: note ?? null,
@@ -9798,7 +9582,7 @@ export const ipc = {
   },
 
   async retryDelegatedChild(childThreadId: string, prompt?: string): Promise<ProjectRun> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<ProjectRun>('retry_delegated_child', {
         childThreadId,
         prompt: prompt ?? null,
@@ -9812,7 +9596,7 @@ export const ipc = {
     body: string;
     wakeBot?: boolean;
   }): Promise<AddBotTodoCommentResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<AddBotTodoCommentResponse>('add_bot_todo_comment', {
         todoRef: params.todoRef,
         body: params.body,
@@ -9852,7 +9636,7 @@ export const ipc = {
   },
 
   async deleteBotTodo(todoRef: string): Promise<DeleteBotTodoResponse> {
-    if (isTauriRuntime()) {
+    if (hasLiveBackendTransport()) {
       return invoke<DeleteBotTodoResponse>('delete_bot_todo', { todoRef });
     }
     const all = loadBrowserJson<BotTodoDetail[]>('keel.browser.botTodos.v1', []);

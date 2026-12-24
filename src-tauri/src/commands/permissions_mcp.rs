@@ -1681,7 +1681,7 @@ pub fn import_external_mcp_configs_from_paths(
     })
 }
 
-fn default_external_mcp_config_paths() -> Vec<PathBuf> {
+pub(crate) fn default_external_mcp_config_paths() -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };

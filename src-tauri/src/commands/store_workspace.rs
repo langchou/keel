@@ -5,29 +5,18 @@ use crate::types::{
     CreatePrResponse, CreateThreadRequest, GitDiffResponse, GlobalAgent, InitLocalProjectRequest,
     InlineNote, KeelExtension, LivingArtifact, LocalDirEntry, LocalFilePreviewResponse,
     MemoryQueryRequest, MemoryUpsertRequest, ProjectRun, PromptAttachment, PtyInfo,
-    PtySpawnRequest, RepoWorkspace, StreamItem, UpdateGlobalAgentRequest, WorktreeInfo,
+    PtySpawnRequest, RepoWorkspace, StreamItem, ThreadUiMetaPatch, UpdateGlobalAgentRequest,
+    WorktreeInfo,
 };
 use tauri::State;
 
 #[tauri::command]
 pub async fn bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
-    let repos = state.store.list_repos().map_err(|e| e.to_string())?;
-    let projects = state.store.list_threads().map_err(|e| e.to_string())?;
-    let global_agents = state.store.list_global_agents().map_err(|e| e.to_string())?;
-    let extensions = state.extensions.list().map_err(|e| e.to_string())?;
-    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
-    let engines = state.acp.probe_engines().await;
-    let mcp_hub = state.mcp_hub.info().await;
-
-    Ok(BootstrapState {
-        repos,
-        projects,
-        global_agents,
-        extensions,
-        settings,
-        engines,
-        mcp_hub,
-    })
+    state
+        .kernel
+        .bootstrap_state()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -40,23 +29,9 @@ pub async fn update_settings(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let prev_effective = state
-        .store
-        .get_settings()
-        .ok()
-        .map(|s| crate::acp::effective_permission_mode_from_settings(&s));
-    let saved = state
-        .store
-        .update_settings(settings)
-        .map_err(|e| e.to_string())?;
-    let next_effective = crate::acp::effective_permission_mode_from_settings(&saved);
-    if prev_effective != Some(next_effective) {
-        state
-            .acp
-            .sync_permission_mode_to_live_sessions(&saved)
-            .await;
-    }
-    Ok(saved)
+    crate::control_plane::dispatch_store_workspace::update_settings_cmd(&state.kernel, settings)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -95,20 +70,25 @@ pub async fn init_local_project(
     state: State<'_, AppState>,
     req: InitLocalProjectRequest,
 ) -> Result<RepoWorkspace, String> {
-    let workspace = state.workspace.clone();
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let ws = workspace.init_local_project(req)?;
-        store.add_repo(ws.name.clone(), ws.path.clone())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+    crate::control_plane::dispatch_store_workspace::init_local_project_cmd(&state.kernel, req)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn list_threads(state: State<'_, AppState>) -> Result<Vec<ProjectRun>, String> {
     state.store.list_threads().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_thread(
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> Result<Option<ProjectRun>, String> {
+    state
+        .store
+        .get_thread(&thread_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -125,11 +105,26 @@ pub fn save_thread(state: State<'_, AppState>, thread: ProjectRun) -> Result<(),
 }
 
 #[tauri::command]
+pub fn patch_thread_ui_meta(
+    state: State<'_, AppState>,
+    thread_id: String,
+    patch: ThreadUiMetaPatch,
+) -> Result<(), String> {
+    state
+        .store
+        .patch_thread_ui_meta(&thread_id, &patch)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn delete_thread(state: State<'_, AppState>, thread_id: String) -> Result<(), String> {
     state
         .store
         .delete_thread(&thread_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.kernel.pending_approvals.clear_thread(&thread_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -150,18 +145,12 @@ pub fn publish_artifact(
     thread_id: String,
     artifact: LivingArtifact,
 ) -> Result<LivingArtifact, String> {
-    let saved = state
-        .store
-        .publish_artifact(&thread_id, artifact)
-        .map_err(|e| e.to_string())?;
-    let _ = crate::commands::plan_qa::record_artifact_revision(
-        state.store.data_dir(),
+    crate::control_plane::dispatch_store_workspace::publish_artifact_cmd(
+        &state.kernel,
         &thread_id,
-        &saved.id,
-        &saved.title,
-        &saved.source,
-    );
-    Ok(saved)
+        artifact,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -207,9 +196,7 @@ pub fn create_global_agent(
     state: State<'_, AppState>,
     req: CreateGlobalAgentRequest,
 ) -> Result<GlobalAgent, String> {
-    state
-        .store
-        .create_global_agent(req)
+    crate::control_plane::dispatch_store_workspace::create_global_agent_cmd(&state.kernel, req)
         .map_err(|e| e.to_string())
 }
 
@@ -218,18 +205,17 @@ pub fn update_global_agent(
     state: State<'_, AppState>,
     req: UpdateGlobalAgentRequest,
 ) -> Result<GlobalAgent, String> {
-    state
-        .store
-        .update_global_agent(req)
+    crate::control_plane::dispatch_store_workspace::update_global_agent_cmd(&state.kernel, req)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn delete_global_agent(state: State<'_, AppState>, agent_id: String) -> Result<(), String> {
-    state
-        .store
-        .delete_global_agent(&agent_id)
-        .map_err(|e| e.to_string())
+    crate::control_plane::dispatch_store_workspace::delete_global_agent_cmd(
+        &state.kernel,
+        &agent_id,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -334,22 +320,13 @@ pub async fn worktree_remove(
     worktree_path: String,
     force: Option<bool>,
 ) -> Result<(), String> {
-    if let Some(safe_wt) =
-        crate::acp::agy_env::resolve_safe_worktree_removal_target_async(&repo_path, &worktree_path)
-            .await
-    {
-        state
-            .acp
-            .close_sessions_for_cwd(&safe_wt.to_string_lossy())
-            .await;
-    }
-    let workspace = state.workspace.clone();
-    let force_flag = force.unwrap_or(false);
-    tokio::task::spawn_blocking(move || {
-        workspace.remove_worktree(&repo_path, &worktree_path, force_flag)
-    })
+    crate::control_plane::dispatch_git_files::worktree_remove_cmd(
+        &state.kernel,
+        repo_path,
+        worktree_path,
+        force.unwrap_or(false),
+    )
     .await
-    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
@@ -601,7 +578,7 @@ fn parse_line_range_token(token: &str) -> Option<(usize, Option<usize>)> {
     Some((start, Some(start)))
 }
 
-fn split_path_and_lines(raw: &str) -> (String, Option<usize>, Option<usize>) {
+pub(crate) fn split_path_and_lines(raw: &str) -> (String, Option<usize>, Option<usize>) {
     let trimmed = raw.trim();
     let without_scheme = trimmed
         .strip_prefix("file://")
@@ -739,8 +716,11 @@ pub(crate) fn read_local_file_preview(
             truncated,
             start_line: None,
             end_line: None,
+            etag: None,
         });
     }
+
+    let file_etag = Some(crate::commands::file_explorer::compute_file_etag(&meta));
 
     if crate::acp::guess_image_mime_from_path(&canonical).is_some() {
         let data_uri = read_image_preview_from_path(&display_path)?;
@@ -756,6 +736,7 @@ pub(crate) fn read_local_file_preview(
             truncated: false,
             start_line: None,
             end_line: None,
+            etag: file_etag,
         });
     }
 
@@ -785,6 +766,7 @@ pub(crate) fn read_local_file_preview(
             truncated: false,
             start_line,
             end_line,
+            etag: file_etag,
         });
     }
 
@@ -806,6 +788,7 @@ pub(crate) fn read_local_file_preview(
                 truncated: false,
                 start_line,
                 end_line,
+                etag: file_etag,
             });
         }
     };
@@ -833,6 +816,7 @@ pub(crate) fn read_local_file_preview(
         truncated,
         start_line,
         end_line,
+        etag: file_etag,
     })
 }
 
@@ -842,21 +826,13 @@ pub async fn read_local_file(
     path: String,
     base_dir: Option<String>,
 ) -> Result<LocalFilePreviewResponse, String> {
-    let active_cwds: Vec<String> = state
-        .acp
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| s.status != "closed" && !s.cwd.trim().is_empty())
-        .map(|s| s.cwd)
-        .collect();
-    let allowed_roots =
-        crate::workspace::path_guard::collect_store_allowed_roots(&state.store, &active_cwds);
-    tokio::task::spawn_blocking(move || {
-        read_local_file_preview(&path, base_dir.as_deref(), &allowed_roots)
-    })
+    crate::control_plane::dispatch_store_workspace::read_local_file_cmd(
+        &state.kernel,
+        path,
+        base_dir,
+    )
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1514,7 +1490,7 @@ pub async fn open_artifact_in_browser(
     source: String,
     is_light_theme: Option<bool>,
 ) -> Result<String, String> {
-    let data_dir = state.store.data_dir().to_path_buf();
+    let data_dir = state.data_dir.clone();
     let light = is_light_theme.unwrap_or(true);
     tokio::task::spawn_blocking(move || {
         let file_path =

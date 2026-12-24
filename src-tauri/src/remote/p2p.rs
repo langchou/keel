@@ -481,19 +481,7 @@ impl KeelP2pServer {
                 };
                 let _ = self.kernel.store.touch_paired_device(peer_id);
 
-                // Special host-level admin methods handled via P2pServer (for instant connection teardown)
-                let outcome = if method == "revoke_paired_device" && scopes.contains(&DeviceScope::Admin)
-                {
-                    let target = params
-                        .get("endpointId")
-                        .or_else(|| params.get("endpoint_id"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| anyhow!("missing endpointId"))
-                        .and_then(|eid| self.revoke_device(eid).map(|v| json!(v)));
-                    target
-                } else {
-                    KernelRpc::dispatch(&self.kernel, &method, params, &scopes).await
-                };
+                let outcome = KernelRpc::dispatch(&self.kernel, &method, params, &scopes).await;
 
                 match outcome {
                     Ok(val) => {
@@ -555,10 +543,37 @@ impl KeelP2pServer {
                 let (replay, mut rx) = self.kernel.event_bus.subscribe_from(since_seq);
                 let mut last_sent_seq = since_seq;
 
+                // Load firewall snapshot ONCE for the entire replay batch (zero per-event SQLite queries)
+                // and pin the store's atomic `firewall_epoch` for instant 0ms live invalidation.
+                let mut fw_epoch = self.kernel.store.firewall_epoch();
+                let mut fw_snapshot =
+                    crate::control_plane::dispatcher::FirewallSnapshot::load_async(&self.kernel)
+                        .await;
+                let mut fw_loaded_at = std::time::Instant::now();
+
                 match replay {
                     ReplayOutcome::Events(missed) => {
                         for ev in missed {
                             last_sent_seq = ev.seq;
+                            let current_epoch = self.kernel.store.firewall_epoch();
+                            if current_epoch != fw_epoch
+                                || fw_snapshot.has_unknown_thread_in_event(&ev.payload)
+                            {
+                                fw_epoch = current_epoch;
+                                fw_snapshot =
+                                    crate::control_plane::dispatcher::FirewallSnapshot::load_async(
+                                        &self.kernel,
+                                    )
+                                    .await;
+                                fw_loaded_at = std::time::Instant::now();
+                            }
+                            if crate::control_plane::dispatcher::should_suppress_remote_event_with_snapshot(
+                                &fw_snapshot,
+                                &ev.event,
+                                &ev.payload,
+                            ) {
+                                continue;
+                            }
                             write_frame(&mut send, &ServerFrame::Event(ev)).await?;
                         }
                     }
@@ -585,6 +600,29 @@ impl KeelP2pServer {
                                 continue;
                             }
                             last_sent_seq = ev.seq;
+                            // O(1) atomic epoch check guarantees instant 0ms invalidation on any
+                            // firewall/repo/thread/todo/bot mutation (zero 2s fail-open window),
+                            // while unseen thread IDs and a 2s fallback TTL cover out-of-process DB writes.
+                            let current_epoch = self.kernel.store.firewall_epoch();
+                            if current_epoch != fw_epoch
+                                || fw_snapshot.has_unknown_thread_in_event(&ev.payload)
+                                || fw_loaded_at.elapsed() >= std::time::Duration::from_secs(2)
+                            {
+                                fw_epoch = current_epoch;
+                                fw_snapshot =
+                                    crate::control_plane::dispatcher::FirewallSnapshot::load_async(
+                                        &self.kernel,
+                                    )
+                                    .await;
+                                fw_loaded_at = std::time::Instant::now();
+                            }
+                            if crate::control_plane::dispatcher::should_suppress_remote_event_with_snapshot(
+                                &fw_snapshot,
+                                &ev.event,
+                                &ev.payload,
+                            ) {
+                                continue;
+                            }
                             if write_frame(&mut send, &ServerFrame::Event(ev)).await.is_err() {
                                 break;
                             }

@@ -2,14 +2,11 @@
 //! 1-Click Login Command Recipes, and Structured ACP Turn Error Classification Preview.
 
 use crate::acp::resilience::{
-    build_engine_handoff_context, classify_acp_error, login_command_for_engine,
-    probe_all_engines_health, probe_single_engine_health, AcpTurnError, EngineHandoffSummary,
+    classify_acp_error, login_command_for_engine, AcpTurnError, EngineHandoffSummary,
     EngineHealthProbeResult, EngineLoginCommandSpec,
 };
 use crate::state::AppState;
-use crate::traits::StoreApi;
-use crate::types::{EngineId, ProjectRun, StreamItem};
-use std::collections::HashSet;
+use crate::types::EngineId;
 use tauri::State;
 
 /// Probe one or all 18 local AI coding engines for installation, binary version,
@@ -19,26 +16,10 @@ pub async fn probe_engine_health(
     state: State<'_, AppState>,
     engine: Option<EngineId>,
 ) -> Result<Vec<EngineHealthProbeResult>, String> {
-    let settings = state.store.get_settings().unwrap_or_default();
-    let mut running_engines: HashSet<EngineId> = state
-        .acp
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| s.status != "closed")
-        .map(|s| s.engine)
-        .collect();
-
-    if state.acp.get_agy_daemon_status().await.running {
-        running_engines.insert(EngineId::Agy);
-    }
-
-    match engine {
-        Some(target) => Ok(vec![
-            probe_single_engine_health(target, &settings, &running_engines).await,
-        ]),
-        None => Ok(probe_all_engines_health(&settings, &running_engines).await),
-    }
+    Ok(
+        crate::control_plane::dispatch_acp_queue::probe_engine_health_cmd(&state.kernel, engine)
+            .await,
+    )
 }
 
 /// Preview the deterministic `<= 32 KiB` cross-engine context rehydration summary for switching
@@ -49,42 +30,13 @@ pub async fn preview_engine_handoff(
     thread_id: String,
     target_engine: EngineId,
 ) -> Result<Option<EngineHandoffSummary>, String> {
-    let tid = thread_id.trim();
-    if tid.is_empty() {
-        return Ok(None);
-    }
-
-    let Some(thread) = state.store.get_thread(tid).map_err(|e| e.to_string())? else {
-        return Ok(None);
-    };
-
-    let active_plan = state.acp.get_plan(tid).await;
-    if thread.stream.is_empty()
-        && thread.files.is_empty()
-        && active_plan.is_empty()
-        && thread
-            .swarm_goal
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-    {
-        return Ok(None);
-    }
-
-    let default_engine = state
-        .store
-        .get_settings()
-        .map(|s| s.default_engine)
-        .unwrap_or(EngineId::Agy);
-    let from_engine = infer_thread_source_engine(&thread, default_engine);
-
-    Ok(Some(build_engine_handoff_context(
-        &thread,
-        from_engine,
+    crate::control_plane::dispatch_acp_queue::preview_engine_handoff_cmd(
+        &state.kernel,
+        &thread_id,
         target_engine,
-        &active_plan,
-    )))
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Return the 1-click terminal login/install command recipe for any built-in Keel engine.
@@ -106,15 +58,6 @@ pub async fn classify_turn_error_preview(
         stderr_tail.as_deref(),
         partial_saved.unwrap_or(false),
     ))
-}
-
-fn infer_thread_source_engine(thread: &ProjectRun, fallback: EngineId) -> EngineId {
-    for item in thread.stream.iter().rev() {
-        if let StreamItem::Assistant { engine, .. } = item {
-            return *engine;
-        }
-    }
-    thread.acp_engine.unwrap_or(fallback)
 }
 
 #[cfg(test)]

@@ -1968,7 +1968,7 @@ impl AcpDaemonTransport {
 
                 for slot in drained_slots {
                     slot.delta_batcher.flush_all();
-                    cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+                    cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
                     let was_closed = slot.closed.swap(true, Ordering::SeqCst);
                     let _ = slot.activity_tx.send_modify(|n| *n = n.saturating_add(1));
                     slot.turn_settled_notify.notify_waiters();
@@ -2316,7 +2316,7 @@ impl AcpDaemonTransport {
                 _ = &mut deadline => {
                     if slot.closed.load(Ordering::SeqCst) {
                         self.pending_rpc.write().await.remove(&id);
-                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
                         return Err(anyhow!(
                             "ACP session '{}' closed while awaiting '{}'",
                             slot.session_id,
@@ -2347,7 +2347,7 @@ impl AcpDaemonTransport {
                             }
                         }
                         self.pending_rpc.write().await.remove(&id);
-                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
                         return match exit_info {
                             ChildExitInfo::Code(code) => Err(anyhow!(
                                 "ACP process exited unexpectedly (exit code {code}) while awaiting '{method}'"
@@ -2363,7 +2363,7 @@ impl AcpDaemonTransport {
                     }
                     if self.is_closed() {
                         self.pending_rpc.write().await.remove(&id);
-                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+                        cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
                         return Err(anyhow!(
                             "ACP session '{}' closed while awaiting '{}'",
                             slot.session_id,
@@ -2409,7 +2409,7 @@ impl AcpDaemonTransport {
                     }
 
                     self.pending_rpc.write().await.remove(&id);
-                    cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+                    cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
                     let _ = self
                         .send_notification(
                             "session/cancel",
@@ -3002,7 +3002,7 @@ impl AcpDaemonTransport {
         let already_closed = slot.closed.swap(true, Ordering::SeqCst);
         let _ = slot.activity_tx.send_modify(|n| *n = n.saturating_add(1));
         slot.turn_settled_notify.notify_waiters();
-        cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+        cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
         crate::commands::plan_qa::cancel_structured_question_waiters_for_thread(&slot.thread_id);
 
         if !acp_session_id.is_empty() {
@@ -3052,7 +3052,7 @@ impl AcpDaemonTransport {
 
         for (sid, slot) in &active_sids {
             slot.delta_batcher.flush_all();
-            cancel_session_permissions(&slot.pending_permissions, &slot.session_id).await;
+            cancel_session_permissions(&slot.pending_permissions, &slot.session_id, &slot.events).await;
             if !self.closed.load(Ordering::SeqCst)
                 && !self.writer_tx.is_closed()
                 && self.capabilities.supports_session_close
@@ -4290,7 +4290,7 @@ impl AcpStdioClient {
         } else {
             None
         };
-        cancel_session_permissions(&self.slot.pending_permissions, &self.session_id).await;
+        cancel_session_permissions(&self.slot.pending_permissions, &self.session_id, &self.slot.events).await;
         // Guard against a race where the cancelled turn settled during permission cleanup and a
         // newer turn (`active_turn_seq != seq`) already started on this same session.
         let still_same_turn = seq == 0 || self.active_turn_seq.load(Ordering::SeqCst) == seq;
@@ -6629,6 +6629,7 @@ async fn handle_reverse_request(
                     "cancelled".to_string()
                 }
             };
+            events.on_permission_resolved(&request_id);
 
             let final_decision = classify_chosen_permission_outcome(&chosen, &options_for_audit);
             enqueue_permission_audit(
@@ -6860,6 +6861,7 @@ async fn handle_fs_write(cwd: &str, params: &Value) -> Result<()> {
 async fn cancel_session_permissions(
     pending_permissions: &Arc<RwLock<HashMap<String, PendingPermission>>>,
     session_id: &str,
+    events: &Arc<dyn EventSink>,
 ) {
     let mut map = pending_permissions.write().await;
     let keys: Vec<String> = map
@@ -6872,6 +6874,7 @@ async fn cancel_session_permissions(
             let _ = pending.tx.send("cancelled".to_string());
         }
     }
+    events.on_session_permissions_cleared(session_id);
 }
 
 fn emit_session_closed(

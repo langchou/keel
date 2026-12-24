@@ -391,6 +391,37 @@ export interface ProjectRun {
   stream: StreamItem[];
 }
 
+/**
+ * Narrow UI-only thread metadata patch sent to `patch_thread_ui_meta`.
+ *
+ * Tri-state semantics (serialized as JSON camelCase):
+ * - Property omitted / `undefined`: keep existing column unchanged.
+ * - `null`: explicitly clear the nullable column.
+ * - Defined value: update the column.
+ *
+ * Bulk arrays (`stream`, `files`, `ptyLogs`, `workers`, `notes`, `artifacts`)
+ * are strictly forbidden here — the Rust kernel owns authoritative writes.
+ */
+export interface ThreadUiMetaPatch {
+  /* Core 6 fields frozen with M1-A `Store::patch_thread_ui_meta` */
+  selectedWorkerId?: string | null;
+  activeFileIdx?: number;
+  ambient?: ProjectRun['ambient'] | null;
+  prNumber?: number | null;
+  prUrl?: string | null;
+  testsLabel?: string | null;
+
+  /* Additional narrow scalar UI metadata fields aligned 14/14 with Rust `ThreadUiMetaPatch` */
+  slug?: string;
+  titleSource?: ProjectRun['titleSource'];
+  branchName?: string | null;
+  worktreePath?: string | null;
+  acpSessionId?: string | null;
+  acpEngine?: EngineId | null;
+  threadSource?: ProjectRun['threadSource'];
+  delegatedAgentHandle?: string | null;
+}
+
 export interface AcpEngineOverride {
   engineId: EngineId;
   enabled: boolean;
@@ -859,6 +890,7 @@ export interface LocalFilePreviewResponse {
   truncated: boolean;
   startLine?: number | null;
   endLine?: number | null;
+  etag?: string | null;
 }
 
 /* ── Self-Bootstrap & Runtime Diagnostics ── */
